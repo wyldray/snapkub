@@ -5,5 +5,7 @@ pub mod geometry;
 pub mod hotkey;
 pub mod motion;
 pub mod picture;
+pub mod picture_set;
 pub mod selection;
 pub mod settings;
+pub mod stack;
