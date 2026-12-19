@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::geom::PicPoint;
 use super::geom::PicRect;
 use super::stroke::Stroke;
+use crate::typing::{is_unseen, is_unwanted};
 
 /// The pen, 4 px wide as the design draws it.
 pub const PEN_WIDTH: f32 = 4.0;
@@ -120,16 +121,16 @@ impl Swatch {
 }
 
 impl Text {
-    /// Removes control characters other than newline and cuts to `MAX_TEXT_CHARS`.
-    /// `None` when nothing but blanks is left, because an empty mark cannot be seen or picked.
+    /// Removes what does not belong into a text, keeps its lines and cuts to `MAX_TEXT_CHARS`.
+    /// `None` when nothing is left that can be seen, because nobody could find or pick such a mark.
     pub fn new(raw: &str) -> Option<Self> {
         let cleaned: String = raw
             .chars()
-            .filter(|c| *c == '\n' || !c.is_control())
+            .filter(|c| *c == '\n' || !is_unwanted(*c))
             .take(MAX_TEXT_CHARS)
             .collect();
-        let trimmed = cleaned.trim();
-        (!trimmed.is_empty()).then(|| Self(Arc::from(trimmed)))
+        let shows = cleaned.chars().any(|c| !c.is_whitespace() && !is_unseen(c));
+        shows.then(|| Self(Arc::from(cleaned.trim())))
     }
 
     pub fn as_str(&self) -> &str {
@@ -165,6 +166,29 @@ mod tests {
     fn blank_text_is_nothing() {
         assert!(Text::new(" \n\t\u{1} ").is_none());
         assert!(Text::new("").is_none());
+    }
+
+    #[test]
+    fn text_that_nobody_can_see_is_nothing() {
+        for raw in [
+            "\u{200B}",
+            "\u{202E}",
+            "\u{FEFF}\u{200D}",
+            " \u{200B}\n\u{2060} ",
+            "\u{3164}",
+            "\u{FE0F}",
+        ] {
+            assert!(Text::new(raw).is_none(), "{}", raw.escape_unicode());
+        }
+    }
+
+    #[test]
+    fn text_cannot_be_turned_around_but_keeps_emoji_and_word_breaks() {
+        let t = Text::new("\u{FEFF}exe.\u{202E}gpj\u{2069}").unwrap();
+        assert_eq!(t.as_str(), "exe.gpj");
+        for kept in ["กด\u{200B}ปุ่ม", "👨\u{200D}👩\u{200D}👧", "❤\u{FE0F}"] {
+            assert_eq!(Text::new(kept).unwrap().as_str(), kept);
+        }
     }
 
     #[test]

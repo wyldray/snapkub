@@ -746,6 +746,16 @@ mod tests {
     }
 
     #[test]
+    fn words_that_nobody_can_see_change_nothing() {
+        let mut e = editing();
+        let at = pt(50.0, 100.0);
+        for words in ["\u{200B}", "\u{202E} \u{FEFF}"] {
+            e.write(&Spot { at, mark: None }, words);
+        }
+        assert!(shapes(&e).is_empty() && !e.is_dirty());
+    }
+
+    #[test]
     fn calling_off_a_drag_leaves_everything_as_it_was() {
         let mut e = editing();
         e.press(pt(10.0, 10.0), REACH);

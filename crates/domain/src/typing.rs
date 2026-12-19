@@ -45,15 +45,15 @@ impl Line {
         self.text.get(self.selection()).unwrap_or_default()
     }
 
-    /// Puts words in place of what is selected. Line breaks become blanks, and what does not fit is
-    /// left out.
+    /// Puts words in place of what is selected. Line breaks become blanks, and what is not wanted or
+    /// does not fit is left out.
     pub fn insert(&mut self, words: &str) {
         self.cut();
         let room = self.most.saturating_sub(self.text.chars().count());
         let words: String = words
             .chars()
             .map(|c| if c.is_whitespace() { ' ' } else { c })
-            .filter(|c| !c.is_control())
+            .filter(|c| !is_unwanted(*c))
             .take(room)
             .collect();
         self.text.insert_str(self.caret, &words);
@@ -156,17 +156,22 @@ impl Line {
         after.unwrap_or(self.text.len())
     }
 
-    /// Every place the caret can stand, from the first to the last.
     fn places(&self) -> impl Iterator<Item = usize> {
-        let mut joined = true;
-        let inner = self.text.char_indices().filter_map(move |(at, c)| {
-            let starts = !joined && !hangs_on(c);
-            joined = c == JOINER;
-            (at > 0 && starts).then_some(at)
-        });
-        let end = (!self.text.is_empty()).then_some(self.text.len());
-        std::iter::once(0).chain(inner).chain(end)
+        places(&self.text)
     }
+}
+
+/// Every place in a line where the caret can stand, from the first to the last.
+pub fn places(text: &str) -> impl Iterator<Item = usize> {
+    let mut joined = true;
+    let inner = text.char_indices().filter_map(move |(at, c)| {
+        let starts = !joined && !hangs_on(c);
+        // What nobody sees at the start of a line belongs to the first letter.
+        joined = c == JOINER || (joined && is_unseen(c));
+        starts.then_some(at)
+    });
+    let end = (!text.is_empty()).then_some(text.len());
+    std::iter::once(0).chain(inner).chain(end)
 }
 
 /// Glues the emoji before it and the one behind it into one.
@@ -177,17 +182,58 @@ fn is_thai_mark(c: char) -> bool {
     matches!(c, '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}')
 }
 
+/// Never gets into a text. Control signs do nothing good there, and the signs that turn the writing
+/// direction around let people read something else than what is there.
+pub(crate) fn is_unwanted(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Signs that show nothing themselves, such as the joiner in an emoji and the breaks between Thai
+/// words. Unicode has a list of them ("default ignorable").
+pub(crate) fn is_unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
 /// Belongs to the character before it.
 fn hangs_on(c: char) -> bool {
     is_thai_mark(c)
+        || is_unseen(c)
         || matches!(
             c,
-            JOINER
-                | '\u{0300}'..='\u{036F}'
+            '\u{0300}'..='\u{036F}'
                 | '\u{1AB0}'..='\u{1AFF}'
                 | '\u{1DC0}'..='\u{1DFF}'
                 | '\u{20D0}'..='\u{20FF}'
-                | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FE20}'..='\u{FE2F}'
                 | '\u{1F3FB}'..='\u{1F3FF}'
         )
@@ -277,6 +323,29 @@ mod tests {
     fn line_breaks_and_control_signs_never_get_in() {
         let l = line("one\r\ntwo\tthree\u{7}");
         assert_eq!(l.text(), "one  two three");
+    }
+
+    #[test]
+    fn signs_that_turn_the_direction_around_never_get_in() {
+        let l = line("\u{FEFF}a\u{202E}b\u{2066}c\u{2069}\u{200F}\u{061C}d");
+        assert_eq!(l.text(), "abcd");
+        // They do not use up the room either.
+        let l = Line::new("\u{202E}\u{202E}\u{202E}กขค", 3);
+        assert_eq!(l.text(), "กขค");
+        // These are part of how words and emoji are written.
+        for kept in ["กด\u{200B}ปุ่ม", "👩\u{200D}👧"] {
+            assert_eq!(line(kept).text(), kept);
+        }
+    }
+
+    #[test]
+    fn the_caret_never_stops_twice_at_one_spot() {
+        assert_eq!(stops("กด\u{200B}ปุ่ม"), ["ก", "ด\u{200B}", "ปุ่", "ม"]);
+        assert_eq!(stops("\u{200B}กด"), ["\u{200B}ก", "ด"]);
+        assert_eq!(stops("a\u{AD}b"), ["a\u{AD}", "b"]);
+        let mut l = line("กด\u{200B}");
+        l.erase_before();
+        assert_eq!(l.text(), "ก");
     }
 
     #[test]
