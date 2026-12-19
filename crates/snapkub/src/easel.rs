@@ -341,6 +341,7 @@ impl Work {
                 }
             }
             Want::TooLarge => return Err(notice::TOO_LARGE),
+            Want::TooMany => return Err(notice::TOO_MANY_MARKS),
             // The window does this itself. Here is what it could not do.
             Want::CopyWords { .. } => return Err(notice::COPY_FAILED),
             // Saving is not over at once, and reading comes later.

@@ -15,14 +15,15 @@ struct Entry {
     revision: u64,
 }
 
-/// Where a drag stands, so that all its small changes become one step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where a drag stands. The line is not touched before it ends, because only then is it clear whether
+/// it became a step at all.
+#[derive(Clone, Debug)]
 enum Drag {
     None,
     /// Started, and nothing has been changed yet.
     Begun,
-    /// The first change is on the undo line; later ones replace it.
-    Folding,
+    /// Something has changed. This is how it was before.
+    Going(Entry),
 }
 
 #[derive(Clone, Debug)]
@@ -58,11 +59,11 @@ impl History {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.drag == Drag::None && !self.past.is_empty()
+        matches!(self.drag, Drag::None) && !self.past.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.drag == Drag::None && !self.future.is_empty()
+        matches!(self.drag, Drag::None) && !self.future.is_empty()
     }
 
     /// Anything that was changed since the last copy or save and not changed back.
@@ -70,12 +71,8 @@ impl History {
         self.saved != Some(self.present.revision)
     }
 
-    /// Call after a copy or a save: closing after this needs no question.
-    pub fn mark_saved(&mut self) {
-        self.mark_saved_as(self.present.revision);
-    }
-
-    /// For a save that took a while. `revision` is what was written; people may have gone on since.
+    /// Call after a copy or a save: closing after this needs no question. `revision` is what was
+    /// written; people may have gone on since.
     pub fn mark_saved_as(&mut self, revision: u64) {
         self.saved = Some(revision);
     }
@@ -85,21 +82,31 @@ impl History {
         self.present.revision
     }
 
-    /// Makes `next` the current document. Redo is forgotten, since it belonged to a different future.
+    /// Makes `next` the current document. One that shows nothing new is no step.
     pub fn commit(&mut self, next: Document) {
-        let entry = self.entry(next);
-        self.future.clear();
-        if self.drag == Drag::Folding {
-            self.present = entry;
+        if next.looks_like(self.current()) {
             return;
         }
+        let revision = self.next_revision;
+        self.next_revision = self.next_revision.saturating_add(1);
+        let entry = Entry {
+            document: next,
+            revision,
+        };
         let before = std::mem::replace(&mut self.present, entry);
+        match self.drag {
+            Drag::None => self.step_on_from(before),
+            Drag::Begun => self.drag = Drag::Going(before),
+            Drag::Going(_) => {}
+        }
+    }
+
+    /// Redo is forgotten, since it belonged to a different future.
+    fn step_on_from(&mut self, before: Entry) {
+        self.future.clear();
         self.past.push_back(before);
         if self.past.len() > MAX_UNDO_STEPS {
             self.past.pop_front();
-        }
-        if self.drag == Drag::Begun {
-            self.drag = Drag::Folding;
         }
     }
 
@@ -108,18 +115,22 @@ impl History {
         self.drag = Drag::Begun;
     }
 
+    /// A drag that ended where it began is no step.
     pub fn end_drag(&mut self) {
-        self.drag = Drag::None;
+        if let Drag::Going(before) = std::mem::replace(&mut self.drag, Drag::None) {
+            if before.document.looks_like(self.current()) {
+                self.present = before;
+            } else {
+                self.step_on_from(before);
+            }
+        }
     }
 
-    /// The drag was abandoned (Esc): back to how things were before it, leaving nothing to redo.
+    /// The drag was abandoned (Esc): everything is as before it, undo and redo too.
     pub fn cancel_drag(&mut self) {
-        if self.drag == Drag::Folding
-            && let Some(before) = self.past.pop_back()
-        {
+        if let Drag::Going(before) = std::mem::replace(&mut self.drag, Drag::None) {
             self.present = before;
         }
-        self.drag = Drag::None;
     }
 
     /// `false` when there is nothing to undo, or a drag is still going.
@@ -146,12 +157,6 @@ impl History {
         let before = std::mem::replace(&mut self.present, after);
         self.past.push_back(before);
         true
-    }
-
-    fn entry(&mut self, document: Document) -> Entry {
-        let revision = self.next_revision;
-        self.next_revision = self.next_revision.saturating_add(1);
-        Entry { document, revision }
     }
 }
 
@@ -228,21 +233,51 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_drag_leaves_no_step_and_nothing_to_redo() {
+    fn a_cancelled_drag_leaves_undo_and_redo_as_they_were() {
         let mut h = History::new(blank());
-        h.commit(with_step(h.current(), 10.0));
+        // The line is full, so one more step would push the oldest off it.
+        for i in 0..MAX_UNDO_STEPS {
+            h.commit(with_step(h.current(), i as f32 % 99.0));
+        }
+        assert!(h.undo());
+        let revision = h.revision();
         h.begin_drag();
         h.commit(with_step(h.current(), 20.0));
         h.commit(with_step(h.current(), 30.0));
         h.cancel_drag();
-        assert_eq!(marks(&h), 1);
-        assert!(!h.can_redo());
-        assert!(h.undo());
+        assert_eq!((h.revision(), marks(&h)), (revision, MAX_UNDO_STEPS - 1));
+        assert!(h.redo());
+        assert_eq!(marks(&h), MAX_UNDO_STEPS);
+        h.begin_drag();
+        h.commit(with_step(h.current(), 20.0));
+        h.cancel_drag();
+        let undone = std::iter::repeat_with(|| h.undo()).take_while(|did| *did);
+        assert_eq!(undone.count(), MAX_UNDO_STEPS);
         assert_eq!(marks(&h), 0);
         // A drag that never changed anything cancels to nothing at all.
         h.begin_drag();
         h.cancel_drag();
-        assert_eq!(marks(&h), 0);
+        assert!(h.can_redo());
+    }
+
+    #[test]
+    fn what_changes_nothing_is_no_step() {
+        let mut h = History::new(blank());
+        h.commit(with_step(h.current(), 10.0));
+        h.commit(with_step(h.current(), 20.0));
+        assert!(h.undo());
+        let revision = h.revision();
+        let id = h.current().marks()[0].id;
+        let base = h.current().clone();
+        h.commit(base.with_moved(id, 0.0, 0.0).unwrap());
+        h.begin_drag();
+        for dx in [5.0, 9.0, 0.0] {
+            h.commit(base.with_moved(id, dx, 0.0).unwrap());
+        }
+        h.end_drag();
+        assert_eq!(h.revision(), revision);
+        assert!(h.redo());
+        assert!(h.undo() && h.undo() && !h.undo());
     }
 
     #[test]
@@ -251,7 +286,7 @@ mod tests {
         assert!(!h.is_dirty());
         h.commit(with_step(h.current(), 10.0));
         assert!(h.is_dirty());
-        h.mark_saved();
+        h.mark_saved_as(h.revision());
         assert!(!h.is_dirty());
         h.commit(with_step(h.current(), 20.0));
         assert!(h.is_dirty());
@@ -267,7 +302,7 @@ mod tests {
     fn a_saved_state_that_was_replaced_never_looks_clean() {
         let mut h = History::new(blank());
         h.commit(with_step(h.current(), 10.0));
-        h.mark_saved();
+        h.mark_saved_as(h.revision());
         assert!(h.undo());
         // A different change takes the place of the saved state in the line.
         h.commit(with_step(h.current(), 99.0));
@@ -280,7 +315,7 @@ mod tests {
     fn a_folded_drag_ends_clean_if_it_ends_where_it_was_saved() {
         let mut h = History::new(blank());
         h.commit(with_step(h.current(), 10.0));
-        h.mark_saved();
+        h.mark_saved_as(h.revision());
         let id = h.current().marks()[0].id;
         h.begin_drag();
         let base = h.current().clone();

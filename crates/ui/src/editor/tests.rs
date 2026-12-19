@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use domain::{document::Shape, picture::Picture};
+use domain::{
+    document::{MAX_MARKS, PicPoint, Shape},
+    picture::Picture,
+};
 
 use super::*;
 use crate::{
@@ -188,6 +191,39 @@ fn words_that_are_given_up_leave_nothing() {
     desk.write("   ");
     desk.key(ENTER, false);
     assert_eq!(desk.marks(), 0);
+}
+
+#[test]
+fn words_stay_in_the_field_while_the_picture_is_full() {
+    let mut desk = Desk::with(Home::Clipboard, PxSize::new(2000, 1000));
+    let editing = &mut desk.editor.editing;
+    editing.take(Tool::Step);
+    for i in 0..MAX_MARKS {
+        let (column, row) = (i % 36, i / 36);
+        let at = PicPoint::new(30.0 + 54.0 * column as f32, 30.0 + 54.0 * row as f32);
+        editing.press(at, 0.0);
+        editing.release();
+    }
+    assert_eq!(desk.marks(), MAX_MARKS);
+    desk.tool(Tool::Text);
+    desk.click((100, 900));
+    desk.write("เรื่องยาว");
+    assert_eq!(desk.key(ENTER, false), Some(Want::TooMany));
+    // No picture leaves without the words, and no other tool takes their place.
+    for command in [EditorCommand::Main, EditorCommand::Tool(Tool::Pen)] {
+        assert_eq!(desk.choose(command), Some(Want::TooMany));
+    }
+    desk.click((1500, 900));
+    assert!(desk.editor.is_writing());
+    // People can still leave, and are asked first.
+    assert_eq!(desk.choose(EditorCommand::Close), None);
+    assert!(desk.editor.is_asking());
+    assert_eq!(desk.choose(EditorCommand::Lose), Some(Want::Close));
+    // Or they make room.
+    assert_eq!(desk.choose(EditorCommand::Undo), None);
+    assert_eq!(desk.key(ENTER, false), None);
+    assert!(!desk.editor.is_writing());
+    assert_eq!(desk.texts(), ["เรื่องยาว"]);
 }
 
 #[test]

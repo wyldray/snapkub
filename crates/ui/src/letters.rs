@@ -1,6 +1,7 @@
 //! Where the letters of a line of text are. DirectWrite knows; this asks it and turns its counting in
 //! UTF-16 units into places in a Rust string.
 
+use domain::typing;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_CLUSTER_METRICS, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS,
     DWRITE_WORD_WRAPPING_WRAP, IDWriteTextLayout,
@@ -11,6 +12,8 @@ pub struct Letters {
     layout: IDWriteTextLayout,
     /// For every UTF-16 unit, and for the end: which byte of the text it belongs to.
     bytes: Vec<usize>,
+    /// Where the caret can stand, from the first place to the last.
+    places: Vec<usize>,
     width: f32,
     baseline: f32,
 }
@@ -23,6 +26,7 @@ impl Letters {
         let first = lines(&layout)?.first().copied().unwrap_or_default();
         Ok(Self {
             bytes: units(text),
+            places: typing::places(text).collect(),
             width: all.widthIncludingTrailingWhitespace,
             baseline: first.baseline,
             layout,
@@ -42,34 +46,41 @@ impl Letters {
         self.baseline
     }
 
-    /// How far from the start of the line a place in the text is.
-    pub fn x_of(&self, byte: usize) -> f32 {
-        let unit = self.bytes.partition_point(|b| *b < byte);
+    /// How far from the start of the line a place in the text is. Fonts draw some letters as one piece,
+    /// such as "ทำ" and the "fi" of Prompt. The places inside share out its width evenly.
+    pub fn x_of(&self, place: usize) -> f32 {
+        let unit = self.bytes.partition_point(|b| *b < place);
         let (mut x, mut y) = (0.0, 0.0);
-        let mut hit = DWRITE_HIT_TEST_METRICS::default();
+        let mut piece = DWRITE_HIT_TEST_METRICS::default();
         // SAFETY: everything pointed at outlives the call.
         let done = unsafe {
             self.layout
-                .HitTestTextPosition(unit as u32, false, &mut x, &mut y, &mut hit)
+                .HitTestTextPosition(unit as u32, false, &mut x, &mut y, &mut piece)
         };
-        if done.is_ok() { x } else { 0.0 }
+        if done.is_err() {
+            return 0.0;
+        }
+        let from = self.byte(piece.textPosition as usize);
+        let to = self.byte((piece.textPosition + piece.length) as usize);
+        let first = self.places.partition_point(|p| *p <= from);
+        let last = self.places.partition_point(|p| *p < to);
+        let inside = self.places.get(first..last).unwrap_or_default();
+        let passed = inside.partition_point(|p| *p <= place);
+        let along = piece.width * passed as f32 / (inside.len() + 1) as f32;
+        // Hebrew and Arabic run to the left.
+        let is_backwards = piece.bidiLevel % 2 == 1;
+        if is_backwards { x - along } else { x + along }
     }
 
     /// The place between two letters that is nearest to `x`.
     pub fn place_at(&self, x: f32) -> usize {
-        let mut trailing = windows::core::BOOL(0);
-        let mut inside = windows::core::BOOL(0);
-        let mut hit = DWRITE_HIT_TEST_METRICS::default();
-        // SAFETY: everything pointed at outlives the call.
-        let done = unsafe {
-            self.layout
-                .HitTestPoint(x, 0.0, &mut trailing, &mut inside, &mut hit)
-        };
-        if done.is_err() {
-            return 0;
-        }
-        let behind = if trailing.as_bool() { hit.length } else { 0 };
-        self.byte((hit.textPosition + behind) as usize)
+        let away = |place: &usize| (self.x_of(*place) - x).abs();
+        let nearest = self
+            .places
+            .iter()
+            .map(|place| (*place, away(place)))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        nearest.map_or(0, |(place, _)| place)
     }
 
     /// Where a new word can begin. Windows finds these in Thai as well, which has no blanks between
@@ -152,6 +163,8 @@ fn units(text: &str) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
+    use domain::typing;
+
     use crate::painter::{Studio, Type};
 
     const STYLE: Type = Type::medium(18.0);
@@ -177,6 +190,56 @@ mod tests {
         let letters = studio.letters("a👍b", STYLE).unwrap();
         assert_eq!(letters.place_at(letters.x_of(5) + 0.5), 5);
         assert!(letters.x_of(5) > letters.x_of(1));
+    }
+
+    #[test]
+    fn the_caret_stands_inside_letters_that_are_drawn_as_one() {
+        let studio = Studio::new().unwrap();
+        for text in [
+            "ทำ",
+            "น้ำ",
+            "คำนำ",
+            "กำลังทำน้ำแข็ง",
+            "fi ffi",
+            "🇹🇭ไทย",
+            "👨\u{200D}👩\u{200D}👧b",
+            "👍🏽x",
+            "e\u{301}!",
+            "กด\u{200B}ปุ่ม",
+            "",
+        ] {
+            let letters = studio.letters(text, STYLE).unwrap();
+            let places: Vec<usize> = typing::places(text).collect();
+            let xs: Vec<f32> = places.iter().map(|p| letters.x_of(*p)).collect();
+            assert!(xs.windows(2).all(|x| x[0] + 1.0 < x[1]), "{text}: {xs:?}");
+            assert_eq!(xs[0], 0.0);
+            assert!((xs[xs.len() - 1] - letters.width()).abs() < 0.01);
+            let back: Vec<usize> = xs.iter().map(|x| letters.place_at(*x)).collect();
+            assert_eq!(back, places, "{text}");
+        }
+        let letters = studio.letters("ทำ", STYLE).unwrap();
+        let half = letters.width() / 2.0;
+        assert!((letters.x_of("ท".len()) - half).abs() < 0.01);
+    }
+
+    #[test]
+    fn letters_that_run_to_the_left_are_found_too() {
+        let studio = Studio::new().unwrap();
+        for text in ["אבג", "لا", "abאבג"] {
+            let letters = studio.letters(text, STYLE).unwrap();
+            for place in typing::places(text) {
+                assert_eq!(letters.place_at(letters.x_of(place)), place, "{text}");
+            }
+        }
+        let letters = studio.letters("אב", STYLE).unwrap();
+        assert!(letters.x_of(0) > letters.x_of(2) && letters.x_of(2) > letters.x_of(4));
+        // Where directions meet, two places can be one spot. Either is right.
+        let text = "ab אבג cd";
+        let letters = studio.letters(text, STYLE).unwrap();
+        for place in typing::places(text) {
+            let x = letters.x_of(place);
+            assert_eq!(letters.x_of(letters.place_at(x)), x);
+        }
     }
 
     #[test]

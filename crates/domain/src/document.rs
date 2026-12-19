@@ -25,7 +25,7 @@ pub use mark::{
     HIGHLIGHTER_ALPHA, HIGHLIGHTER_WIDTH, MAX_TEXT_CHARS, Mark, MarkId, PEN_WIDTH, Shape, Swatch,
     TEXT_SIZE, Text,
 };
-pub use redact::{COVER_ARGB, cover_up};
+pub use redact::COVER_ARGB;
 pub use reshape::Handle;
 pub use shape::{TEXT_LINE_HEIGHT, arrow_head, badge_circle};
 pub use stroke::{MAX_RAW_STROKE_POINTS, MAX_STROKE_POINTS, Stroke};
@@ -127,6 +127,14 @@ impl Document {
         self.marks.iter().map(Arc::as_ref).find(|m| m.id == id)
     }
 
+    /// Whether people could not tell the two apart. Both come from the same picture.
+    fn looks_like(&self, other: &Self) -> bool {
+        let same = |(a, b): (&Arc<Mark>, &Arc<Mark>)| Arc::ptr_eq(a, b) || a == b;
+        (self.crop, self.background) == (other.crop, other.background)
+            && self.marks.len() == other.marks.len()
+            && self.marks.iter().zip(other.marks.iter()).all(same)
+    }
+
     /// The label of a step number: its place among the step numbers.
     /// Worked out each time, so deleting one makes the rest close ranks and no number is skipped.
     pub fn step_number(&self, id: MarkId) -> Option<u32> {
@@ -165,9 +173,10 @@ impl Document {
         }
     }
 
-    /// The original with every covered pixel replaced for good. Anything that leaves the app
-    /// (copy, save, pin, text reading) must start from this, before anything else is drawn.
-    pub fn redacted_picture(&self) -> Result<Picture, PictureError> {
+    /// Copies the part of the picture that is kept to `rows`, from its first row to its last, with every
+    /// covered pixel replaced for good. Anything that leaves the app (copy, save, pin, text reading)
+    /// must start from this, before anything else is drawn.
+    pub fn copy_kept<'a>(&self, rows: impl Iterator<Item = &'a mut [u32]>) {
         let covers: Vec<PicRect> = self
             .marks
             .iter()
@@ -176,7 +185,7 @@ impl Document {
                 _ => None,
             })
             .collect();
-        cover_up(&self.picture, &covers)
+        redact::copy_covered(&self.picture, &covers, self.crop(), rows);
     }
 
     /// An arrow as dragged. With `snap` (Shift) it turns in 45 degree steps. Use the same call to show
@@ -218,9 +227,15 @@ impl Document {
         }
     }
 
-    /// The topmost mark under a point. `tolerance` is how far off a click may be, in picture pixels,
-    /// which the caller works out from the zoom so that marks are as easy to hit at every zoom.
-    pub fn hit(&self, at: PicPoint, tolerance: f32) -> Option<MarkId> {
+    /// The topmost mark under a point that is `wanted`. `tolerance` is how far off a click may be, in
+    /// picture pixels, which the caller works out from the zoom so that marks are as easy to hit at
+    /// every zoom.
+    pub fn hit(
+        &self,
+        at: PicPoint,
+        tolerance: f32,
+        wanted: impl Fn(&Shape) -> bool,
+    ) -> Option<MarkId> {
         if !at.is_finite() {
             return None;
         }
@@ -228,7 +243,7 @@ impl Document {
         self.marks
             .iter()
             .rev()
-            .find(|m| m.shape.is_under(at, tolerance, self.density))
+            .find(|m| wanted(&m.shape) && m.shape.is_under(at, tolerance, self.density))
             .map(|m| m.id)
     }
 
@@ -542,6 +557,14 @@ mod tests {
         d.mark(id).unwrap().shape.extent()
     }
 
+    /// What is left of the picture once the covers have done their work.
+    fn kept(d: &Document) -> Picture {
+        let size = d.crop().size();
+        let mut pixels = vec![0; size.area().unwrap()];
+        d.copy_kept(pixels.chunks_exact_mut(size.w as usize));
+        Picture::new(size, pixels).unwrap()
+    }
+
     /// The points of a pen or highlighter mark; nothing for any other mark.
     fn stroke_points(d: &Document, id: MarkId) -> Vec<PicPoint> {
         match d.mark(id).map(|m| &m.shape) {
@@ -581,29 +604,34 @@ mod tests {
     #[test]
     fn the_topmost_mark_is_hit_first() {
         let d = blank(300, 200);
+        let any = |_: &Shape| true;
         let (d, bottom) = add(&d, cover(50.0, 50.0, 150.0, 150.0));
         let (d, middle) = add(&d, frame(60.0, 60.0, 140.0, 140.0));
         let (d, top) = add(&d, step(pt(100.0, 100.0)));
-        assert_eq!(d.hit(pt(100.0, 100.0), 0.0), Some(top));
+        assert_eq!(d.hit(pt(100.0, 100.0), 0.0, any), Some(top));
         // On the frame line, away from the number: the frame is above the cover.
-        assert_eq!(d.hit(pt(60.0, 100.0), 0.0), Some(middle));
+        assert_eq!(d.hit(pt(60.0, 100.0), 0.0, any), Some(middle));
         // Inside the cover only.
-        assert_eq!(d.hit(pt(55.0, 55.0), 0.0), Some(bottom));
-        assert_eq!(d.hit(pt(250.0, 180.0), 0.0), None);
+        assert_eq!(d.hit(pt(55.0, 55.0), 0.0, any), Some(bottom));
+        assert_eq!(d.hit(pt(250.0, 180.0), 0.0, any), None);
+        // Whoever looks for a cover sees through what lies on it.
+        let is_cover = |s: &Shape| matches!(s, Shape::Cover { .. });
+        assert_eq!(d.hit(pt(100.0, 100.0), 0.0, is_cover), Some(bottom));
         // Take the top one away and the next shows through.
         let d = d.without_mark(top).unwrap();
-        assert_eq!(d.hit(pt(100.0, 100.0), 0.0), Some(bottom));
+        assert_eq!(d.hit(pt(100.0, 100.0), 0.0, any), Some(bottom));
     }
 
     #[test]
     fn tolerance_makes_thin_marks_easier_to_hit_and_bad_values_do_nothing() {
         let d = blank(300, 200);
+        let any = |_: &Shape| true;
         let (d, line) = add(&d, pen(&[pt(10.0, 100.0), pt(200.0, 100.0)]));
-        assert_eq!(d.hit(pt(100.0, 108.0), 0.0), None);
-        assert_eq!(d.hit(pt(100.0, 108.0), 8.0), Some(line));
-        assert_eq!(d.hit(pt(100.0, 108.0), f32::NAN), None);
-        assert_eq!(d.hit(pt(100.0, 108.0), -5.0), None);
-        assert_eq!(d.hit(pt(f32::NAN, 100.0), 8.0), None);
+        assert_eq!(d.hit(pt(100.0, 108.0), 0.0, any), None);
+        assert_eq!(d.hit(pt(100.0, 108.0), 8.0, any), Some(line));
+        assert_eq!(d.hit(pt(100.0, 108.0), f32::NAN, any), None);
+        assert_eq!(d.hit(pt(100.0, 108.0), -5.0, any), None);
+        assert_eq!(d.hit(pt(f32::NAN, 100.0), 8.0, any), None);
     }
 
     #[test]
@@ -1085,7 +1113,7 @@ mod tests {
         let covered = |x: i32, y: i32, p: &Picture| {
             p.pixel(crate::geometry::PxPoint::new(x, y)).unwrap() == COVER_ARGB
         };
-        let plain = d.redacted_picture().unwrap();
+        let plain = kept(&d);
         // Rounds outward: 10..31 by 5..21.
         assert!(covered(10, 5, &plain) && covered(30, 20, &plain));
         assert!(!covered(9, 5, &plain) && !covered(31, 20, &plain) && !covered(10, 21, &plain));
@@ -1095,21 +1123,13 @@ mod tests {
             .unwrap()
             .with_background(Some(Swatch::Yellow))
             .unwrap();
-        let after = styled.redacted_picture().unwrap();
-        assert_eq!(after.argb(), plain.argb());
-        assert_eq!(after.size(), PxSize::new(60, 40));
+        let after = kept(&styled);
+        assert_eq!(after.size(), PxSize::new(30, 25));
+        for y in 0..25 {
+            assert_eq!(after.row(y), &plain.row(y + 10)[20..50]);
+        }
         // The original is untouched.
         assert!(!covered(15, 10, d.picture()));
-    }
-
-    #[test]
-    fn a_document_without_covers_hands_back_the_same_pixels() {
-        let d = blank(20, 20);
-        let (d, _) = add(&d, frame(1.0, 1.0, 9.0, 9.0));
-        assert!(std::ptr::eq(
-            d.redacted_picture().unwrap().argb(),
-            d.picture().argb()
-        ));
     }
 
     #[test]

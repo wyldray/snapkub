@@ -123,11 +123,6 @@ impl Editing {
         self.picked
     }
 
-    /// Between a press and letting go.
-    pub fn is_busy(&self) -> bool {
-        self.grip.is_some()
-    }
-
     /// The mark that people are drawing or moving, once it looks different from before.
     pub fn in_hand(&self) -> Option<&Mark> {
         let document = self.document();
@@ -157,12 +152,7 @@ impl Editing {
         self.history.is_dirty()
     }
 
-    /// The picture was copied, saved or put where it belongs.
-    pub fn mark_safe(&mut self) {
-        self.history.mark_saved();
-    }
-
-    /// As `mark_safe`, for the state that had this `revision`.
+    /// The picture was copied, saved or put where it belongs, as it was when it had this `revision`.
     pub fn mark_safe_as(&mut self, revision: u64) {
         self.history.mark_saved_as(revision);
     }
@@ -226,26 +216,26 @@ impl Editing {
         {
             return Under::Grip(id, handle);
         }
-        match document.hit(at, reach) {
-            Some(id) if self.holds(id) => match document.handle_at(id, at, reach) {
+        // What other tools made may lie on top, as an arrow does on the number it starts from.
+        match document.hit(at, reach, |shape| self.holds(shape)) {
+            Some(id) => match document.handle_at(id, at, reach) {
                 Some(handle) => Under::Grip(id, handle),
                 None => Under::Mark(id),
             },
-            _ => Under::Ground,
+            None => Under::Ground,
         }
     }
 
     /// Whether the tool in the hand made this mark. Lines drawn by hand stay as they are: going over
     /// one again is how people draw.
-    fn holds(&self, id: MarkId) -> bool {
-        let shape = self.document().mark(id).map(|m| &m.shape);
+    fn holds(&self, shape: &Shape) -> bool {
         matches!(
             (self.tool, shape),
-            (Tool::Arrow, Some(Shape::Arrow { .. }))
-                | (Tool::Frame, Some(Shape::Frame { .. }))
-                | (Tool::Text, Some(Shape::Text { .. }))
-                | (Tool::Step, Some(Shape::Step { .. }))
-                | (Tool::Cover, Some(Shape::Cover { .. }))
+            (Tool::Arrow, Shape::Arrow { .. })
+                | (Tool::Frame, Shape::Frame { .. })
+                | (Tool::Text, Shape::Text { .. })
+                | (Tool::Step, Shape::Step { .. })
+                | (Tool::Cover, Shape::Cover { .. })
         )
     }
 
@@ -408,11 +398,14 @@ impl Editing {
         }
     }
 
-    /// People finished typing. Without words there is no text, and one that was there goes.
-    pub fn write(&mut self, spot: &Spot, words: &str) {
+    /// People finished typing. Without words there is no text, and one that was there goes. Answers
+    /// `false` when a picture full of marks has no place for the words, so that they are not lost.
+    pub fn write(&mut self, spot: &Spot, words: &str) -> bool {
         let now = self.document();
         let next = match (spot.mark, Text::new(words)) {
-            (Some(id), _) if self.words(id) == Some(words) && self.stands_at(id, spot.at) => return,
+            (Some(id), _) if self.words(id) == Some(words) && self.stands_at(id, spot.at) => {
+                return true;
+            }
             (Some(id), Some(_)) => now.with_text(id, words).and_then(|next| {
                 let at = self.place_of(id).unwrap_or(spot.at);
                 next.with_moved(id, spot.at.x - at.x, spot.at.y - at.y)
@@ -422,11 +415,9 @@ impl Editing {
                 let (at, colour) = (spot.at, self.colour);
                 return self.add(Shape::Text { at, text, colour });
             }
-            (None, None) => return,
+            (None, None) => return true,
         };
-        if let Ok(next) = next {
-            self.history.commit(next);
-        }
+        self.accept(next)
     }
 
     fn place_of(&self, id: MarkId) -> Option<PicPoint> {
@@ -442,11 +433,18 @@ impl Editing {
 
     // Changes
 
-    fn add(&mut self, shape: Shape) {
-        // The only way this fails is a picture that is full of marks.
-        if let Ok((next, _)) = self.document().with_mark(shape) {
-            self.history.commit(next);
-        }
+    /// Answers whether there was room. The only way this fails is a picture that is full of marks.
+    fn add(&mut self, shape: Shape) -> bool {
+        let next = self.document().with_mark(shape);
+        self.accept(next.map(|(document, _)| document))
+    }
+
+    fn accept(&mut self, next: Result<Document, DocumentError>) -> bool {
+        let Ok(next) = next else {
+            return false;
+        };
+        self.history.commit(next);
+        true
     }
 
     /// The Delete key. Answers whether something went.
@@ -520,7 +518,10 @@ fn straightened(points: &[PicPoint], constrain: bool) -> Vec<PicPoint> {
 
 #[cfg(test)]
 mod tests {
-    use domain::geometry::{PxRect, PxSize};
+    use domain::{
+        document::MAX_MARKS,
+        geometry::{PxRect, PxSize},
+    };
 
     use super::*;
 
@@ -607,6 +608,30 @@ mod tests {
         ));
         assert!(e.undo());
         assert!(matches!(shapes(&e)[1], Shape::Arrow { from, .. } if from == pt(100.0, 100.0)));
+    }
+
+    #[test]
+    fn a_tool_finds_its_own_mark_under_those_of_other_tools() {
+        let mut e = editing();
+        e.take(Tool::Step);
+        e.press(pt(100.0, 100.0), REACH);
+        e.release();
+        e.take(Tool::Arrow);
+        drag(&mut e, pt(100.0, 100.0), pt(200.0, 100.0));
+        e.take(Tool::Step);
+        drag(&mut e, pt(100.0, 100.0), pt(100.0, 150.0));
+        assert!(matches!(
+            shapes(&e)[..],
+            [Shape::Step { at, .. }, Shape::Arrow { from, .. }]
+                if at == pt(100.0, 150.0) && from == pt(100.0, 100.0)
+        ));
+        e.take(Tool::Cover);
+        drag(&mut e, pt(100.0, 200.0), pt(200.0, 220.0));
+        e.take(Tool::Highlighter);
+        drag(&mut e, pt(90.0, 210.0), pt(210.0, 210.0));
+        e.take(Tool::Cover);
+        let cover = e.document().marks()[2].id;
+        assert_eq!(e.under(pt(150.0, 210.0), REACH), Under::Mark(cover));
     }
 
     #[test]
@@ -727,11 +752,48 @@ mod tests {
     }
 
     #[test]
+    fn words_that_find_no_place_are_not_called_written() {
+        let mut full = editing().document().clone();
+        for i in 0..MAX_MARKS {
+            let (at, colour) = (pt(i as f32 % 400.0, 20.0), Swatch::Blue);
+            full = full.with_mark(Shape::Step { at, colour }).unwrap().0;
+        }
+        let mut e = editing();
+        e.history = History::new(full);
+        let spot = Spot {
+            at: pt(50.0, 100.0),
+            mark: None,
+        };
+        assert!(!e.write(&spot, "long story"));
+        assert!(!e.is_dirty());
+        // Nothing to write is nothing lost.
+        assert!(e.write(&spot, " "));
+        e.take(Tool::Step);
+        e.press(pt(50.0, 20.0), REACH);
+        assert!(e.delete());
+        assert!(e.write(&spot, "long story"));
+        // Words that are there already can always change.
+        let mark = e.document().marks().last().map(|m| m.id);
+        assert!(e.write(&Spot { mark, ..spot }, "short"));
+        assert_eq!(e.words(mark.unwrap()), Some("short"));
+    }
+
+    #[test]
+    fn words_that_nobody_can_see_change_nothing() {
+        let mut e = editing();
+        let at = pt(50.0, 100.0);
+        for words in ["\u{200B}", "\u{202E} \u{FEFF}"] {
+            e.write(&Spot { at, mark: None }, words);
+        }
+        assert!(shapes(&e).is_empty() && !e.is_dirty());
+    }
+
+    #[test]
     fn calling_off_a_drag_leaves_everything_as_it_was() {
         let mut e = editing();
         e.press(pt(10.0, 10.0), REACH);
         e.drag(pt(90.0, 90.0), false);
-        assert!(e.is_busy());
+        assert!(e.grip.is_some());
         assert!(e.call_off());
         assert!(!e.call_off());
         assert!(shapes(&e).is_empty());
@@ -741,10 +803,50 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_that_came_to_nothing_leaves_undo_and_redo() {
+        let mut e = editing();
+        e.take(Tool::Arrow);
+        drag(&mut e, pt(20.0, 20.0), pt(120.0, 90.0));
+        drag(&mut e, pt(220.0, 120.0), pt(320.0, 190.0));
+        e.undo();
+        let revision = e.revision();
+        // Esc, and a click that shakes.
+        e.press(pt(50.0, 200.0), REACH);
+        e.drag(pt(90.0, 250.0), false);
+        e.call_off();
+        e.press(pt(50.0, 200.0), REACH);
+        e.drag(pt(53.0, 200.0), false);
+        e.drag(pt(50.0, 200.0), false);
+        e.release();
+        assert_eq!((e.revision(), shapes(&e).len()), (revision, 1));
+        assert!(e.redo());
+        assert_eq!(shapes(&e).len(), 2);
+        assert!(e.undo() && e.undo() && !e.undo());
+    }
+
+    #[test]
+    fn a_move_that_goes_nowhere_is_no_step() {
+        let mut e = editing();
+        e.take(Tool::Cover);
+        // As wide as the picture, so there is no room sideways.
+        drag(&mut e, pt(0.0, 100.0), pt(400.0, 140.0));
+        e.mark_safe_as(e.revision());
+        drag(&mut e, pt(150.0, 120.0), pt(250.0, 120.0));
+        assert!(!e.is_dirty());
+        // Carried away and put back.
+        e.press(pt(150.0, 120.0), REACH);
+        e.drag(pt(150.0, 200.0), false);
+        e.drag(pt(150.0, 120.0), false);
+        e.release();
+        assert!(!e.is_dirty());
+        assert!(e.undo() && !e.undo());
+    }
+
+    #[test]
     fn a_safe_place_is_reached_by_undo_too() {
         let mut e = editing();
         drag(&mut e, pt(10.0, 10.0), pt(90.0, 90.0));
-        e.mark_safe();
+        e.mark_safe_as(e.revision());
         assert!(!e.is_dirty());
         drag(&mut e, pt(10.0, 60.0), pt(90.0, 60.0));
         assert!(e.is_dirty());
