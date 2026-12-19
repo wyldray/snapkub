@@ -144,6 +144,20 @@ impl App {
 
     /// Runs after every batch of messages. Says when it wants to run again.
     pub fn turn(&mut self) -> Next {
+        let mut next = self.run_once();
+        // Some window calls let Windows deliver messages that were sent, such as the end of our
+        // clipboard offer. What they queued during the turn is heard now, not at the next message,
+        // which may be a long time away.
+        while next != Next::Quit
+            && let Some(event) = self.host.next_event()
+        {
+            self.hear(event);
+            next = self.run_once();
+        }
+        next
+    }
+
+    fn run_once(&mut self) -> Next {
         while let Some(event) = self.host.next_event() {
             self.hear(event);
         }
