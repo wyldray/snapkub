@@ -218,9 +218,15 @@ impl Document {
         }
     }
 
-    /// The topmost mark under a point. `tolerance` is how far off a click may be, in picture pixels,
-    /// which the caller works out from the zoom so that marks are as easy to hit at every zoom.
-    pub fn hit(&self, at: PicPoint, tolerance: f32) -> Option<MarkId> {
+    /// The topmost mark under a point that is `wanted`. `tolerance` is how far off a click may be, in
+    /// picture pixels, which the caller works out from the zoom so that marks are as easy to hit at
+    /// every zoom.
+    pub fn hit(
+        &self,
+        at: PicPoint,
+        tolerance: f32,
+        wanted: impl Fn(&Shape) -> bool,
+    ) -> Option<MarkId> {
         if !at.is_finite() {
             return None;
         }
@@ -228,7 +234,7 @@ impl Document {
         self.marks
             .iter()
             .rev()
-            .find(|m| m.shape.is_under(at, tolerance, self.density))
+            .find(|m| wanted(&m.shape) && m.shape.is_under(at, tolerance, self.density))
             .map(|m| m.id)
     }
 
@@ -581,29 +587,34 @@ mod tests {
     #[test]
     fn the_topmost_mark_is_hit_first() {
         let d = blank(300, 200);
+        let any = |_: &Shape| true;
         let (d, bottom) = add(&d, cover(50.0, 50.0, 150.0, 150.0));
         let (d, middle) = add(&d, frame(60.0, 60.0, 140.0, 140.0));
         let (d, top) = add(&d, step(pt(100.0, 100.0)));
-        assert_eq!(d.hit(pt(100.0, 100.0), 0.0), Some(top));
+        assert_eq!(d.hit(pt(100.0, 100.0), 0.0, any), Some(top));
         // On the frame line, away from the number: the frame is above the cover.
-        assert_eq!(d.hit(pt(60.0, 100.0), 0.0), Some(middle));
+        assert_eq!(d.hit(pt(60.0, 100.0), 0.0, any), Some(middle));
         // Inside the cover only.
-        assert_eq!(d.hit(pt(55.0, 55.0), 0.0), Some(bottom));
-        assert_eq!(d.hit(pt(250.0, 180.0), 0.0), None);
+        assert_eq!(d.hit(pt(55.0, 55.0), 0.0, any), Some(bottom));
+        assert_eq!(d.hit(pt(250.0, 180.0), 0.0, any), None);
+        // Whoever looks for a cover sees through what lies on it.
+        let is_cover = |s: &Shape| matches!(s, Shape::Cover { .. });
+        assert_eq!(d.hit(pt(100.0, 100.0), 0.0, is_cover), Some(bottom));
         // Take the top one away and the next shows through.
         let d = d.without_mark(top).unwrap();
-        assert_eq!(d.hit(pt(100.0, 100.0), 0.0), Some(bottom));
+        assert_eq!(d.hit(pt(100.0, 100.0), 0.0, any), Some(bottom));
     }
 
     #[test]
     fn tolerance_makes_thin_marks_easier_to_hit_and_bad_values_do_nothing() {
         let d = blank(300, 200);
+        let any = |_: &Shape| true;
         let (d, line) = add(&d, pen(&[pt(10.0, 100.0), pt(200.0, 100.0)]));
-        assert_eq!(d.hit(pt(100.0, 108.0), 0.0), None);
-        assert_eq!(d.hit(pt(100.0, 108.0), 8.0), Some(line));
-        assert_eq!(d.hit(pt(100.0, 108.0), f32::NAN), None);
-        assert_eq!(d.hit(pt(100.0, 108.0), -5.0), None);
-        assert_eq!(d.hit(pt(f32::NAN, 100.0), 8.0), None);
+        assert_eq!(d.hit(pt(100.0, 108.0), 0.0, any), None);
+        assert_eq!(d.hit(pt(100.0, 108.0), 8.0, any), Some(line));
+        assert_eq!(d.hit(pt(100.0, 108.0), f32::NAN, any), None);
+        assert_eq!(d.hit(pt(100.0, 108.0), -5.0, any), None);
+        assert_eq!(d.hit(pt(f32::NAN, 100.0), 8.0, any), None);
     }
 
     #[test]

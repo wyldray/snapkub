@@ -221,26 +221,26 @@ impl Editing {
         {
             return Under::Grip(id, handle);
         }
-        match document.hit(at, reach) {
-            Some(id) if self.holds(id) => match document.handle_at(id, at, reach) {
+        // What other tools made may lie on top, as an arrow does on the number it starts from.
+        match document.hit(at, reach, |shape| self.holds(shape)) {
+            Some(id) => match document.handle_at(id, at, reach) {
                 Some(handle) => Under::Grip(id, handle),
                 None => Under::Mark(id),
             },
-            _ => Under::Ground,
+            None => Under::Ground,
         }
     }
 
     /// Whether the tool in the hand made this mark. Lines drawn by hand stay as they are: going over
     /// one again is how people draw.
-    fn holds(&self, id: MarkId) -> bool {
-        let shape = self.document().mark(id).map(|m| &m.shape);
+    fn holds(&self, shape: &Shape) -> bool {
         matches!(
             (self.tool, shape),
-            (Tool::Arrow, Some(Shape::Arrow { .. }))
-                | (Tool::Frame, Some(Shape::Frame { .. }))
-                | (Tool::Text, Some(Shape::Text { .. }))
-                | (Tool::Step, Some(Shape::Step { .. }))
-                | (Tool::Cover, Some(Shape::Cover { .. }))
+            (Tool::Arrow, Shape::Arrow { .. })
+                | (Tool::Frame, Shape::Frame { .. })
+                | (Tool::Text, Shape::Text { .. })
+                | (Tool::Step, Shape::Step { .. })
+                | (Tool::Cover, Shape::Cover { .. })
         )
     }
 
@@ -602,6 +602,30 @@ mod tests {
         ));
         assert!(e.undo());
         assert!(matches!(shapes(&e)[1], Shape::Arrow { from, .. } if from == pt(100.0, 100.0)));
+    }
+
+    #[test]
+    fn a_tool_finds_its_own_mark_under_those_of_other_tools() {
+        let mut e = editing();
+        e.take(Tool::Step);
+        e.press(pt(100.0, 100.0), REACH);
+        e.release();
+        e.take(Tool::Arrow);
+        drag(&mut e, pt(100.0, 100.0), pt(200.0, 100.0));
+        e.take(Tool::Step);
+        drag(&mut e, pt(100.0, 100.0), pt(100.0, 150.0));
+        assert!(matches!(
+            shapes(&e)[..],
+            [Shape::Step { at, .. }, Shape::Arrow { from, .. }]
+                if at == pt(100.0, 150.0) && from == pt(100.0, 100.0)
+        ));
+        e.take(Tool::Cover);
+        drag(&mut e, pt(100.0, 200.0), pt(200.0, 220.0));
+        e.take(Tool::Highlighter);
+        drag(&mut e, pt(90.0, 210.0), pt(210.0, 210.0));
+        e.take(Tool::Cover);
+        let cover = e.document().marks()[2].id;
+        assert_eq!(e.under(pt(150.0, 210.0), REACH), Under::Mark(cover));
     }
 
     #[test]
