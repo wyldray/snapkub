@@ -26,6 +26,8 @@ const UNITS_PER_INCH: u64 = 96;
 const MAX_DPI: u32 = 2_400;
 /// The line stays one pixel wide however sharp the screen is.
 const LINE_WIDTH: i32 = 1;
+/// Pictures shrink in steps of this fine a share of their size, which is below one pixel.
+const WHOLE: i64 = 1 << 16;
 
 /// All distances of the design, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +160,50 @@ pub fn plan(sizes: &[PxSize], metrics: Metrics) -> Result<Layout, StackError> {
     );
     checked_area(size).map_err(into_stack_error)?;
     Ok(Layout { size, places })
+}
+
+/// As `plan`, but a joined picture of more than `most` pixels is made to fit: all its pictures get
+/// smaller by one common share. The white space and the badges keep their size, so step numbers
+/// stay easy to read.
+pub fn plan_to_fit(sizes: &[PxSize], metrics: Metrics, most: usize) -> Result<Layout, StackError> {
+    match plan_within(sizes, metrics, most) {
+        Err(StackError::TooLarge) => {}
+        done => return done,
+    }
+    let mut best = Err(StackError::TooLarge);
+    // Halves the range between a share that fits and one that does not until they are neighbours.
+    let (mut fits, mut too_large) = (0, WHOLE);
+    while too_large - fits > 1 {
+        let share = fits + (too_large - fits) / 2;
+        let smaller: Vec<PxSize> = sizes.iter().map(|size| shrunk(*size, share)).collect();
+        match plan_within(&smaller, metrics, most) {
+            Err(StackError::TooLarge) => too_large = share,
+            Err(e) => return Err(e),
+            done => {
+                best = done;
+                fits = share;
+            }
+        }
+    }
+    best
+}
+
+fn plan_within(sizes: &[PxSize], metrics: Metrics, most: usize) -> Result<Layout, StackError> {
+    let layout = plan(sizes, metrics)?;
+    match checked_area(layout.size) {
+        Ok(area) if area <= most => Ok(layout),
+        _ => Err(StackError::TooLarge),
+    }
+}
+
+/// `share` parts of `WHOLE` of a size. A side never vanishes, and one that was nonsense stays so.
+fn shrunk(size: PxSize, share: i64) -> PxSize {
+    let side = |v: i32| {
+        let smaller = (i64::from(v) * share + WHOLE / 2) / WHOLE;
+        // Never larger than `v`, so it always fits.
+        i32::try_from(smaller).unwrap_or(v).max(v.min(1))
+    };
+    PxSize::new(side(size.w), side(size.h))
 }
 
 /// One picture with its line, set down with its top at `y`. Gives back its place and how many
@@ -312,6 +358,7 @@ fn into_stack_error(e: PictureError) -> StackError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture::MAX_PIXELS;
 
     fn size(w: i32, h: i32) -> PxSize {
         PxSize::new(w, h)
@@ -550,6 +597,76 @@ mod tests {
             plan(&[size(10_000, 6_000), size(10_000, 5_000)], plain).unwrap_err(),
             StackError::TooLarge
         );
+    }
+
+    const SCREEN_4K: PxSize = PxSize::new(3_840, 2_160);
+
+    #[test]
+    fn thirty_screens_of_4k_shrink_together_until_they_fit() {
+        let screens = [SCREEN_4K; MAX_PICTURES];
+        for (dpi, numbered) in [(96, false), (96, true), (192, true)] {
+            let metrics = at(dpi, numbered);
+            assert_eq!(plan(&screens, metrics).unwrap_err(), StackError::TooLarge);
+            let layout = plan_to_fit(&screens, metrics, MAX_PIXELS).unwrap();
+            let area = layout.size().area().unwrap();
+            // It fits, and hardly any of the room is wasted.
+            assert!(area <= MAX_PIXELS && area > MAX_PIXELS / 100 * 99, "{area}");
+            let first = layout.places()[0];
+            for (n, place) in layout.places().iter().enumerate() {
+                assert_eq!(place.picture.size(), first.picture.size());
+                // The badge is the size of the design, and nothing overlaps.
+                let side = place.badge.map(|b| b.w);
+                assert_eq!(side, metrics.badge_side());
+                let y = metrics.padding + n as i32 * (first.frame.h + metrics.gap);
+                assert_eq!(place.frame.y, y);
+            }
+            let (w, h) = (first.picture.w, first.picture.h);
+            assert!((w * 9 - h * 16).abs() <= 16, "{w} x {h} lost its shape");
+            assert!(w > 2_000, "{w} is smaller than it has to be");
+        }
+    }
+
+    #[test]
+    fn pictures_of_different_sizes_shrink_by_the_same_share() {
+        let sizes = [size(4_000, 1_000), size(2_000, 3_000), size(1, 8)];
+        let layout = plan_to_fit(&sizes, at(96, true), 5_000_000).unwrap();
+        let widths: Vec<_> = layout.places().iter().map(|p| p.picture.w).collect();
+        let heights: Vec<_> = layout.places().iter().map(|p| p.picture.h).collect();
+        assert!((widths[0] - 2 * widths[1]).abs() <= 1, "{widths:?}");
+        assert!((heights[1] - 3 * heights[0]).abs() <= 2, "{heights:?}");
+        // A thin line does not vanish.
+        assert!(widths[2] == 1 && heights[2] >= 1);
+        assert!(layout.size().area().unwrap() <= 5_000_000);
+    }
+
+    #[test]
+    fn pictures_that_fit_keep_their_size() {
+        let sizes = [size(100, 60), size(80, 20)];
+        let exact = plan(&sizes, at(96, true)).unwrap();
+        let area = exact.size().area().unwrap();
+        for most in [area, MAX_PIXELS] {
+            assert_eq!(plan_to_fit(&sizes, at(96, true), most).unwrap(), exact);
+        }
+        let tighter = plan_to_fit(&sizes, at(96, true), area - 1).unwrap();
+        assert!(tighter.size().area().unwrap() < area);
+    }
+
+    #[test]
+    fn shrinking_cannot_help_when_the_white_space_is_too_large_or_the_input_is_nonsense() {
+        let plain = at(96, false);
+        let fit = |sizes: &[PxSize], most| plan_to_fit(sizes, plain, most).unwrap_err();
+        assert_eq!(fit(&[size(5, 5)], 100), StackError::TooLarge);
+        assert_eq!(fit(&[], MAX_PIXELS), StackError::Nothing);
+        assert_eq!(fit(&[size(5, 0)], MAX_PIXELS), StackError::BadMeasure);
+        // A bad size behind one that has to shrink is still found.
+        let hidden = [SCREEN_4K, size(0, 5)];
+        assert_eq!(fit(&hidden, 1_000_000), StackError::BadMeasure);
+        assert_eq!(fit(&[size(-3, i32::MAX); 3], 1_000), StackError::BadMeasure);
+        let many = [size(1, 1); MAX_PICTURES + 1];
+        assert_eq!(fit(&many, MAX_PIXELS), StackError::TooMany);
+        // Sizes that overflow at full size may fit once they are smaller.
+        let long = [size(1, i32::MAX), size(1, i32::MAX)];
+        assert!(plan_to_fit(&long, plain, MAX_PIXELS).is_ok());
     }
 
     #[test]

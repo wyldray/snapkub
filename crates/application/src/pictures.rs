@@ -255,6 +255,10 @@ impl Pictures {
     }
 
     pub fn copy_set(&mut self) {
+        self.offer_set(|clipboard, offer| clipboard.offer(offer));
+    }
+
+    fn offer_set(&mut self, put: fn(&dyn ClipboardWriter, Rc<SetOffer>) -> Result<(), PortError>) {
         let offer = SetOffer::new(
             self.collect.set().clone(),
             self.tools.store.clone(),
@@ -263,7 +267,7 @@ impl Pictures {
             self.dpi,
             self.tools.heading,
         );
-        let done = self.tools.clipboard.offer(offer.clone());
+        let done = put(&*self.tools.clipboard, offer.clone());
         self.offer = done.is_ok().then_some(Offer::Set(offer));
         self.left_out = 0;
     }
@@ -325,7 +329,8 @@ impl Pictures {
             let _ = self.tools.clipboard.withdraw();
             self.offer = None;
         } else {
-            self.copy_set();
+            // Another program may copy something right now, and that must stay.
+            self.offer_set(|clipboard, offer| clipboard.replace(offer));
         }
     }
 
@@ -364,6 +369,8 @@ mod tests {
         offer: RefCell<Option<Rc<dyn Offered>>>,
         offers: Cell<usize>,
         refuses: Cell<bool>,
+        /// Another program copies something just before the next offer that follows a change.
+        is_raced: Cell<bool>,
     }
 
     impl ClipboardWriter for Board {
@@ -374,6 +381,14 @@ mod tests {
             self.offers.set(self.offers.get() + 1);
             self.offer.replace(Some(what));
             Ok(())
+        }
+
+        fn replace(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {
+            if self.is_raced.get() {
+                self.offer.replace(None);
+                return Err(PortError::ClipboardTaken);
+            }
+            self.offer(what)
         }
 
         fn is_ours(&self) -> bool {
@@ -520,6 +535,17 @@ mod tests {
         assert_eq!(r.board.offers.get(), before);
         assert_eq!(r.pictures.copied(), Copied::No);
         r.pictures.copy_set();
+        assert_eq!(r.pictures.copied(), Copied::Set(3));
+    }
+
+    #[test]
+    fn losing_the_clipboard_during_a_change_is_noticed_and_a_new_capture_takes_it_back() {
+        let mut r = rig().with_set(2);
+        r.board.is_raced.set(true);
+        r.pictures.set_joined(true);
+        assert!(!r.pictures.is_set_copied());
+        assert_eq!(r.pictures.copied(), Copied::No);
+        assert_eq!(r.take(3), Taken::Step(3));
         assert_eq!(r.pictures.copied(), Copied::Set(3));
     }
 

@@ -31,6 +31,8 @@ pub enum PortError {
     BadPicture,
     #[error("this format is not offered")]
     NotOffered,
+    #[error("another program has copied something since")]
+    ClipboardTaken,
     #[error(transparent)]
     Paste(#[from] PasteError),
     #[error(transparent)]
@@ -141,10 +143,15 @@ pub trait Badge {
 }
 
 pub trait ClipboardWriter {
+    /// Puts `what` on the clipboard, whatever is there now. This is for when people copy.
     fn offer(&self, what: Rc<dyn Offered>) -> Result<(), PortError>;
+    /// Puts `what` in the place of our last offer, which has changed. What another program copied
+    /// since stays, and then the answer is `ClipboardTaken`.
+    fn replace(&self, what: Rc<dyn Offered>) -> Result<(), PortError>;
     /// Whether what we offered last is still what people would paste.
     fn is_ours(&self) -> bool;
-    /// Takes our offer back. What another program put there stays.
+    /// Takes our offer back. What another program copied since stays, and then the answer is
+    /// `ClipboardTaken`.
     fn withdraw(&self) -> Result<(), PortError>;
 }
 
@@ -157,7 +164,8 @@ pub trait SetStore {
     fn read(&self, id: PictureId, most: usize) -> Result<Vec<u8>, PortError>;
     /// Forgetting a picture that is not there is not an error.
     fn remove(&self, id: PictureId) -> Result<(), PortError>;
-    /// Forgets every picture of every set, and the files made by `export`.
+    /// Forgets every picture of every set. The files that `export` made last may stay for a while,
+    /// because the program that pasted them may not have read them yet.
     fn clear(&self) -> Result<(), PortError>;
     /// Makes one file per picture, in the order given, for pasting as files. `number` is the step
     /// the file is named after: `SnapKub 3.png`. Every call makes its files in a place of its own,

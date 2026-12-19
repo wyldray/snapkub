@@ -4,8 +4,8 @@
 //!
 //! A paste of files gets its own subfolder inside it, holding links to the pictures under the names
 //! `SnapKub 1.png`, `SnapKub 2.png` and so on. The program that pasted may keep using those files
-//! for a while, so an earlier paste's folder is not deleted when the next one is made. Only the
-//! last few are kept.
+//! for a while, so an earlier paste's folder is not deleted when the next one is made, and the very
+//! last ones even outlive their set. Only a few are kept, and none after the app ends.
 
 use std::{
     cell::{Cell, RefCell},
@@ -42,6 +42,9 @@ const OWNER_ONLY: PCWSTR = w!("D:P(A;OICI;FA;;;OW)");
 
 /// How many pastes of files keep their folder. Older ones are deleted when a newer one is made.
 const MAX_PASTE_FOLDERS: usize = 8;
+/// How many of them stay when a new set starts. The pictures of the old set are gone by then, so
+/// these take real space on the disk.
+const PASTES_THAT_OUTLIVE_A_SET: usize = 2;
 /// Names made by this app: `p` and a counter, and `SnapKub ` with a step number.
 const PASTE_FOLDER_PREFIX: &str = "p";
 const EXPORT_PREFIX: &str = "SnapKub ";
@@ -53,7 +56,7 @@ pub struct SetFolder {
     home: PathBuf,
     /// Made when the first picture arrives, so most runs never touch the disk.
     folder: RefCell<Option<PathBuf>>,
-    /// The folders of the latest pastes of files, oldest first.
+    /// The folders of the latest pastes of files, oldest first. All are inside `folder`.
     pastes: RefCell<VecDeque<PathBuf>>,
     pastes_made: Cell<u64>,
 }
@@ -103,15 +106,23 @@ impl SetFolder {
     /// Starts keeping a paste's folder, and deletes the oldest beyond the limit. That may fail
     /// when a program still holds a file, and then the next sweep or clear gets it.
     fn keep_paste_folder(&self, paste: PathBuf) {
-        let too_old: Vec<PathBuf> = {
-            let mut kept = self.pastes.borrow_mut();
-            kept.push_back(paste);
-            let extra = kept.len().saturating_sub(MAX_PASTE_FOLDERS);
-            kept.drain(..extra).collect()
-        };
-        for old in too_old {
+        self.pastes.borrow_mut().push_back(paste);
+        for old in self.oldest_pastes_beyond(MAX_PASTE_FOLDERS) {
             let _ = take_away_paste(&old);
         }
+    }
+
+    /// Stops keeping all but the latest `most` pastes, and answers which ones those were.
+    fn oldest_pastes_beyond(&self, most: usize) -> Vec<PathBuf> {
+        let mut kept = self.pastes.borrow_mut();
+        let extra = kept.len().saturating_sub(most);
+        kept.drain(..extra).collect()
+    }
+
+    /// Everything goes, whoever may still be using it.
+    fn take_all_away(&self) -> io::Result<()> {
+        self.pastes.borrow_mut().clear();
+        self.folder.take().map_or(Ok(()), |f| take_away(&f))
     }
 
     fn file(&self, id: PictureId) -> Option<PathBuf> {
@@ -156,11 +167,17 @@ impl SetStore for SetFolder {
     }
 
     fn clear(&self) -> Result<(), PortError> {
-        self.pastes.borrow_mut().clear();
-        match self.folder.take() {
-            Some(folder) => told("clear the set", take_away(&folder)),
-            None => Ok(()),
-        }
+        // Whatever is not kept any more is deleted with the rest of the folder.
+        self.oldest_pastes_beyond(PASTES_THAT_OUTLIVE_A_SET);
+        let kept = self.pastes.borrow().clone();
+        let folder = self.folder.borrow().clone();
+        let cleared = match folder {
+            Some(folder) if !kept.is_empty() => {
+                entries(&folder).and_then(|found| delete_ours(found, &kept))
+            }
+            _ => self.take_all_away(),
+        };
+        told("clear the set", cleared)
     }
 
     fn export(&self, pictures: &[(usize, PictureId)]) -> Result<Vec<Option<PathBuf>>, PortError> {
@@ -184,7 +201,7 @@ impl SetStore for SetFolder {
 
 impl Drop for SetFolder {
     fn drop(&mut self) {
-        let _ = self.clear();
+        let _ = self.take_all_away();
         // Stays if something that is not ours is in there.
         let _ = fs::remove_dir(&self.home);
     }
@@ -193,33 +210,54 @@ impl Drop for SetFolder {
 /// Takes away what earlier runs left. Nothing but folders and files named the way this app names
 /// them is touched, and a link is never followed to where it points.
 fn sweep(home: &Path) {
-    if !is_folder(home) {
-        return;
-    }
-    for entry in fs::read_dir(home).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if is_our_folder(&entry.file_name()) && is_folder(&path) {
-            let _ = take_away(&path);
+    for entry in entries(home).into_iter().flatten() {
+        if is_our_folder(&entry.file_name()) {
+            let _ = take_away(&entry.path());
         }
     }
 }
 
+/// Deletes the folder of a set with all it holds. Where a file cannot be deleted the rest still
+/// goes, and the error says that the folder is still there.
 fn take_away(folder: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(folder)?.flatten() {
-        let (name, path) = (entry.file_name(), entry.path());
-        if is_our_file(&name) {
-            // On a link this removes the link.
-            let _ = fs::remove_file(path);
-        } else if is_our_paste_folder(&name) && is_folder(&path) {
-            let _ = take_away_paste(&path);
-        }
-    }
+    let _ = delete_ours(entries(folder)?, &VecDeque::new());
     fs::remove_dir(folder)
 }
 
-/// Empties one paste's folder, which holds nothing but files named by this app.
+/// Deletes the pictures found in the folder of a set, and its pastes except for those in `kept`.
+/// Goes on after a failure, and answers with the first one.
+fn delete_ours(
+    found: impl Iterator<Item = fs::DirEntry>,
+    kept: &VecDeque<PathBuf>,
+) -> io::Result<()> {
+    let mut outcome = Ok(());
+    for entry in found {
+        let (name, path) = (entry.file_name(), entry.path());
+        let gone = if is_our_file(&name) {
+            // On a link this removes the link.
+            fs::remove_file(path)
+        } else if is_our_paste_folder(&name) && !kept.contains(&path) {
+            take_away_paste(&path)
+        } else {
+            Ok(())
+        };
+        outcome = outcome.and(gone);
+    }
+    outcome
+}
+
+/// What is in a real folder. A link or a junction is refused, so nothing is ever deleted where one
+/// points to.
+fn entries(folder: &Path) -> io::Result<impl Iterator<Item = fs::DirEntry>> {
+    if !is_folder(folder) {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(fs::read_dir(folder)?.flatten())
+}
+
+/// Deletes one paste's folder, which holds nothing but files named by this app.
 fn take_away_paste(folder: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(folder)?.flatten() {
+    for entry in entries(folder)? {
         if is_our_export(&entry.file_name()) {
             // On a link this removes the link. A hard link leaves the picture itself alone.
             let _ = fs::remove_file(entry.path());
@@ -383,6 +421,15 @@ mod tests {
             .collect()
     }
 
+    fn make_junction(link: &Path, target: &Path) {
+        let linked = Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(linked.status.success());
+    }
+
     fn rights_of(path: &Path) -> String {
         let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         let mut held = PSECURITY_DESCRIPTOR::default();
@@ -470,12 +517,7 @@ mod tests {
             fs::write(folder.join("1.png"), b"png").unwrap();
         }
         let link = home.join("ffffffffffffffffffffffffffffffff");
-        let linked = Command::new("cmd")
-            .args(["/d", "/c", "mklink", "/J"])
-            .args([&link, &elsewhere])
-            .output()
-            .unwrap();
-        assert!(linked.status.success());
+        make_junction(&link, &elsewhere);
 
         let _store = place.store();
         assert!(!left.exists());
@@ -621,22 +663,68 @@ mod tests {
         drop(open);
         // Once the program lets go, the clear takes it as well.
         store.clear().unwrap();
-        assert_eq!(fs::read_dir(&store.home).unwrap().count(), 0);
+        assert!(!held.exists());
+        drop(store);
+        assert_eq!(fs::read_dir(&place.0).unwrap().count(), 0);
     }
 
     #[test]
-    fn a_clear_or_the_end_removes_the_paste_folders_and_the_links_but_not_the_pictures_first() {
+    fn the_latest_pastes_outlive_their_set_and_everything_else_goes_with_it() {
         let place = Place::new();
         let store = place.store();
         let ids = kept(&store, 2);
-        store.export(&numbered(&ids)).unwrap();
-        store.export(&numbered(&ids)).unwrap();
+        let paste = |ids: &[PictureId]| store.export(&numbered(ids)).unwrap()[0].clone().unwrap();
+        let (old, first, second) = (paste(&ids), paste(&ids), paste(&ids));
         store.clear().unwrap();
-        assert_eq!(fs::read_dir(&store.home).unwrap().count(), 0);
-        let ids = kept(&store, 1);
-        store.export(&numbered(&ids)).unwrap();
+        // The program that pasted can go on reading, though the pictures of the set are gone.
+        assert!(!old.exists());
+        for file in [&first, &second] {
+            assert_eq!(fs::read(file).unwrap(), b"png 0");
+        }
+        assert!(store.read(ids[0], MAX_SET_BYTES).is_err());
+        assert_eq!(names(&store.folder().unwrap()), ["p2", "p3"]);
+
+        // A set that is never pasted changes nothing. Newer pastes take the place of older ones.
+        kept(&store, 1);
+        store.clear().unwrap();
+        assert_eq!(names(&store.folder().unwrap()), ["p2", "p3"]);
+        let third = paste(&kept(&store, 1));
+        store.clear().unwrap();
+        assert!(!first.exists() && second.exists() && third.exists());
+
+        // However many sets there are, no more than the limit stays.
+        for _ in 0..MAX_PASTE_FOLDERS {
+            paste(&kept(&store, 1));
+        }
+        assert!(!second.exists() && !third.exists());
+        let left = names(&store.folder().unwrap());
+        let pastes = left.iter().filter(|n| n.starts_with('p')).count();
+        assert_eq!(pastes, MAX_PASTE_FOLDERS);
         drop(store);
         assert_eq!(fs::read_dir(&place.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn neither_a_clear_nor_the_end_follows_a_link_that_was_laid_out_like_a_paste() {
+        let place = Place::new();
+        let elsewhere = place.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let strangers = elsewhere.join("SnapKub 1.png");
+        fs::write(&strangers, b"mine").unwrap();
+        let store = place.store();
+        let ids = kept(&store, 1);
+        let pasted = store.export(&numbered(&ids)).unwrap()[0].clone().unwrap();
+        let folder = store.folder().unwrap();
+        make_junction(&folder.join("p99"), &elsewhere);
+        // One that took the place of a paste we know of.
+        fs::remove_dir_all(pasted.parent().unwrap()).unwrap();
+        make_junction(pasted.parent().unwrap(), &elsewhere);
+
+        assert!(store.clear().is_err());
+        assert!(store.read(ids[0], MAX_SET_BYTES).is_err());
+        assert!(strangers.exists());
+        drop(store);
+        assert!(strangers.exists());
     }
 
     #[test]
@@ -682,12 +770,7 @@ mod tests {
         fs::write(left.join("p1").join("SnapKub 2.png"), b"png").unwrap();
         fs::write(left.join("p3").join("notes.txt"), b"mine").unwrap();
         fs::write(elsewhere.join("SnapKub 1.png"), b"png").unwrap();
-        let linked = Command::new("cmd")
-            .args(["/d", "/c", "mklink", "/J"])
-            .args([&left.join("p2"), &elsewhere])
-            .output()
-            .unwrap();
-        assert!(linked.status.success());
+        make_junction(&left.join("p2"), &elsewhere);
 
         let _store = place.store();
         assert!(!left.join("p1").exists());

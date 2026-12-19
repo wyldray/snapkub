@@ -238,14 +238,23 @@ impl Clipboard {
         }
         Ok(())
     }
-}
 
-impl ClipboardWriter for Clipboard {
-    fn offer(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {
-        if what.formats().is_empty() {
-            return Err(PortError::NotOffered);
+    /// Opens the clipboard only if what we offered last is still on it.
+    fn open_ours(&self) -> Result<Open, PortError> {
+        if !self.is_ours() {
+            return Err(PortError::ClipboardTaken);
         }
-        let _open = Open::new(self.owner)?;
+        let open = Open::new(self.owner)?;
+        // Opening can take a few tries, and another program may have copied something meanwhile.
+        // From here on nobody else can.
+        if !self.is_ours() {
+            return Err(PortError::ClipboardTaken);
+        }
+        Ok(open)
+    }
+
+    /// Puts an offer on the clipboard, which is open, in the place of whatever is there.
+    fn put(&self, _open: &Open, what: Rc<dyn Offered>) -> Result<(), PortError> {
         self.empty()?;
         self.offer.replace(Some(what.clone()));
         let made = self.promise_all(&*what);
@@ -253,6 +262,18 @@ impl ClipboardWriter for Clipboard {
             self.offer.replace(None);
         }
         made
+    }
+}
+
+impl ClipboardWriter for Clipboard {
+    fn offer(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {
+        can_be_offered(&*what)?;
+        self.put(&Open::new(self.owner)?, what)
+    }
+
+    fn replace(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {
+        can_be_offered(&*what)?;
+        self.put(&self.open_ours()?, what)
     }
 
     fn is_ours(&self) -> bool {
@@ -262,14 +283,18 @@ impl ClipboardWriter for Clipboard {
     }
 
     fn withdraw(&self) -> Result<(), PortError> {
-        if !self.is_ours() {
-            return Ok(());
-        }
-        let _open = Open::new(self.owner)?;
+        let _open = self.open_ours()?;
         self.empty()?;
         self.offer.replace(None);
         Ok(())
     }
+}
+
+fn can_be_offered(what: &dyn Offered) -> Result<(), PortError> {
+    if what.formats().is_empty() {
+        return Err(PortError::NotOffered);
+    }
+    Ok(())
 }
 
 fn bytes_of(rendered: &Rendered) -> Result<&[u8], PortError> {
