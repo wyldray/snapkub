@@ -243,6 +243,17 @@ impl TextField {
         ((gone / beat).is_multiple_of(2), left)
     }
 
+    /// Where what is selected begins and how long it is, if anything is.
+    fn highlight(&self) -> Option<(f32, f32)> {
+        let selected = self.line.selection();
+        if selected.is_empty() {
+            return None;
+        }
+        let [a, b] = [selected.start, selected.end].map(|place| self.letters.x_of(place));
+        // In Hebrew and Arabic the end is on the left.
+        Some((a.min(b), (b - a).abs()))
+    }
+
     /// `baseline` is where the letters stand.
     pub fn paint(&self, p: &Painter, r: DipRect, baseline: f32, look: &Look) {
         p.fill(r, corner::BUTTON, look.ground);
@@ -258,13 +269,8 @@ impl TextField {
         p.clipped(
             DipRect::new(r.x + BORDER, r.y, r.w - 2.0 * BORDER, r.h),
             || {
-                let selected = self.line.selection();
-                if !selected.is_empty() {
-                    let (a, b) = (
-                        self.letters.x_of(selected.start),
-                        self.letters.x_of(selected.end),
-                    );
-                    let back = DipRect::new(from + a, top, b - a, tall);
+                if let Some((start, length)) = self.highlight() {
+                    let back = DipRect::new(from + start, top, length, tall);
                     p.fill(back, 0.0, SNAP.alpha(0.3));
                 }
                 let at = DipPoint {
@@ -329,6 +335,35 @@ mod tests {
         assert_eq!(f.key(&studio, ctrl(keys::V)), Wish::Paste);
         assert_eq!(f.key(&studio, key(keys::ENTER)), Wish::Finish);
         assert_eq!(f.key(&studio, key(keys::ESC)), Wish::GiveUp);
+    }
+
+    #[test]
+    fn what_looks_selected_is_what_gets_copied() {
+        let studio = Studio::new().unwrap();
+        // Drawn as one piece, and each half is a letter to the caret.
+        let mut f = TextField::new(&studio, "ทำ", "", 80, STYLE).unwrap();
+        assert_eq!(f.highlight(), None);
+        let select_left = KeyPress {
+            shift: true,
+            ..key(keys::LEFT)
+        };
+        f.key(&studio, select_left);
+        let (start, length) = f.highlight().unwrap();
+        let half = f.letters.width() / 2.0;
+        assert!((start - half).abs() < 0.01 && (length - half).abs() < 0.01);
+        assert_eq!(f.key(&studio, ctrl(keys::C)), Wish::Copy("ำ".to_owned()));
+        f.press(PAD + half + 1.0, false);
+        f.drag(PAD);
+        assert_eq!(f.key(&studio, ctrl(keys::C)), Wish::Copy("ท".to_owned()));
+    }
+
+    #[test]
+    fn a_selection_has_a_length_when_letters_run_to_the_left() {
+        let studio = Studio::new().unwrap();
+        let mut f = TextField::new(&studio, "אבג", "", 80, STYLE).unwrap();
+        f.key(&studio, ctrl(keys::A));
+        let (start, length) = f.highlight().unwrap();
+        assert!(start.abs() < 0.01 && (length - f.letters.width()).abs() < 0.01);
     }
 
     #[test]
