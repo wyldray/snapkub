@@ -140,6 +140,44 @@ impl PxRect {
         Self::new(self.x - by, self.y - by, self.w + 2 * by, self.h + 2 * by)
     }
 
+    pub const fn middle(self) -> PxPoint {
+        PxPoint::new(self.x + self.w / 2, self.y + self.h / 2)
+    }
+
+    /// Grown or shrunk by `factor` while the spot `still` stays where it is.
+    pub fn scaled_about(self, still: PxPoint, factor: f32) -> Self {
+        let place = |v: i32, still: i32| ((v - still) as f32 * factor).round() as i32 + still;
+        let (x, y) = (place(self.x, still.x), place(self.y, still.y));
+        Self::new(
+            x,
+            y,
+            (place(self.right(), still.x) - x).max(1),
+            (place(self.bottom(), still.y) - y).max(1),
+        )
+    }
+
+    /// Moved as little as needed to lie inside `room`. What does not fit sticks out at the end.
+    pub fn kept_in(self, room: Self) -> Self {
+        Self::new(
+            self.x.min(room.right() - self.w).max(room.x),
+            self.y.min(room.bottom() - self.h).max(room.y),
+            self.w,
+            self.h,
+        )
+    }
+
+    /// Part of the way from here to `to`.
+    pub fn toward(self, to: Self, share: f32) -> Self {
+        let step = |a: i32, b: i32| a + ((b - a) as f32 * share).round() as i32;
+        let (x, y) = (step(self.x, to.x), step(self.y, to.y));
+        Self::new(
+            x,
+            y,
+            (step(self.right(), to.right()) - x).max(1),
+            (step(self.bottom(), to.bottom()) - y).max(1),
+        )
+    }
+
     pub const fn offset(self, dx: i32, dy: i32) -> Self {
         Self::new(self.x + dx, self.y + dy, self.w, self.h)
     }
@@ -214,6 +252,12 @@ impl Scale {
 
     pub fn size_px(self, s: DipSize) -> PxSize {
         PxSize::new(self.px(s.w), self.px(s.h))
+    }
+
+    /// Neighbours stay neighbours: each edge is rounded on its own.
+    pub fn rect_px(self, r: DipRect) -> PxRect {
+        let (x, y) = (self.px(r.x), self.px(r.y));
+        PxRect::new(x, y, self.px(r.right()) - x, self.px(r.bottom()) - y)
     }
 
     pub fn point_dip(self, p: PxPoint) -> DipPoint {

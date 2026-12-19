@@ -29,7 +29,7 @@ pub const WHITE: Colour = Colour::rgb(0xFFFFFF);
 pub const DARK_INK: Colour = Colour::rgb(0x231F1D);
 /// The soft line around the capture frame.
 pub const FRAME_HALO: Colour = Colour::rgb(0x1E0E06).alpha(0.35);
-const SHADOW: Colour = Colour::rgb(0x3C1804);
+pub const SHADOW: Colour = Colour::rgb(0x3C1804);
 
 /// How dark the screen gets outside the chosen area.
 pub const DIM: f32 = 0.48;
@@ -50,6 +50,11 @@ pub struct Theme {
     /// Solid surface, used for chips and when Windows asks for high contrast.
     pub surface: Colour,
     pub line: Colour,
+    /// What pictures lie on, and the grid on it.
+    pub mat: Colour,
+    pub grid: Colour,
+    /// The edge of a sheet of paper.
+    pub sheet_edge: Colour,
     pub panel: Skin,
     /// Windows is in high contrast: no glass.
     pub solid: bool,
@@ -111,6 +116,9 @@ impl Theme {
         muted: Colour::rgb(0x5A504A),
         surface: WHITE,
         line: SHADOW.alpha(0.16),
+        mat: WHITE,
+        grid: Colour::rgb(0xFFD3BB),
+        sheet_edge: Colour::rgb(0xE6DFDA),
         panel: LIGHT_SKIN,
         solid: false,
     };
@@ -121,6 +129,9 @@ impl Theme {
         muted: Colour::rgb(0xD2C8C2),
         surface: Colour::rgb(0x2A2522),
         line: WHITE.alpha(0.2),
+        mat: Colour::rgb(0x1A1715),
+        grid: Colour::rgb(0x4B3123),
+        sheet_edge: Colour::rgb(0x4A423D),
         panel: DARK_SKIN,
         solid: false,
     };

@@ -1,6 +1,9 @@
 //! Laying pictures on top of each other.
 
-use domain::geometry::{PxPoint, PxRect, PxSize};
+use domain::{
+    geometry::{PxPoint, PxRect, PxSize},
+    rows::each_row,
+};
 
 /// A borrowed bitmap. Colours are already multiplied by their alpha.
 pub struct Surface<'a> {
@@ -88,33 +91,52 @@ pub fn scale(p: u32, share: u32) -> u32 {
     even | odd
 }
 
-/// Redraws `from` grown or shrunk around `anchor`, both bitmaps being the same size.
-pub fn resize(from: &[u32], size: PxSize, anchor: PxPoint, factor: f32, to: &mut [u32]) {
+/// Between two pixels: `t` of 256 is how much of `b`. Two equal pixels stay exactly what they are.
+fn mix(a: u32, b: u32, t: u32) -> u32 {
+    const PAIR: u32 = 0x00ff_00ff;
+    let part =
+        |a: u32, b: u32| (((a & PAIR) * (256 - t) + (b & PAIR) * t + 0x0080_0080) >> 8) & PAIR;
+    part(a, b) | part(a >> 8, b >> 8) << 8
+}
+
+/// Draws `from` over all of `to`, smoothly. Good for sizes that are close to each other and for things
+/// that move; `domain::scaling` makes better pictures of things that stand still.
+pub fn stretch(from: &[u32], size: PxSize, to: &mut [u32], to_size: PxSize) {
     let (w, h) = (size.w as usize, size.h as usize);
-    if from.len() != w * h || to.len() != w * h || factor <= 0.0 {
+    if size.area() != Some(from.len()) || to_size.area() != Some(to.len()) {
         return;
     }
-    let source = |v: usize, a: i32| (v as f32 + 0.5 - a as f32) / factor + a as f32 - 0.5;
-    let pixel = |x: i32, y: i32| {
-        if x < 0 || y < 0 || x >= size.w || y >= size.h {
-            return 0;
-        }
-        from.get(y as usize * w + x as usize).copied().unwrap_or(0)
-    };
-    for (y, row) in to.chunks_exact_mut(w).enumerate() {
-        let sy = source(y, anchor.y);
-        let (y0, fy) = (sy.floor() as i32, ((sy - sy.floor()) * 256.0) as u32);
-        for (x, p) in row.iter_mut().enumerate() {
-            let sx = source(x, anchor.x);
-            let (x0, fx) = (sx.floor() as i32, ((sx - sx.floor()) * 256.0) as u32);
-            let mix = |a, b, t| scale(a, 256 - t) + scale(b, t);
-            *p = mix(
-                mix(pixel(x0, y0), pixel(x0 + 1, y0), fx),
-                mix(pixel(x0, y0 + 1), pixel(x0 + 1, y0 + 1), fx),
-                fy,
-            );
-        }
+    if size == to_size {
+        to.copy_from_slice(from);
+        return;
     }
+    // For each target column or row: the two nearest source ones, and how much of the second.
+    let spot = |i: usize, from: usize, to: i32| {
+        let at = (i as f32 + 0.5) * from as f32 / to as f32 - 0.5;
+        let at = at.clamp(0.0, (from - 1) as f32);
+        let first = at as usize;
+        (
+            first,
+            (first + 1).min(from - 1),
+            (at.fract() * 256.0) as u32,
+        )
+    };
+    let columns: Vec<_> = (0..to_size.w as usize)
+        .map(|x| spot(x, w, to_size.w))
+        .collect();
+    each_row(to, to_size.w as usize, |y, row| {
+        let (y0, y1, down) = spot(y, h, to_size.h);
+        let (Some(upper), Some(lower)) = (
+            from.get(y0 * w..(y0 + 1) * w),
+            from.get(y1 * w..(y1 + 1) * w),
+        ) else {
+            return;
+        };
+        for (p, (x0, x1, across)) in row.iter_mut().zip(&columns) {
+            let pair = |row: &[u32]| mix(row[*x0], row[*x1], *across);
+            *p = mix(pair(upper), pair(lower), down);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -147,10 +169,17 @@ mod tests {
     }
 
     #[test]
-    fn resizing_by_one_changes_nothing() {
-        let from: Vec<u32> = (0..12u32).map(|i| 0xff00_0000 | (i * 9)).collect();
-        let mut to = vec![0; 12];
-        resize(&from, PxSize::new(4, 3), PxPoint::new(1, 2), 1.0, &mut to);
-        assert_eq!(from, to);
+    fn stretching_keeps_colours_and_sides() {
+        let from = [0xffff_0000, 0xff00_00ff, 0xffff_0000, 0xff00_00ff];
+        let size = PxSize::new(2, 2);
+        let mut same = vec![0; 4];
+        stretch(&from, size, &mut same, size);
+        assert_eq!(same, from);
+        let mut wide = vec![0; 8 * 3];
+        stretch(&from, size, &mut wide, PxSize::new(8, 3));
+        for row in wide.chunks_exact(8) {
+            assert_eq!((row[0], row[7]), (0xffff_0000, 0xff00_00ff));
+            assert!(row.iter().all(|p| p >> 24 == 0xff), "{row:08x?}");
+        }
     }
 }

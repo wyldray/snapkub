@@ -170,6 +170,9 @@ impl Overlay {
     /// without waiting for the show.
     pub fn snip(&mut self, area: PxRect) {
         self.phase = Phase::Snipping(area, Instant::now());
+        for sheet in self.sheets.iter().flatten() {
+            sheet.let_clicks_through();
+        }
         self.give_focus_back();
     }
 
@@ -249,16 +252,22 @@ impl Overlay {
 
     /// Moves everything on and paints what changed.
     pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
-        if let Phase::Snipping(_, since) = self.phase
-            && motion::SNIP.is_over(now.saturating_duration_since(since), false)
-        {
-            self.phase = Phase::Over;
-            self.sheets.clear();
+        let calm = self.kit.preferences.calm;
+        if let Phase::Snipping(_, since) = self.phase {
+            let elapsed = now.saturating_duration_since(since);
+            let show = if calm {
+                motion::SNIP
+            } else {
+                motion::OVERLAY_CLOSE
+            };
+            if show.is_over(elapsed, false) {
+                self.phase = Phase::Over;
+                self.sheets.clear();
+            }
         }
         if self.is_over() {
             return Ok(Next::Wait);
         }
-        let calm = self.kit.preferences.calm;
         let moving = self.step_hole(now, calm);
         let look = self.look(now, calm);
         let mut damage = self
@@ -271,7 +280,7 @@ impl Overlay {
         self.step_tag(&look, now, &mut damage)?;
         self.step_lens(&look, &mut damage)?;
         self.paint(&look, &damage);
-        next = next.sooner(self.fade_in(now, calm));
+        next = next.sooner(self.fade(now, calm));
         if look.ring.dash.is_some() && !calm {
             next = next.sooner(Next::WaitFor(motion::DASH_FRAME));
         }
@@ -370,7 +379,7 @@ impl Overlay {
         let before = piece.sprite.cover();
         let at = tag::place(hole, sheet.place, sheet.scale);
         let behind = sheet.behind(look, piece.sprite.glass_at(at));
-        piece.sprite.renew(&self.kit.studio, &behind, |p| {
+        piece.sprite.renew(&*self.kit.studio()?, &behind, |p| {
             tag::write(p, &shows.text, shows.blades);
         })?;
         piece.sprite.at = Some(at);
@@ -442,7 +451,9 @@ impl Overlay {
         }
         if is_new || damage.iter().any(|d| d.intersect(glass).is_some()) {
             let behind = sheet.behind(look, glass);
-            piece.sprite.renew(&self.kit.studio, &behind, hint::write)?;
+            piece
+                .sprite
+                .renew(&*self.kit.studio()?, &behind, hint::write)?;
             piece.sprite.at = Some(at);
             piece.shows = Some(());
             damage.push(piece.sprite.cover());
@@ -486,7 +497,16 @@ impl Overlay {
         }
     }
 
-    fn fade_in(&mut self, now: Instant, calm: bool) -> Next {
+    /// In while people choose, and out once they have chosen.
+    fn fade(&mut self, now: Instant, calm: bool) -> Next {
+        if let Phase::Snipping(_, since) = self.phase {
+            let elapsed = now.saturating_duration_since(since);
+            let gone = motion::OVERLAY_CLOSE.progress(elapsed, false);
+            for sheet in self.sheets.iter_mut().flatten().filter(|_| !calm) {
+                sheet.fade_out(gone);
+            }
+            return Next::Frame;
+        }
         let mut next = Next::Wait;
         for sheet in self.sheets.iter_mut().flatten() {
             if sheet.fade_in(now, calm) {
@@ -529,11 +549,11 @@ impl Lens {
         let on_screen = PxPoint::new(pointer.x - sheet.place.x, pointer.y - sheet.place.y);
         let big = lens::enlarge(&sheet.picture, on_screen, sheet.scale);
         let glass = &mut self.glass.sprite;
-        glass.renew(&kit.studio, &big, |p| lens::write(p, sheet.scale))?;
+        glass.renew(&*kit.studio()?, &big, |p| lens::write(p, sheet.scale))?;
         glass.at = Some(at);
         let colour = sheet.picture.pixel(on_screen).unwrap_or(0);
         let behind = sheet.behind(look, self.label.glass_at(label_at));
-        self.label.renew(&kit.studio, &behind, |p| {
+        self.label.renew(&*kit.studio()?, &behind, |p| {
             lens::write_label(p, on_screen, colour);
         })?;
         self.label.at = Some(label_at);

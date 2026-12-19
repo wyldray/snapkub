@@ -138,7 +138,7 @@ impl SettingsWindow {
             }
             PanelEvent::Chosen(SettingsCommand::TryNow) => return Some(Wish::CaptureNow),
             PanelEvent::Left if page.is_listening() => self.rest(),
-            PanelEvent::Key(_) | PanelEvent::Left => {}
+            _ => {}
         }
         None
     }

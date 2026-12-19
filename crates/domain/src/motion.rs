@@ -82,6 +82,53 @@ impl Motion {
     }
 }
 
+/// How a window comes up: it waits, then grows to its size while it fades in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arrival {
+    pub wait: Duration,
+    pub size: Motion,
+    pub from_scale: f32,
+    pub fade: Motion,
+}
+
+/// How a window goes: it shrinks, sinks and fades at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Farewell {
+    pub motion: Motion,
+    pub to_scale: f32,
+    /// In design units.
+    pub sink: f32,
+}
+
+impl Arrival {
+    /// Scale and opacity after `elapsed`, or `None` once the window is there.
+    pub fn at(self, elapsed: Duration, calm: bool) -> Option<(f32, f32)> {
+        if calm {
+            return None;
+        }
+        let Some(elapsed) = elapsed.checked_sub(self.wait) else {
+            return Some((self.from_scale, 0.0));
+        };
+        let over = self.size.is_over(elapsed, false) && self.fade.is_over(elapsed, false);
+        (!over).then(|| {
+            let size = self.size.progress(elapsed, false);
+            let fade = self.fade.progress(elapsed, false);
+            (mix(self.from_scale, 1.0, size), fade)
+        })
+    }
+}
+
+impl Farewell {
+    /// Scale, opacity and how far down after `elapsed`, or `None` once the window is gone.
+    pub fn at(self, elapsed: Duration, calm: bool) -> Option<(f32, f32, f32)> {
+        if self.motion.is_over(elapsed, calm) {
+            return None;
+        }
+        let p = self.motion.progress(elapsed, calm);
+        Some((mix(1.0, self.to_scale, p), 1.0 - p, self.sink * p))
+    }
+}
+
 pub fn mix(from: f32, to: f32, progress: f32) -> f32 {
     from + (to - from) * progress
 }
@@ -92,11 +139,59 @@ pub const DASH_LOOP: Motion = Motion::new(900, Easing::LINEAR);
 pub const DASH_FRAME: Duration = Duration::from_millis(33);
 pub const SNIP: Motion = Motion::new(160, Easing::SNUG);
 pub const SNIP_FROM_SCALE: f32 = 1.035;
-pub const GLASS_IN: Motion = Motion::new(260, Easing::SNUG);
-pub const GLASS_IN_FADE: Motion = Motion::new(120, Easing::OUT);
-pub const GLASS_IN_FROM_SCALE: f32 = 0.92;
-pub const GLASS_OUT: Motion = Motion::new(140, Easing::IN);
-pub const GLASS_OUT_TO_SCALE: f32 = 0.96;
+/// The frozen screen gives way to the real one, after the cut.
+pub const OVERLAY_CLOSE: Motion = Motion::new(200, Easing::OUT);
+/// The cut piece on its way to the card.
+pub const FLIGHT: Motion = Motion::new(320, Easing::FLY);
+pub const GLASS_ARRIVES: Arrival = Arrival {
+    wait: Duration::ZERO,
+    size: Motion::new(260, Easing::SNUG),
+    from_scale: 0.92,
+    fade: Motion::new(120, Easing::OUT),
+};
+pub const GLASS_LEAVES: Farewell = Farewell {
+    motion: Motion::new(140, Easing::IN),
+    to_scale: 0.96,
+    sink: 0.0,
+};
+/// The card is there just before the piece lands on it.
+pub const CARD_ARRIVES: Arrival = Arrival {
+    wait: Duration::from_millis(210),
+    ..GLASS_ARRIVES
+};
+pub const CARD_LEAVES: Farewell = Farewell {
+    motion: Motion::new(160, Easing::IN),
+    sink: 12.0,
+    ..GLASS_LEAVES
+};
+pub const PIN_ARRIVES: Arrival = Arrival {
+    size: Motion::new(220, Easing::SNUG),
+    from_scale: 1.06,
+    ..GLASS_ARRIVES
+};
+pub const PIN_LEAVES: Farewell = Farewell {
+    motion: Motion::new(120, Easing::IN),
+    ..GLASS_LEAVES
+};
+/// The buttons on a pin only fade.
+pub const STRIP_ARRIVES: Arrival = Arrival {
+    from_scale: 1.0,
+    size: Motion::new(140, Easing::OUT),
+    fade: Motion::new(140, Easing::OUT),
+    ..GLASS_ARRIVES
+};
+pub const STRIP_LEAVES: Farewell = Farewell {
+    motion: Motion::new(140, Easing::OUT),
+    to_scale: 1.0,
+    sink: 0.0,
+};
+/// The tick after saving.
+pub const TICK: Motion = Motion::new(160, Easing::SNUG);
+pub const TICK_FROM_SCALE: f32 = 0.5;
+/// How long the card stays when nobody touches it.
+pub const CARD_STAYS: Duration = Duration::from_secs(6);
+/// How long it stays after saving, so people see that it worked.
+pub const CARD_STAYS_SAVED: Duration = Duration::from_secs(1);
 pub const PRESS: Motion = Motion::new(120, Easing::OUT);
 pub const PRESS_SCALE: f32 = 0.94;
 pub const SWITCH: Motion = Motion::new(220, Easing::SNUG);
@@ -141,8 +236,23 @@ mod tests {
 
     #[test]
     fn calm_skips_to_the_end() {
-        assert_eq!(GLASS_IN.progress(Duration::ZERO, true), 1.0);
-        assert!(GLASS_IN.is_over(Duration::ZERO, true));
-        assert!(!GLASS_IN.is_over(Duration::from_millis(259), false));
+        assert_eq!(FLIGHT.progress(Duration::ZERO, true), 1.0);
+        assert!(FLIGHT.is_over(Duration::ZERO, true));
+        assert!(!FLIGHT.is_over(Duration::from_millis(319), false));
+        assert_eq!(CARD_ARRIVES.at(Duration::ZERO, true), None);
+        assert_eq!(CARD_LEAVES.at(Duration::ZERO, true), None);
+    }
+
+    #[test]
+    fn a_card_waits_out_of_sight_and_sinks_away() {
+        let ms = Duration::from_millis;
+        assert_eq!(CARD_ARRIVES.at(ms(209), false), Some((0.92, 0.0)));
+        let (size, seen) = CARD_ARRIVES.at(ms(340), false).unwrap();
+        assert!(size > 1.0 && seen == 1.0);
+        assert_eq!(CARD_ARRIVES.at(ms(470), false), None);
+        assert_eq!(CARD_LEAVES.at(ms(0), false), Some((1.0, 1.0, 0.0)));
+        let (size, seen, down) = CARD_LEAVES.at(ms(159), false).unwrap();
+        assert!(size < 0.961 && seen < 0.02 && down > 11.7);
+        assert_eq!(CARD_LEAVES.at(ms(160), false), None);
     }
 }

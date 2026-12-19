@@ -7,6 +7,8 @@ pub mod hotkey;
 pub mod motion;
 pub mod picture;
 pub mod picture_set;
+pub mod rows;
+pub mod scaling;
 pub mod selection;
 pub mod settings;
 pub mod stack;

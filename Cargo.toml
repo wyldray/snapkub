@@ -38,9 +38,16 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# The glass is plain CPU work, so this crate is built for speed instead of size.
+# Glass and scaling are plain CPU work on millions of pixels, so these are built for speed
+# instead of size.
 [profile.release.package.ui]
 opt-level = 3
 
+[profile.release.package.domain]
+opt-level = 3
+
 [profile.dev.package.ui]
+opt-level = 2
+
+[profile.dev.package.domain]
 opt-level = 2

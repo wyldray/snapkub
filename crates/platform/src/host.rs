@@ -92,6 +92,7 @@ impl Host {
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             WINDOW_STYLE(WS_POPUP.0),
             PxRect::default(),
+            None,
             inner.clone(),
         )?;
         let clipboard = Rc::new(Clipboard::new(window.handle()));

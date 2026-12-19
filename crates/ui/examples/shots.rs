@@ -12,6 +12,7 @@ use domain::{
 };
 use platform::{codec::PngCodec, dib::Dib};
 use ui::{
+    card::{Card, Copied},
     menu::Menu,
     overlay::still,
     painter::{Align, Painter, Studio, Type},
@@ -105,15 +106,10 @@ fn shot<V: View>(
         "{name}: made {made:.1?}, poured again {poured:.1?}, draw {:.1?}",
         start.elapsed()
     );
-    let o = face.origin();
-    let frame = face.frame.size();
-    surface.lay(
-        face.frame.argb(),
-        frame,
-        PxPoint::new(at.x - o.x, at.y - o.y),
-        all,
-        1.0,
-    );
+    let shadow = face.shadow().unwrap();
+    let under = face.outer().offset(at.x, at.y).origin();
+    surface.lay(shadow.argb(), shadow.size(), under, all, 1.0);
+    surface.lay(face.frame.argb(), size, at, all, 1.0);
     let picture =
         Picture::new(full, wall.argb().iter().map(|p| p | 0xff00_0000).collect()).unwrap();
     fs::write(
@@ -171,6 +167,65 @@ fn overlay_shots(studio: &Studio, dir: &Path) {
     }
 }
 
+/// A made-up report, as a picture.
+fn report(studio: &Studio, scale: Scale, w: f32, h: f32) -> Picture {
+    let size = PxSize::new(scale.px(w), scale.px(h));
+    let mut dib = Dib::new(size).unwrap();
+    let ink = Colour::rgb(0x231F1D);
+    studio
+        .paint(&mut dib, scale, PxPoint::default(), |p| {
+            p.fill(DipRect::new(0.0, 0.0, w, h), 0.0, Colour::rgb(0xFFFFFF));
+            let line = |y: f32| DipRect::new(32.0, y, w - 64.0, 30.0);
+            p.text(
+                "รายงานประจำเดือน",
+                line(30.0),
+                Type::medium(22.0),
+                Align::Left,
+                ink,
+            );
+            for i in 0..6 {
+                let y = 80.0 + i as f32 * 44.0;
+                p.fill(line(y + 34.0).inset(14.6), 0.0, Colour::rgb(0xE6DFDA));
+                let text = format!("สาขาที่ {} ยอดขาย {} บาท", i + 1, 12_500 + i * 870);
+                p.text(&text, line(y), Type::regular(16.0), Align::Left, ink);
+            }
+        })
+        .unwrap();
+    Picture::new(size, dib.argb().iter().map(|p| p | 0xff00_0000).collect()).unwrap()
+}
+
+fn cards(studio: &Studio, dir: &Path) {
+    for (tail, dark, dpi) in [("", false, 144), ("-dark", true, 144), ("-125", false, 120)] {
+        let scale = Scale::from_dpi(dpi);
+        let picture = report(studio, scale, 616.0, 368.0);
+        let mut alone = Card::new(&picture, None, Copied::Picture, scale, studio).unwrap();
+        alone.left = 0.7;
+        let rest = Touch::default();
+        shot(studio, dir, &format!("card{tail}"), &alone, dark, dpi, rest);
+        let third = Card::new(&picture, Some(3), Copied::Set(3), scale, studio).unwrap();
+        shot(
+            studio,
+            dir,
+            &format!("card-set{tail}"),
+            &third,
+            dark,
+            dpi,
+            rest,
+        );
+    }
+    let scale = Scale::from_dpi(144);
+    let wide = report(studio, scale, 900.0, 60.0);
+    let mut saved = Card::new(&wide, None, Copied::Picture, scale, studio).unwrap();
+    (saved.saved, saved.left) = (Some(1.0), 0.2);
+    let hover = |i| Touch {
+        hover: Some(i),
+        ..Touch::default()
+    };
+    shot(studio, dir, "card-saved", &saved, false, 144, hover(2));
+    let lost = Card::new(&wide, Some(2), Copied::No, scale, studio).unwrap();
+    shot(studio, dir, "card-lost", &lost, false, 144, hover(5));
+}
+
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
     let dir = Path::new(&dir);
@@ -207,6 +262,7 @@ fn main() {
         );
     }
     overlay_shots(&studio, dir);
+    cards(&studio, dir);
     shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
     shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
 }

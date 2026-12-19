@@ -228,7 +228,7 @@ impl View for SettingsPage {
         }
     }
 
-    fn paint_control(&self, c: &Control<SettingsCommand>, p: &Painter, theme: &Theme) {
+    fn paint_control(&self, c: &Control<SettingsCommand>, _: bool, p: &Painter, theme: &Theme) {
         match c.command {
             SettingsCommand::Close => {
                 let icon = DipRect::new(c.place.x + 11.0, c.place.y + 11.0, 22.0, 22.0);

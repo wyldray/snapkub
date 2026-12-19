@@ -38,7 +38,6 @@ use platform::{
 use ui::{
     menu::Menu,
     overlay::{OverlayEvent, Session},
-    painter::Studio,
     panel::{Kit, Panel, Stand, View},
     settings_page::{KeyState, SettingsPage},
 };
@@ -84,7 +83,7 @@ fn promised() -> f32 {
 
 fn kit() -> Kit {
     Kit {
-        studio: Rc::new(Studio::new().unwrap()),
+        workshop: Rc::default(),
         source: Arc::new(Desk),
         preferences: Preferences::read(),
     }
@@ -121,6 +120,7 @@ impl Pattern {
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             WS_POPUP,
             place,
+            None,
             Rc::new(Mute),
         )
         .unwrap();
@@ -374,10 +374,11 @@ fn panels(kit: &Kit, screens: &[Screen], dir: &Path) {
             welcome: false,
         };
         let stand = |dx: i32| Stand {
-            corner: PxPoint::new(s.place.x + s.place.w / 2 + dx, s.place.y + 300),
-            scale: s.scale,
-            anchor: (0.5, 0.5),
             on_top: true,
+            ..Stand::new(
+                PxPoint::new(s.place.x + s.place.w / 2 + dx, s.place.y + 300),
+                s.scale,
+            )
         };
         let a = show_panel(menu, kit, stand(-600));
         let b = show_panel(page, kit, stand(0));

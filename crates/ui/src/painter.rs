@@ -1,7 +1,7 @@
 //! Crisp shapes, icons and Thai text on a bitmap. Wraps Direct2D's software renderer, so no
 //! graphics card and none of its memory is involved.
 
-use std::{cell::RefCell, mem::ManuallyDrop};
+use std::{cell::RefCell, mem::ManuallyDrop, rc::Rc};
 
 use application::ports::PortError;
 use domain::geometry::{DipPoint, DipRect, PxPoint, Scale};
@@ -98,6 +98,26 @@ pub struct Studio {
     write: IDWriteFactory5,
     fonts: IDWriteFontCollection1,
     formats: RefCell<Vec<(Type, IDWriteTextFormat)>>,
+}
+
+/// Keeps the drawing tools while they are in use. Windows that rest can do without them.
+#[derive(Default)]
+pub struct Workshop(RefCell<Option<Rc<Studio>>>);
+
+impl Workshop {
+    pub fn studio(&self) -> Result<Rc<Studio>, PortError> {
+        if let Some(studio) = &*self.0.borrow() {
+            return Ok(studio.clone());
+        }
+        let studio = Rc::new(Studio::new()?);
+        self.0.replace(Some(studio.clone()));
+        Ok(studio)
+    }
+
+    /// Frees the tools. The next window that draws gets new ones.
+    pub fn close(&self) {
+        self.0.take();
+    }
 }
 
 /// Draws in design units on one bitmap.

@@ -17,8 +17,9 @@ use windows::{
             SetDIBitsToDevice, ValidateRect,
         },
         UI::WindowsAndMessaging::{
-            IDC_CROSS, LWA_ALPHA, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes, ShowWindow,
-            WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+            GWL_EXSTYLE, GetWindowLongPtrW, IDC_CROSS, LWA_ALPHA, SW_SHOWNOACTIVATE,
+            SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, WS_EX_LAYERED,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::w,
@@ -59,6 +60,7 @@ impl Sheet {
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             WS_POPUP,
             screen.place,
+            None,
             inbox.clone(),
         )?;
         let sheet = Self {
@@ -113,6 +115,22 @@ impl Sheet {
             self.set_alpha(alpha);
         }
         alpha < u8::MAX
+    }
+
+    /// From now on clicks reach the programs behind, so nobody has to wait for the show to end.
+    pub fn let_clicks_through(&self) {
+        // SAFETY: the window is ours; only one style is added.
+        unsafe {
+            let style = GetWindowLongPtrW(self.window.handle(), GWL_EXSTYLE);
+            let through = WS_EX_TRANSPARENT.0 as isize;
+            SetWindowLongPtrW(self.window.handle(), GWL_EXSTYLE, style | through);
+        }
+    }
+
+    /// Gives way to the real screen, `share` of the way.
+    pub fn fade_out(&mut self, share: f32) {
+        self.alpha = ((1.0 - share) * 255.0).round() as u8;
+        self.set_alpha(self.alpha);
     }
 
     fn set_alpha(&self, alpha: u8) {

@@ -28,6 +28,27 @@ pub mod settings {
     pub const WHERE: &str = "เปิดหน้านี้ได้อีกจากกรรไกรข้างนาฬิกา";
 }
 
+pub mod card {
+    pub const COPIED: &str = "คัดลอกแล้ว วางได้เลย";
+    pub const COPY_AGAIN: &str = "ยังไม่ได้คัดลอก กดเพื่อคัดลอกอีกครั้ง";
+    pub const EDIT: &str = "แก้ไข";
+    pub const PIN: &str = "ปัก";
+    pub const SAVE: &str = "เซฟ";
+    pub const SAVED: &str = "เซฟแล้ว";
+    pub const READ: &str = "ดึงข้อความ";
+    pub const MORE: &str = "แคปต่อ";
+    pub const ALONE: &str = "ไม่เข้าชุด";
+    pub const ALONE_TIP: &str = "คัดลอกเฉพาะภาพนี้ ชุดเดิมยังอยู่";
+
+    pub fn number(n: usize) -> String {
+        format!("ภาพที่ {n}")
+    }
+
+    pub fn set_copied(n: usize) -> String {
+        format!("ครบ {n} ภาพ วางทีเดียวได้เลย")
+    }
+}
+
 pub mod notice {
     pub const CAPTURE_FAILED: &str = "แคปจอไม่ได้ ลองกดอีกครั้ง";
     pub const COPY_FAILED: &str = "คัดลอกภาพไม่ได้ เพราะแอปอื่นใช้คลิปบอร์ดอยู่ ลองแคปอีกครั้ง";

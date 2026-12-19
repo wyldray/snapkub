@@ -1,6 +1,10 @@
+pub mod card;
+pub mod face;
 pub mod glass;
 pub mod icons;
 pub mod inbox;
+pub mod kit;
+pub mod layer;
 pub mod menu;
 pub mod overlay;
 pub mod painter;
@@ -10,3 +14,4 @@ pub mod strings;
 pub mod surface;
 mod svg_path;
 pub mod theme;
+pub mod tip;

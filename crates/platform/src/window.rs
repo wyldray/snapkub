@@ -39,6 +39,8 @@ impl Window {
         extended: WINDOW_EX_STYLE,
         style: WINDOW_STYLE,
         place: PxRect,
+        // The window stays above its owner and goes when the owner goes.
+        owner: Option<HWND>,
         handler: Rc<dyn Handler>,
     ) -> Result<Self, PortError> {
         let instance = register()?;
@@ -55,7 +57,7 @@ impl Window {
                 place.y,
                 place.w,
                 place.h,
-                None,
+                owner,
                 None,
                 Some(instance),
                 Some(handler.cast_const().cast()),

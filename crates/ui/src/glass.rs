@@ -3,9 +3,10 @@
 //!
 //! Works on plain pixel buffers, so it can be tested without a window.
 
-use std::thread;
-
-use domain::geometry::{PxPoint, PxRect, PxSize, Scale};
+use domain::{
+    geometry::{PxPoint, PxRect, PxSize, Scale},
+    rows::each_row,
+};
 
 use crate::theme::{Colour, SNAP, Skin, WHITE};
 
@@ -82,8 +83,6 @@ const REFRACTION: f32 = 1.5;
 const STRONGEST_BEND: f32 = 1.118;
 /// Finer than any display shows.
 const STEPS_PER_PX: f32 = 4.0;
-/// Below this many pixels, starting more threads costs more than it saves.
-const WORTH_SHARING: usize = 60_000;
 const RIM_WIDTH: f32 = 1.5;
 const EDGE_WIDTH: f32 = 0.75;
 /// The darker line at the foot of the main button.
@@ -223,69 +222,68 @@ impl Pane {
     /// Fills the pane itself. `behind` is what it covers, `size` pixels; `out` covers `outer()`
     /// and has had its shadow cast.
     pub fn pour(&self, behind: &[u32], out: &mut [u32]) {
+        self.pour_into(behind, out, self.margin, true);
+    }
+
+    /// Fills the pane alone, for a window whose shadow is another window. `out` covers the pane.
+    pub fn pour_bare(&self, behind: &[u32], out: &mut [u32]) {
+        let bare = PxRect::new(0, 0, self.size.w, self.size.h);
+        self.pour_into(behind, out, bare, false);
+    }
+
+    /// `frame` is what `out` covers, seen from the pane's top left corner.
+    fn pour_into(&self, behind: &[u32], out: &mut [u32], frame: PxRect, on_shadow: bool) {
         let (w, h) = (self.size.w as usize, self.size.h as usize);
         if behind.len() != w * h {
             return;
         }
         let view = View::new(behind, w, h, self.blur);
-        let stride = self.margin.w as usize;
-        let top = (-self.margin.y) as usize;
+        let stride = frame.w as usize;
+        let (left, top) = ((-frame.x) as usize, (-frame.y) as usize);
         let Some(rows) = out.get_mut(top * stride..(top + h) * stride) else {
             return;
         };
-        let workers = if w * h < WORTH_SHARING {
-            1
-        } else {
-            thread::available_parallelism().map_or(1, |n| n.get().min(4))
-        };
-        let part = h.div_ceil(workers);
-        thread::scope(|scope| {
-            let mut parts = rows.chunks_mut(part * stride).enumerate();
-            let mine = parts.next();
-            for (i, rows) in parts {
-                let view = &view;
-                scope.spawn(move || self.pour_rows(view, i * part, rows));
-            }
-            if let Some((_, rows)) = mine {
-                self.pour_rows(&view, 0, rows);
+        each_row(rows, stride, |y, row| {
+            if let Some(row) = row.get_mut(left..left + w) {
+                self.pour_row(&view, y, row, on_shadow);
             }
         });
     }
 
-    /// Fills whole rows of `outer()`, the first one being the pane's row `from`.
-    fn pour_rows(&self, view: &View, from: usize, rows: &mut [u32]) {
-        let (left, top) = ((-self.margin.x) as usize, (-self.margin.y) as usize);
+    fn pour_row(&self, view: &View, y: usize, row: &mut [u32], on_shadow: bool) {
         let (w, h) = (self.size.w as usize, self.size.h as usize);
         // Further in than this nothing bends or glows.
         let rim = self.reach.max(self.shape.r).ceil() as usize + 1;
-        for (y, row) in rows.chunks_exact_mut(self.margin.w as usize).enumerate() {
-            let y = y + from;
-            let flat = y >= rim.max(self.top_glow.len()) && y + rim < h;
-            for (x, p) in row.iter_mut().skip(left).take(w).enumerate() {
-                if flat && x >= rim && x + rim < w {
-                    *p = self.middle(view, x, y);
-                    continue;
-                }
-                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let (d, nx, ny) = self.shape.edge(fx, fy);
-                let cover = (d + 0.5).clamp(0.0, 1.0);
-                if cover == 0.0 {
-                    continue;
-                }
-                let glass = self.glass_at(view, fx, fy, d.max(0.0), nx, ny);
-                *p = if cover == 1.0 {
-                    pack([glass[0], glass[1], glass[2], 1.0])
-                } else {
-                    let under = self.under(x + left, y + top);
-                    let mix = |g: f32, u: f32| g * cover + u * (1.0 - cover);
-                    pack([
-                        mix(glass[0], under[0]),
-                        mix(glass[1], under[1]),
-                        mix(glass[2], under[2]),
-                        mix(1.0, under[3]),
-                    ])
-                };
+        let flat = y >= rim.max(self.top_glow.len()) && y + rim < h;
+        for (x, p) in row.iter_mut().enumerate() {
+            if flat && x >= rim && x + rim < w {
+                *p = self.middle(view, x, y);
+                continue;
             }
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (d, nx, ny) = self.shape.edge(fx, fy);
+            let cover = (d + 0.5).clamp(0.0, 1.0);
+            if cover == 0.0 {
+                continue;
+            }
+            let [r, g, b] = self.glass_at(view, fx, fy, d.max(0.0), nx, ny);
+            *p = if cover == 1.0 {
+                pack([r, g, b, 1.0])
+            } else {
+                let under = if on_shadow {
+                    let margin = self.margin;
+                    self.under(x + (-margin.x) as usize, y + (-margin.y) as usize)
+                } else {
+                    [0.0; 4]
+                };
+                let mix = |g: f32, u: f32| g * cover + u * (1.0 - cover);
+                pack([
+                    mix(r, under[0]),
+                    mix(g, under[1]),
+                    mix(b, under[2]),
+                    mix(1.0, under[3]),
+                ])
+            };
         }
     }
 
@@ -359,6 +357,47 @@ impl Pane {
             (width - outside + 0.5).clamp(0.0, 1.0),
         );
         c
+    }
+}
+
+/// A blurred box: the shadow of something that lies on a panel.
+pub struct Blur {
+    margin: PxRect,
+    shade: Shade,
+}
+
+impl Blur {
+    /// `down` and `blur` as in CSS, where the blur is twice the width of the bell curve.
+    pub fn new(size: PxSize, scale: Scale, down: f32, blur: f32) -> Self {
+        let s = scale.factor();
+        let margin = PxRect::new(0, 0, size.w, size.h).grow(scale.px(down + 1.5 * blur));
+        let sigma = blur / 2.0 * s;
+        Self {
+            margin,
+            shade: Shade {
+                // The colour comes with `render`.
+                colour: WHITE,
+                across: strip(margin.x, margin.w, 0.0, size.w as f32, sigma),
+                down: strip(margin.y, margin.h, down * s, size.h as f32, sigma),
+            },
+        }
+    }
+
+    /// The shadow, seen from the box's top left corner.
+    pub fn outer(&self) -> PxRect {
+        self.margin
+    }
+
+    pub fn render(&self, colour: Colour) -> Vec<u32> {
+        let mut out = Vec::with_capacity(self.margin.size().area().unwrap_or(0));
+        for down in &self.shade.down {
+            out.extend(self.shade.across.iter().map(|across| {
+                let mut c = [0.0; 4];
+                over(&mut c, colour, across * down);
+                pack(c)
+            }));
+        }
+        out
     }
 }
 

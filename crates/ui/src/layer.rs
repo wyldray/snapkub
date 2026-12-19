@@ -1,0 +1,172 @@
+//! A window that is nothing but one see-through bitmap, shown at any place, size and opacity.
+
+use std::rc::Rc;
+
+use application::ports::PortError;
+use domain::geometry::{PxPoint, PxRect, PxSize};
+use platform::{
+    dib::Dib,
+    focus,
+    window::{Handler, Window},
+};
+use windows::{
+    Win32::{
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM},
+        Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION},
+        UI::WindowsAndMessaging::{
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+            SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
+            WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        },
+    },
+    core::w,
+};
+
+use crate::surface::stretch;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Nature {
+    /// Always above other windows.
+    pub on_top: bool,
+    /// Never takes the keyboard, not even when people click it.
+    pub quiet: bool,
+    /// Clicks go to whatever is behind.
+    pub ghost: bool,
+}
+
+pub struct Layer {
+    window: Window,
+}
+
+impl Layer {
+    /// Nothing is seen before the first `show`. A layer always lies right above its `owner`, and
+    /// has to be dropped before it.
+    pub fn new(
+        place: PxRect,
+        nature: Nature,
+        owner: Option<&Layer>,
+        handler: Rc<dyn Handler>,
+    ) -> Result<Self, PortError> {
+        let style = [
+            (true, WS_EX_LAYERED | WS_EX_TOOLWINDOW),
+            (nature.on_top, WS_EX_TOPMOST),
+            (nature.quiet || nature.ghost, WS_EX_NOACTIVATE),
+            (nature.ghost, WS_EX_TRANSPARENT),
+        ]
+        .into_iter()
+        .filter(|(wanted, _)| *wanted)
+        .fold(WINDOW_EX_STYLE(0), |all, (_, one)| all | one);
+        let window = Window::new(
+            w!("SnapKub"),
+            style,
+            WS_POPUP,
+            place,
+            owner.map(Layer::handle),
+            handler,
+        )?;
+        // SAFETY: the window is ours. Being left out of captures is a nicety: if Windows refuses,
+        // the window still works.
+        unsafe {
+            let _ = SetWindowDisplayAffinity(window.handle(), WDA_EXCLUDEFROMCAPTURE);
+        }
+        Ok(Self { window })
+    }
+
+    pub fn handle(&self) -> HWND {
+        self.window.handle()
+    }
+
+    /// Makes the window visible without taking the keyboard.
+    pub fn reveal(&self) {
+        // SAFETY: the window is ours.
+        unsafe {
+            let _ = ShowWindow(self.handle(), SW_SHOWNOACTIVATE);
+        }
+    }
+
+    /// Puts the window in front and gives it the keyboard.
+    pub fn raise(&self) {
+        focus::take(self.handle());
+    }
+
+    /// Moves the window with the picture it shows.
+    pub fn move_to(&self, corner: PxPoint) {
+        // SAFETY: the window is ours.
+        unsafe {
+            let _ = SetWindowPos(
+                self.handle(),
+                None,
+                corner.x,
+                corner.y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// Shows `picture`, stretched to fill `place`. Windows keeps its own copy of it.
+    pub fn show(&self, picture: &Dib, place: PxRect, opacity: f32) -> Result<(), PortError> {
+        if place.size() == picture.size() {
+            return self.put(picture, place.origin(), opacity);
+        }
+        self.show_pixels(picture.argb(), picture.size(), place, opacity)
+    }
+
+    /// As `show`, for pixels that live anywhere.
+    pub fn show_pixels(
+        &self,
+        pixels: &[u32],
+        size: PxSize,
+        place: PxRect,
+        opacity: f32,
+    ) -> Result<(), PortError> {
+        let mut dib = Dib::new(place.size())?;
+        stretch(pixels, size, dib.argb_mut(), place.size());
+        self.put(&dib, place.origin(), opacity)
+    }
+
+    fn put(&self, picture: &Dib, corner: PxPoint, opacity: f32) -> Result<(), PortError> {
+        let size = picture.size();
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            SourceConstantAlpha: (opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+            ..Default::default()
+        };
+        // SAFETY: every pointer is to a local, and the bitmap lives until the call returns.
+        unsafe {
+            UpdateLayeredWindow(
+                self.handle(),
+                None,
+                Some(&POINT {
+                    x: corner.x,
+                    y: corner.y,
+                }),
+                Some(&SIZE {
+                    cx: size.w,
+                    cy: size.h,
+                }),
+                Some(picture.dc()),
+                Some(&POINT::default()),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
+        }
+        .map_err(|e| PortError::System {
+            what: "show window",
+            code: e.code().0,
+        })
+    }
+}
+
+/// For windows that only show something.
+pub struct Deaf;
+
+impl Handler for Deaf {
+    fn handle(&self, _: HWND, _: u32, _: WPARAM, _: LPARAM) -> Option<LRESULT> {
+        None
+    }
+}

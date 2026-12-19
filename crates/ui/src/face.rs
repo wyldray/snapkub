@@ -1,0 +1,230 @@
+//! Draws a panel: glass at the bottom, then what its view puts there, then the buttons.
+
+use application::ports::PortError;
+use domain::{
+    geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
+    motion::{self, mix},
+    picture::Picture,
+};
+use platform::dib::Dib;
+
+use crate::{
+    glass::{Blur, Glass, Gloss, Pane},
+    painter::{Painter, Studio, Type},
+    panel::{Kind, View},
+    surface::Surface,
+    theme::{Colour, Skin, Theme},
+};
+
+/// A bitmap in the making, for drawing and glass in turns.
+pub struct Stage<'a> {
+    studio: &'a Studio,
+    dib: &'a mut Dib,
+    scale: Scale,
+    theme: Theme,
+}
+
+/// A soft shadow below something.
+#[derive(Clone, Copy, Debug)]
+pub struct Drop {
+    pub down: f32,
+    pub blur: f32,
+    pub colour: Colour,
+}
+
+impl Stage<'_> {
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    pub fn scale(&self) -> Scale {
+        self.scale
+    }
+
+    /// How wide a line of text is.
+    pub fn measure(&self, text: &str, style: Type) -> f32 {
+        self.studio.measure(text, style)
+    }
+
+    pub fn paint(&mut self, draw: impl FnOnce(&Painter)) -> Result<(), PortError> {
+        self.studio
+            .paint(self.dib, self.scale, PxPoint::default(), draw)
+    }
+
+    /// Pours a pane over what is already there. Nothing changes outside `clip`.
+    pub fn glass(&mut self, r: DipRect, glass: Glass, skin: Skin, clip: DipRect) {
+        let place = self.px(r);
+        let clip = self.px(clip);
+        let pane = Pane::new(glass, skin, self.scale, place.size());
+        let outer = pane.outer();
+        let mut top = vec![0; outer.size().area().unwrap_or(0)];
+        pane.cast(&mut top);
+        pane.pour(&self.surface().copy(place), &mut top);
+        self.lay(&top, outer.offset(place.x, place.y), clip);
+    }
+
+    /// The shadow of a box at `r`.
+    pub fn shadow(&mut self, r: PxRect, drop: Drop, clip: DipRect) {
+        let clip = self.px(clip);
+        let blur = Blur::new(r.size(), self.scale, drop.down, drop.blur);
+        let outer = blur.outer();
+        self.lay(&blur.render(drop.colour), outer.offset(r.x, r.y), clip);
+    }
+
+    /// Puts a picture there, pixel for pixel.
+    pub fn picture(&mut self, picture: &Picture, at: PxPoint, clip: DipRect) {
+        let clip = self.px(clip);
+        let size = picture.size();
+        self.lay(
+            picture.argb(),
+            PxRect::new(at.x, at.y, size.w, size.h),
+            clip,
+        );
+    }
+
+    fn gloss(&mut self, r: DipRect, radius: f32) {
+        let place = self.px(r);
+        let gloss = Gloss::new(radius, self.scale, place.size());
+        let size = self.dib.size();
+        let all = PxRect::new(0, 0, size.w, size.h);
+        self.lay(&gloss.render(), gloss.outer().offset(place.x, place.y), all);
+    }
+
+    fn surface(&mut self) -> Surface<'_> {
+        let size = self.dib.size();
+        Surface {
+            pixels: self.dib.argb_mut(),
+            size,
+        }
+    }
+
+    fn lay(&mut self, top: &[u32], place: PxRect, clip: PxRect) {
+        self.surface()
+            .lay(top, place.size(), place.origin(), clip, 1.0);
+    }
+
+    pub fn px(&self, r: DipRect) -> PxRect {
+        self.scale.rect_px(r)
+    }
+}
+
+/// How the buttons look at this moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Touch {
+    pub hover: Option<usize>,
+    pub pressed: Option<usize>,
+    /// How far the pressed button has gone down, 0 to 1.
+    pub down: f32,
+    pub focus: Option<usize>,
+}
+
+/// Draws one complete panel. Also used without a window, to compare with the design.
+pub struct Face {
+    size: PxSize,
+    scale: Scale,
+    theme: Theme,
+    pane: Pane,
+    /// Everything that stays while buttons are touched.
+    base: Dib,
+    pub frame: Dib,
+}
+
+impl Face {
+    /// `behind` is what the panel covers: exactly the panel's size in pixels.
+    pub fn new<V: View>(
+        studio: &Studio,
+        view: &V,
+        theme: Theme,
+        scale: Scale,
+        behind: &[u32],
+    ) -> Result<Self, PortError> {
+        let size = scale.size_px(view.size());
+        let mut face = Self {
+            size,
+            scale,
+            theme,
+            base: Dib::new(size)?,
+            frame: Dib::new(size)?,
+            pane: Pane::new(view.glass(), view.skin(&theme), scale, size),
+        };
+        face.pour(studio, view, behind);
+        Ok(face)
+    }
+
+    pub fn size(&self) -> PxSize {
+        self.size
+    }
+
+    /// Shows something new through the glass.
+    pub fn pour<V: View>(&mut self, studio: &Studio, view: &V, behind: &[u32]) {
+        self.pane.pour_bare(behind, self.base.argb_mut());
+        view.dress(&mut Stage {
+            studio,
+            dib: &mut self.base,
+            scale: self.scale,
+            theme: self.theme,
+        });
+    }
+
+    /// Where the shadow lies, seen from the panel's top left corner.
+    pub fn outer(&self) -> PxRect {
+        self.pane.outer()
+    }
+
+    /// The shadow alone. The panel lies on top of it.
+    pub fn shadow(&self) -> Result<Dib, PortError> {
+        let mut dib = Dib::new(self.outer().size())?;
+        self.pane.cast(dib.argb_mut());
+        Ok(dib)
+    }
+
+    pub fn draw<V: View>(
+        &mut self,
+        studio: &Studio,
+        view: &V,
+        touch: Touch,
+    ) -> Result<(), PortError> {
+        self.frame.argb_mut().copy_from_slice(self.base.argb());
+        let controls = view.controls();
+        let size = |i: usize| {
+            let down = if touch.pressed == Some(i) {
+                touch.down
+            } else {
+                0.0
+            };
+            mix(1.0, motion::PRESS_SCALE, down)
+        };
+        let theme = self.theme;
+        let mut stage = Stage {
+            studio,
+            dib: &mut self.frame,
+            scale: self.scale,
+            theme,
+        };
+        for (i, c) in controls.iter().enumerate() {
+            if c.kind == Kind::Main {
+                stage.gloss(shrunk(c.place, size(i)), c.radius);
+            }
+        }
+        stage.paint(|p| {
+            view.paint(p, &theme);
+            for (i, c) in controls.iter().enumerate() {
+                let hover = touch.hover == Some(i);
+                p.turned(c.place.centre(), size(i), 0.0, || {
+                    if c.kind == Kind::Plain && hover {
+                        p.fill(c.place, c.radius, theme.ink.alpha(0.09));
+                    }
+                    view.paint_control(c, hover, p, &theme);
+                });
+                if touch.focus == Some(i) {
+                    p.outline(c.place.inset(-3.0), c.radius + 3.0, 2.0, theme.ink);
+                }
+            }
+        })
+    }
+}
+
+fn shrunk(r: DipRect, factor: f32) -> DipRect {
+    let (w, h) = (r.w * factor, r.h * factor);
+    DipRect::new(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h)
+}

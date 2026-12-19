@@ -35,7 +35,7 @@ use ui::{
     icons,
     menu::{Menu, MenuCommand},
     overlay::{OverlayEvent, Session},
-    painter::Studio,
+    painter::{Studio, Workshop},
     panel::{Kit, Panel, PanelEvent, View},
     strings::{self, notice},
 };
@@ -65,7 +65,7 @@ pub struct App {
     session: Option<Session>,
     latest: Option<Rc<Shelf>>,
     /// The drawing tools, kept only while a window is open.
-    studio: Option<Rc<Studio>>,
+    workshop: Rc<Workshop>,
     tidy_at: Option<Instant>,
     is_quitting: bool,
     /// When to offer the tray icon again, and how many tries are left.
@@ -88,7 +88,7 @@ pub struct App {
 impl App {
     pub fn start() -> Result<Self, PortError> {
         let host = Host::new()?;
-        let studio = Rc::new(Studio::new()?);
+        let workshop = Rc::new(Workshop::default());
         let store = JsonFile::in_profile();
         let settings = store.load();
         let keys = HotkeySlot::new(host.handle());
@@ -109,8 +109,8 @@ impl App {
             codec: Rc::new(PngCodec),
             store,
             autostart: RunKey,
-            tray: tray_icon(&host, &studio)?,
-            studio: Some(studio),
+            tray: tray_icon(&host, &*workshop.studio()?)?,
+            workshop,
             keys,
             clipboard: host.clipboard().ok_or(PortError::BadPicture)?,
             host,
@@ -176,16 +176,12 @@ impl App {
         }
     }
 
-    fn kit(&mut self) -> Result<Kit, PortError> {
-        let studio = match &self.studio {
-            Some(studio) => studio.clone(),
-            None => self.studio.insert(Rc::new(Studio::new()?)).clone(),
-        };
-        Ok(Kit {
-            studio,
+    fn kit(&self) -> Kit {
+        Kit {
+            workshop: self.workshop.clone(),
             source: self.desk.clone(),
             preferences: self.preferences,
-        })
+        }
     }
 
     // The tray
@@ -229,7 +225,7 @@ impl App {
         };
         let stand =
             placing::by_the_tray(self.tray.place(), menu.size()).ok_or(PortError::BadPicture)?;
-        Panel::open(menu, self.kit()?, stand)
+        Panel::open(menu, self.kit(), stand)
     }
 
     fn run_menu(&mut self, now: Instant) -> Next {
@@ -245,7 +241,7 @@ impl App {
                     self.menu_left = Some(now);
                     menu.close();
                 }
-                PanelEvent::Key(_) => {}
+                _ => {}
             }
         }
         if let Some(command) = chosen {
@@ -295,10 +291,7 @@ impl App {
             autostart: self.autostart.is_on(),
             welcome: !self.settings.welcomed,
         };
-        self.page = self
-            .kit()
-            .and_then(|kit| SettingsWindow::open(kit, with))
-            .ok();
+        self.page = SettingsWindow::open(self.kit(), with).ok();
         if self.page.is_some() && !self.settings.welcomed {
             self.settings.welcomed = true;
             self.remember();
@@ -363,10 +356,7 @@ impl App {
         self.page = None;
         let eager_hints = self.settings.tips_left > 0;
         let waker = self.host.waker();
-        let session = self
-            .kit()
-            .and_then(|kit| Session::start(kit, &Desktop, waker, eager_hints));
-        match session {
+        match Session::start(self.kit(), &Desktop, waker, eager_hints) {
             Ok(session) => self.session = Some(session),
             Err(_) => self.tray.tell(notice::CAPTURE_FAILED),
         }
@@ -429,7 +419,7 @@ impl App {
             return Next::WaitFor(at - now);
         }
         self.tidy_at = None;
-        self.studio = None;
+        self.workshop.close();
         if let Some(latest) = &self.latest {
             // A picture that cannot be packed simply stays as it is.
             let _ = latest.pack();

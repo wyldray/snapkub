@@ -63,7 +63,7 @@ impl View for Menu {
 
     fn paint(&self, _: &Painter, _: &Theme) {}
 
-    fn paint_control(&self, c: &Control<MenuCommand>, p: &Painter, theme: &Theme) {
+    fn paint_control(&self, c: &Control<MenuCommand>, _: bool, p: &Painter, theme: &Theme) {
         let (icon, label) = match c.command {
             MenuCommand::Capture => return self.paint_capture(c.place, p),
             MenuCommand::Latest => (icons::PICTURE, words::LATEST),
