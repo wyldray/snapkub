@@ -102,17 +102,28 @@ pub enum Rendered {
     Bytes(Arc<[u8]>),
     /// Bytes made just for this request. They are handed over whole and not copied again.
     Built(Vec<u8>),
+    /// Bytes that do not exist yet. They are made in the very place they are wanted.
+    InPlace(Box<dyn WriteInto>),
     Picture(Picture),
     Files(Vec<PathBuf>),
 }
 
+/// Something so large that it must not exist a second time on its way to where it is wanted.
+pub trait WriteInto {
+    /// The most bytes it can take, known before anything is made.
+    fn room(&self) -> usize;
+    /// Fills the start of `out`, which is as long as `room` says, and answers how many bytes that
+    /// took. Fewer are fine; what comes after them stays as it was.
+    fn write_into(&self, out: &mut [u8]) -> Result<usize, PortError>;
+}
+
 impl Rendered {
-    /// The bytes, for the formats that are plain bytes.
+    /// The bytes, for what is plain bytes already.
     pub fn as_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Bytes(bytes) => Some(bytes),
             Self::Built(bytes) => Some(bytes),
-            Self::Picture(_) | Self::Files(_) => None,
+            Self::InPlace(_) | Self::Picture(_) | Self::Files(_) => None,
         }
     }
 }
@@ -122,6 +133,7 @@ impl std::fmt::Debug for Rendered {
         match self {
             Self::Bytes(bytes) => write!(f, "Bytes({})", bytes.len()),
             Self::Built(bytes) => write!(f, "Built({})", bytes.len()),
+            Self::InPlace(content) => write!(f, "InPlace({})", content.room()),
             Self::Picture(picture) => write!(f, "{picture:?}"),
             Self::Files(files) => write!(f, "Files({})", files.len()),
         }
@@ -162,6 +174,8 @@ pub trait SetStore {
     fn keep(&self, id: PictureId, png: &[u8]) -> Result<(), PortError>;
     /// Refuses a file of more than `most` bytes without reading it into memory.
     fn read(&self, id: PictureId, most: usize) -> Result<Vec<u8>, PortError>;
+    /// How many bytes `read` would give, without reading them.
+    fn png_len(&self, id: PictureId) -> Result<usize, PortError>;
     /// Forgetting a picture that is not there is not an error.
     fn remove(&self, id: PictureId) -> Result<(), PortError>;
     /// Forgets every picture of every set. The files that `export` made last may stay for a while,

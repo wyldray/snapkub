@@ -195,12 +195,12 @@ impl Clipboard {
     fn render_format(&self, offer: &dyn Offered, format: Format) -> Result<(), PortError> {
         let id = self.formats.id(format);
         match (format, offer.render(format)?) {
-            // Text formats end with a zero byte.
-            (Format::Rich | Format::Html, rendered) => put_bytes(id, bytes_of(&rendered)?, true),
-            (Format::Png, rendered) => put_bytes(id, bytes_of(&rendered)?, false),
             (Format::Bitmap, Rendered::Picture(picture)) => put_bitmap(id, &picture),
             (Format::Files, Rendered::Files(files)) => put_files(id, &files),
-            _ => Err(PortError::BadPicture),
+            (Format::Bitmap | Format::Files, _) => Err(PortError::BadPicture),
+            // Text formats end with a zero byte.
+            (Format::Rich | Format::Html, rendered) => put_rendered(id, &rendered, true),
+            (Format::Png, rendered) => put_rendered(id, &rendered, false),
         }
     }
 
@@ -293,10 +293,6 @@ fn can_be_offered(what: &dyn Offered) -> Result<(), PortError> {
         return Err(PortError::NotOffered);
     }
     Ok(())
-}
-
-fn bytes_of(rendered: &Rendered) -> Result<&[u8], PortError> {
-    rendered.as_bytes().ok_or(PortError::BadPicture)
 }
 
 /// A promise returns a null handle even when it works, so only the error code tells.
@@ -408,6 +404,24 @@ fn put_with(
     let block = Block::new(len)?;
     block.fill(write)??;
     block.give(format)
+}
+
+/// What is plain bytes, or becomes that while it is written. When `end` is set at least one zero
+/// byte comes after it.
+fn put_rendered(format: u32, rendered: &Rendered, end: bool) -> Result<(), PortError> {
+    let Rendered::InPlace(content) = rendered else {
+        let bytes = rendered.as_bytes().ok_or(PortError::BadPicture)?;
+        return put_bytes(format, bytes, end);
+    };
+    let room = content.room();
+    let len = room
+        .checked_add(usize::from(end))
+        .ok_or(PortError::BadPicture)?;
+    // The block starts zeroed, so whatever is not used of it stays zero.
+    put_with(format, len, |out| {
+        let out = out.get_mut(..room).ok_or(PortError::BadPicture)?;
+        content.write_into(out).map(drop)
+    })
 }
 
 /// `data` as it is, and when `end` is set one zero byte after it.

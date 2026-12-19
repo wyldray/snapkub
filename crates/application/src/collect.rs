@@ -1,5 +1,5 @@
 //! Captures that pile up into a set and are pasted together. This keeps the set and the files
-//! behind it in step, and gathers the files again when it is time to paste.
+//! behind it in step, and finds out which of the files are there when it is time to paste.
 
 use std::rc::Rc;
 
@@ -17,7 +17,7 @@ use crate::{
 /// Every PNG starts with these eight bytes. Anything else is not worth putting in a paste.
 pub(crate) const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// Pictures read for one paste may not add up to more than this. Beyond it the later pictures
+/// Pictures for one paste may not add up to more than this. Beyond it the later pictures
 /// are left out and reported, which beats running the app out of memory.
 pub const MAX_SET_BYTES: usize = 256 * 1024 * 1024;
 
@@ -29,16 +29,26 @@ pub enum CollectError {
     Port(#[from] PortError),
 }
 
-/// One picture read back from the store, ready to paste.
+/// One picture that the store has a file for, ready to be read when its turn comes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Piece {
     /// Its step in the set, counted from one. It stays the same when others are skipped.
     pub number: usize,
+    pub id: PictureId,
     pub size: PxSize,
-    pub png: Vec<u8>,
+    /// How long its PNG is.
+    pub bytes: usize,
 }
 
-/// Reads every picture of `set` from `store`. One that cannot be read is skipped and listed.
+impl Piece {
+    /// The PNG, unless it is damaged or has grown since it was measured.
+    pub(crate) fn read(&self, store: &dyn SetStore) -> Option<Vec<u8>> {
+        read_png(store, self.id, self.bytes)
+    }
+}
+
+/// Measures every picture of `set` without reading any, so that they never have to be in memory
+/// all at once. One that has no file is skipped and listed.
 pub fn gather(set: &PictureSet, store: &dyn SetStore) -> Gathered {
     gather_within(set, store, MAX_SET_BYTES)
 }
@@ -50,17 +60,20 @@ fn gather_within(set: &PictureSet, store: &dyn SetStore, byte_budget: usize) -> 
         numbered: set.steps_on(),
     };
     let mut bytes_left = byte_budget;
+    let mut measure = |id: PictureId| {
+        let bytes = store.png_len(id).ok().filter(|bytes| *bytes > 0)?;
+        bytes_left = bytes_left.checked_sub(bytes)?;
+        Some(bytes)
+    };
     for (index, item) in set.items().iter().enumerate() {
         let number = index + 1;
-        match read_png(store, item.id, bytes_left) {
-            Some(png) => {
-                bytes_left -= png.len();
-                gathered.pieces.push(Piece {
-                    number,
-                    size: item.size,
-                    png,
-                });
-            }
+        match measure(item.id) {
+            Some(bytes) => gathered.pieces.push(Piece {
+                number,
+                id: item.id,
+                size: item.size,
+                bytes,
+            }),
             None => gathered.skipped.push(number),
         }
     }
@@ -73,8 +86,8 @@ pub(crate) fn read_png(store: &dyn SetStore, id: PictureId, most: usize) -> Opti
     (png.starts_with(&PNG_SIGNATURE) && png.len() <= most).then_some(png)
 }
 
-/// What could be read of the set. A picture that could not be read is left out and listed,
-/// so one bad file never stops the others from being pasted.
+/// What there is of the set. A picture without a file is left out and listed, so one that is
+/// missing never stops the others from being pasted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gathered {
     pub pieces: Vec<Piece>,
@@ -86,12 +99,12 @@ pub struct Gathered {
 
 impl Gathered {
     /// The pieces as paste items. One resolution for all of them keeps their sizes comparable.
-    pub fn paste_items(&self, dpi: u32) -> Vec<PasteItem<'_>> {
+    pub fn paste_items(&self, dpi: u32) -> Vec<PasteItem> {
         self.pieces
             .iter()
             .map(|piece| PasteItem {
                 step: self.numbered.then_some(piece.number),
-                png: &piece.png,
+                bytes: piece.bytes,
                 size: piece.size,
                 dpi,
             })
@@ -178,7 +191,7 @@ impl Collect {
         self.store.remove(removed.id())
     }
 
-    /// Reads every picture of the set. One that cannot be read is skipped and listed.
+    /// Measures every picture of the set. One that has no file is skipped and listed.
     pub fn gather(&self) -> Gathered {
         gather_within(&self.set, &*self.store, self.byte_budget)
     }
@@ -277,12 +290,23 @@ mod tests {
         assert_eq!(numbers(&g), [1, 3, 4]);
         assert_eq!(g.skipped, [2]);
         assert!(!g.is_complete());
-        // The pictures that were read are the right ones, still numbered by their place.
-        assert_eq!(g.pieces[1].png[PNG_SIGNATURE.len()..], [3, 3]);
+        // The pictures that are left are the right ones, still numbered by their place.
+        let png = g.pieces[1].read(&*memory).unwrap();
+        assert_eq!(png[PNG_SIGNATURE.len()..], [3, 3]);
+        assert_eq!(g.pieces[1].bytes, png.len());
     }
 
     #[test]
-    fn a_missing_or_damaged_file_is_skipped_like_an_unreadable_one() {
+    fn gathering_measures_the_files_and_reads_none_of_them() {
+        let (mut c, memory) = collect();
+        c.add(&picture(1)).unwrap();
+        c.add(&picture(2)).unwrap();
+        assert!(c.gather().is_complete());
+        assert_eq!(memory.reads.get(), 0);
+    }
+
+    #[test]
+    fn a_missing_or_empty_file_is_skipped_and_a_damaged_one_is_found_when_it_is_read() {
         let (mut c, memory) = collect();
         let ids: Vec<_> = (1..=4).map(|n| c.add(&picture(n)).unwrap()).collect();
         memory.files.borrow_mut().remove(&ids[0].get());
@@ -292,8 +316,27 @@ mod tests {
             .insert(ids[2].get(), b"not a png".to_vec());
         memory.files.borrow_mut().insert(ids[3].get(), Vec::new());
         let g = c.gather();
-        assert_eq!(numbers(&g), [2]);
-        assert_eq!(g.skipped, [1, 3, 4]);
+        assert_eq!(numbers(&g), [2, 3]);
+        assert_eq!(g.skipped, [1, 4]);
+        let found: Vec<_> = g
+            .pieces
+            .iter()
+            .map(|p| p.read(&*memory).is_some())
+            .collect();
+        assert_eq!(found, [true, false]);
+    }
+
+    #[test]
+    fn a_file_that_has_grown_since_it_was_measured_is_not_read() {
+        let (mut c, memory) = collect();
+        let id = c.add(&picture(1)).unwrap();
+        let g = c.gather();
+        memory
+            .files
+            .borrow_mut()
+            .entry(id.get())
+            .and_modify(|png| png.push(0));
+        assert_eq!(g.pieces[0].read(&*memory), None);
     }
 
     #[test]

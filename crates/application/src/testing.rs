@@ -26,6 +26,12 @@ impl Rendered {
         match self {
             Self::Bytes(bytes) => Some(bytes.to_vec()),
             Self::Built(bytes) => Some(bytes),
+            Self::InPlace(content) => {
+                let mut out = vec![0; content.room()];
+                let len = content.write_into(&mut out).ok()?;
+                out.truncate(len);
+                Some(out)
+            }
             Self::Picture(_) | Self::Files(_) => None,
         }
     }
@@ -88,6 +94,17 @@ impl SetStore for Memory {
         let files = self.files.borrow();
         let file = files.get(&id.get()).filter(|png| png.len() <= most);
         file.cloned().ok_or(WRONG)
+    }
+
+    fn png_len(&self, id: PictureId) -> Result<usize, PortError> {
+        if self.fail_read.borrow().contains(&id.get()) {
+            return Err(WRONG);
+        }
+        self.files
+            .borrow()
+            .get(&id.get())
+            .map(Vec::len)
+            .ok_or(WRONG)
     }
 
     fn remove(&self, id: PictureId) -> Result<(), PortError> {

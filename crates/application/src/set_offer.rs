@@ -23,9 +23,9 @@ use domain::{
 };
 
 use crate::{
-    collect::{self, MAX_SET_BYTES, read_png},
-    paste::{self, Page},
-    ports::{Badge, Format, Offered, PictureCodec, PortError, Rendered, SetStore},
+    collect::{self, MAX_SET_BYTES, Piece, read_png},
+    paste::{Page, Paste, PasteError, PasteItem},
+    ports::{Badge, Format, Offered, PictureCodec, PortError, Rendered, SetStore, WriteInto},
 };
 
 /// The room for text on an ordinary page, less a line for the heading. Larger pictures are shrunk
@@ -45,6 +45,12 @@ const APART_AND_JOINED: &[Format] = &[
     Format::Bitmap,
 ];
 
+/// Either `Paste::rtf` or `Paste::html`.
+type Plan = fn(&[PasteItem], &dyn Fn(usize) -> String, Page) -> Result<Paste, PasteError>;
+
+/// Step numbers, counted from one.
+type Steps = RefCell<BTreeSet<usize>>;
+
 pub struct SetOffer {
     set: PictureSet,
     store: Rc<dyn SetStore>,
@@ -57,8 +63,9 @@ pub struct SetOffer {
     formats: &'static [Format],
     /// The joined picture never has more pixels than this.
     most_pixels: usize,
-    /// Step numbers, counted from one, that could not be pasted in some format so far.
-    left_out: RefCell<BTreeSet<usize>>,
+    /// The steps that could not be pasted in some format so far. What is written later, when the
+    /// offer has answered already, still adds to it.
+    left_out: Rc<Steps>,
 }
 
 impl SetOffer {
@@ -87,7 +94,7 @@ impl SetOffer {
             heading: Box::new(heading),
             formats,
             most_pixels: MAX_PIXELS,
-            left_out: RefCell::default(),
+            left_out: Rc::default(),
         })
     }
 
@@ -105,18 +112,18 @@ impl SetOffer {
         }
     }
 
-    fn rich(&self) -> Result<Rendered, PortError> {
+    /// The pictures apart from each other, in one text. Only the sizes of the files are looked at
+    /// here. The pictures are read while the text is written.
+    fn apart(&self, plan: Plan) -> Result<Rendered, PortError> {
         let gathered = collect::gather(&self.set, &*self.store);
         self.note_left_out(gathered.skipped.iter().copied());
-        let items = gathered.paste_items(self.dpi);
-        Ok(Rendered::Built(paste::rtf(&items, &*self.heading, PAGE)?))
-    }
-
-    fn html(&self) -> Result<Rendered, PortError> {
-        let gathered = collect::gather(&self.set, &*self.store);
-        self.note_left_out(gathered.skipped.iter().copied());
-        let items = gathered.paste_items(self.dpi);
-        Ok(Rendered::Built(paste::html(&items, &*self.heading, PAGE)?))
+        let paste = plan(&gathered.paste_items(self.dpi), &*self.heading, PAGE)?;
+        Ok(Rendered::InPlace(Box::new(Apart {
+            paste,
+            pieces: gathered.pieces,
+            store: self.store.clone(),
+            left_out: self.left_out.clone(),
+        })))
     }
 
     fn files(&self) -> Result<Rendered, PortError> {
@@ -263,6 +270,33 @@ impl SetOffer {
     }
 }
 
+/// Rich text or a web page that is planned and waits for a place to be written to.
+struct Apart {
+    paste: Paste,
+    /// One for each item of the paste.
+    pieces: Vec<Piece>,
+    store: Rc<dyn SetStore>,
+    left_out: Rc<Steps>,
+}
+
+impl WriteInto for Apart {
+    fn room(&self) -> usize {
+        self.paste.room()
+    }
+
+    fn write_into(&self, out: &mut [u8]) -> Result<usize, PortError> {
+        let mut png_of = |at: usize| {
+            let piece = self.pieces.get(at)?;
+            let png = piece.read(&*self.store);
+            if png.is_none() {
+                self.left_out.borrow_mut().insert(piece.number);
+            }
+            png
+        };
+        Ok(self.paste.write(out, &mut png_of)?)
+    }
+}
+
 enum Drawn {
     Done(Picture),
     /// The step of the picture that could not be read.
@@ -279,8 +313,8 @@ impl Offered for SetOffer {
             return Err(PortError::NotOffered);
         }
         match format {
-            Format::Rich => self.rich(),
-            Format::Html => self.html(),
+            Format::Rich => self.apart(Paste::rtf),
+            Format::Html => self.apart(Paste::html),
             Format::Files => self.files(),
             Format::Png => self.png(),
             Format::Bitmap => self.bitmap(),
@@ -547,6 +581,49 @@ mod tests {
             .collect();
         assert_eq!(asked, [1, 3, 4]);
         assert_eq!(r.offer.left_out(), [2]);
+    }
+
+    #[test]
+    fn rich_text_and_html_read_their_pictures_only_while_they_are_written() {
+        let r = rig(3, false, true);
+        for format in [Format::Rich, Format::Html] {
+            let before = r.memory.reads.get();
+            let rendered = r.offer.render(format).unwrap();
+            assert_eq!(r.memory.reads.get(), before);
+            rendered.into_bytes().unwrap();
+            assert_eq!(r.memory.reads.get(), before + 3);
+        }
+    }
+
+    #[test]
+    fn a_file_that_turns_out_to_be_no_picture_is_left_out_while_writing_and_reported() {
+        let r = rig(3, false, true);
+        r.memory
+            .files
+            .borrow_mut()
+            .insert(r.ids[1].get(), b"not a png at all".to_vec());
+        for (format, picture_marker) in [(Format::Rich, "\\pict"), (Format::Html, "<img ")] {
+            r.offer.left_out.borrow_mut().clear();
+            let page = text(&r, format);
+            assert_eq!(page.matches(picture_marker).count(), 2, "{format:?}");
+            assert!(!page.contains("Step 2") && page.contains("Step 3"));
+            assert_eq!(r.offer.left_out(), [2]);
+        }
+    }
+
+    #[test]
+    fn files_that_all_vanish_before_the_writing_fail_the_paste_and_are_reported() {
+        let r = rig(2, false, true);
+        let Rendered::InPlace(page) = r.offer.render(Format::Rich).unwrap() else {
+            unreachable!("rich text is written in place");
+        };
+        r.memory.files.borrow_mut().clear();
+        let mut out = vec![0; page.room()];
+        assert_eq!(
+            page.write_into(&mut out).unwrap_err(),
+            PortError::Paste(PasteError::Nothing)
+        );
+        assert_eq!(r.offer.left_out(), [1, 2]);
     }
 
     #[test]
