@@ -127,6 +127,14 @@ impl Document {
         self.marks.iter().map(Arc::as_ref).find(|m| m.id == id)
     }
 
+    /// Whether people could not tell the two apart. Both come from the same picture.
+    fn looks_like(&self, other: &Self) -> bool {
+        let same = |(a, b): (&Arc<Mark>, &Arc<Mark>)| Arc::ptr_eq(a, b) || a == b;
+        (self.crop, self.background) == (other.crop, other.background)
+            && self.marks.len() == other.marks.len()
+            && self.marks.iter().zip(other.marks.iter()).all(same)
+    }
+
     /// The label of a step number: its place among the step numbers.
     /// Worked out each time, so deleting one makes the rest close ranks and no number is skipped.
     pub fn step_number(&self, id: MarkId) -> Option<u32> {

@@ -760,6 +760,46 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_that_came_to_nothing_leaves_undo_and_redo() {
+        let mut e = editing();
+        e.take(Tool::Arrow);
+        drag(&mut e, pt(20.0, 20.0), pt(120.0, 90.0));
+        drag(&mut e, pt(220.0, 120.0), pt(320.0, 190.0));
+        e.undo();
+        let revision = e.revision();
+        // Esc, and a click that shakes.
+        e.press(pt(50.0, 200.0), REACH);
+        e.drag(pt(90.0, 250.0), false);
+        e.call_off();
+        e.press(pt(50.0, 200.0), REACH);
+        e.drag(pt(53.0, 200.0), false);
+        e.drag(pt(50.0, 200.0), false);
+        e.release();
+        assert_eq!((e.revision(), shapes(&e).len()), (revision, 1));
+        assert!(e.redo());
+        assert_eq!(shapes(&e).len(), 2);
+        assert!(e.undo() && e.undo() && !e.undo());
+    }
+
+    #[test]
+    fn a_move_that_goes_nowhere_is_no_step() {
+        let mut e = editing();
+        e.take(Tool::Cover);
+        // As wide as the picture, so there is no room sideways.
+        drag(&mut e, pt(0.0, 100.0), pt(400.0, 140.0));
+        e.mark_safe_as(e.revision());
+        drag(&mut e, pt(150.0, 120.0), pt(250.0, 120.0));
+        assert!(!e.is_dirty());
+        // Carried away and put back.
+        e.press(pt(150.0, 120.0), REACH);
+        e.drag(pt(150.0, 200.0), false);
+        e.drag(pt(150.0, 120.0), false);
+        e.release();
+        assert!(!e.is_dirty());
+        assert!(e.undo() && !e.undo());
+    }
+
+    #[test]
     fn a_safe_place_is_reached_by_undo_too() {
         let mut e = editing();
         drag(&mut e, pt(10.0, 10.0), pt(90.0, 90.0));
