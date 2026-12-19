@@ -192,8 +192,8 @@ impl App {
             HostEvent::OpenedAgain => self.open_settings(),
             HostEvent::AskedToClose => self.is_quitting = true,
             HostEvent::ClipboardTaken => self.bench.clipboard_taken(),
-            HostEvent::Pasted => {
-                self.bench.pasted();
+            HostEvent::Pasted { worked } => {
+                self.bench.pasted(worked);
                 self.tidy_at = Some(Instant::now() + TIDY_AFTER);
             }
         }

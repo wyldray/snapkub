@@ -55,7 +55,9 @@ pub enum HostEvent {
     /// our own offer with a new one.
     ClipboardTaken,
     /// A program asked for what we offered. Building it may have taken memory and drawing tools.
-    Pasted,
+    Pasted {
+        worked: bool,
+    },
 }
 
 /// Tells this window from the ones people see.
@@ -180,11 +182,11 @@ impl Handler for Inner {
             // These three want their answer now, while another program waits.
             WM_RENDERFORMAT | WM_RENDERALLFORMATS | WM_DESTROYCLIPBOARD => {
                 let clipboard = self.clipboard.get()?;
-                // A failed paste leaves that format empty, which the other program handles.
                 match message {
                     WM_RENDERFORMAT => {
-                        let _ = clipboard.render(w.0 as u32);
-                        self.events.borrow_mut().push_back(HostEvent::Pasted);
+                        let worked = clipboard.render(w.0 as u32).is_ok();
+                        let event = HostEvent::Pasted { worked };
+                        self.events.borrow_mut().push_back(event);
                     }
                     // Nobody is left to paste, and Windows does not wait long for us to end.
                     WM_RENDERALLFORMATS if self.session_ends.get() => {}

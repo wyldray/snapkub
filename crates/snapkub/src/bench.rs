@@ -197,10 +197,12 @@ impl Bench {
     }
 
     /// A program asked for the pictures. Says so if it could not have all of them.
-    pub fn pasted(&mut self) {
+    pub fn pasted(&mut self, worked: bool) {
         let left_out = self.pictures.newly_left_out();
         if !left_out.is_empty() {
             self.asks.push(Ask::Tell(notice::left_out(&left_out)));
+        } else if !worked {
+            self.tell(notice::PASTE_FAILED);
         }
     }
 

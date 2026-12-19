@@ -16,7 +16,7 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use domain::{
     geometry::PxSize,
-    picture::{MAX_PIXELS, Picture},
+    picture::Picture,
     picture_set::{PictureItem, PictureSet},
     scaling::scaled,
     stack::{self, Canvas, Layout, Metrics, Place, StackError},
@@ -37,6 +37,10 @@ const PAGE: Page = Page {
     width: 9_000,
     height: 12_500,
 };
+
+/// The joined picture takes four times as many bytes as it has pixels while it is drawn, and as
+/// many again when it is handed over. Six steps of a 4K screen still keep their full size.
+const MOST_JOINED: usize = 50_000_000;
 
 const ALONE: &[Format] = &[Format::Png, Format::Bitmap];
 const JOINED_ONLY: &[Format] = ALONE;
@@ -96,7 +100,7 @@ impl SetOffer {
             dpi,
             heading: Box::new(heading),
             formats,
-            most_pixels: MAX_PIXELS,
+            most_pixels: MOST_JOINED,
             left_out: Rc::default(),
         })
     }

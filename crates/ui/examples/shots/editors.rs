@@ -137,6 +137,17 @@ pub fn editors(studio: &Studio, dir: &Path) {
         ..rest
     };
     shot(studio, dir, "editor-ask", &desk.editor, false, 144, keep);
+    desk.editor.expect(Home::Clipboard, true);
+    shot(
+        studio,
+        dir,
+        "editor-ask-ends",
+        &desk.editor,
+        false,
+        144,
+        keep,
+    );
+    desk.editor.expect(Home::Clipboard, false);
     shot(
         studio,
         dir,
