@@ -2,44 +2,43 @@
 
 use super::geom::PicRect;
 use super::mark::Swatch;
-use crate::picture::{Picture, PictureError};
+use crate::geometry::PxRect;
+use crate::picture::Picture;
 
 /// What a covered pixel becomes: the design's ink, fully opaque, so nothing drawn later can show through.
 pub const COVER_ARGB: u32 = Swatch::INK_ARGB;
 
-/// A copy of `picture` in which every pixel a cover touches, even by a sliver, is solid `COVER_ARGB`.
+/// Copies the part `kept` of `picture` to `rows`, one by one from the top. Every pixel a cover touches,
+/// even by a sliver, arrives as solid `COVER_ARGB`.
 ///
-/// Edges round outward and are cut to the picture. This runs on the whole picture, before any crop or
-/// drawing, so no edge of a crop can leave a covered pixel behind. Without covers the picture is shared, not copied.
-pub fn cover_up(picture: &Picture, covers: &[PicRect]) -> Result<Picture, PictureError> {
-    let size = picture.size();
-    let areas: Vec<_> = covers
+/// Edges round outward and are worked out on the whole picture, so no edge of a crop can leave a covered
+/// pixel behind.
+pub(super) fn copy_covered<'a>(
+    picture: &Picture,
+    covers: &[PicRect],
+    kept: PxRect,
+    rows: impl Iterator<Item = &'a mut [u32]>,
+) {
+    let covered: Vec<PxRect> = covers
         .iter()
-        .filter_map(|c| c.pixels_within(size))
+        .filter_map(|c| c.pixels_within(picture.size()))
         .collect();
-    if areas.is_empty() {
-        return Ok(picture.clone());
-    }
-    let width = usize::try_from(size.w).map_err(|_| PictureError::Empty)?;
-    let mut pixels = picture.argb().to_vec();
-    for area in areas {
-        for y in area.y..area.bottom() {
-            if let Some(row) = row_part(&mut pixels, width, y, area.x, area.w) {
-                row.fill(COVER_ARGB);
-            }
+    let (Ok(start), Ok(width)) = (usize::try_from(kept.x), usize::try_from(kept.w)) else {
+        return;
+    };
+    // Which pixel of a row the column is. Those before the row count as its first.
+    let column = |x: i32| usize::try_from(x - kept.x).unwrap_or(0);
+    for (y, row) in (kept.y..kept.bottom()).zip(rows) {
+        let original = picture.row(y).iter().skip(start).take(width);
+        for (to, from) in row.iter_mut().zip(original) {
+            *to = *from;
+        }
+        // No other row is read before this one is safe.
+        for area in covered.iter().filter(|a| (a.y..a.bottom()).contains(&y)) {
+            let hidden = row.iter_mut().take(column(area.right()));
+            hidden.skip(column(area.x)).for_each(|p| *p = COVER_ARGB);
         }
     }
-    Picture::new(size, pixels)
-}
-
-/// `count` pixels of row `y` from column `x`, or `None` if they are not all there.
-fn row_part(pixels: &mut [u32], width: usize, y: i32, x: i32, count: i32) -> Option<&mut [u32]> {
-    let start = usize::try_from(y)
-        .ok()?
-        .checked_mul(width)?
-        .checked_add(usize::try_from(x).ok()?)?;
-    let end = start.checked_add(usize::try_from(count).ok()?)?;
-    pixels.get_mut(start..end)
 }
 
 #[cfg(test)]
@@ -47,6 +46,19 @@ mod tests {
     use super::*;
     use crate::document::PicPoint;
     use crate::geometry::{PxPoint, PxSize};
+
+    /// The part `kept` with everything under the covers gone, as a picture of its own.
+    fn kept_part(picture: &Picture, covers: &[PicRect], kept: PxRect) -> Picture {
+        let mut pixels = vec![0; kept.size().area().unwrap()];
+        let rows = pixels.chunks_exact_mut(kept.w as usize);
+        copy_covered(picture, covers, kept, rows);
+        Picture::new(kept.size(), pixels).unwrap()
+    }
+
+    fn cover_up(picture: &Picture, covers: &[PicRect]) -> Picture {
+        let size = picture.size();
+        kept_part(picture, covers, PxRect::new(0, 0, size.w, size.h))
+    }
 
     /// Every pixel is different and none equals the cover colour, so any survivor is recognisable.
     fn distinct(w: i32, h: i32) -> Picture {
@@ -87,7 +99,7 @@ mod tests {
             let (a, b) = (dice.edge(-8.0, 31.0), dice.edge(-8.0, 31.0));
             let (c, d) = (dice.edge(-8.0, 25.0), dice.edge(-8.0, 25.0));
             let cover = PicRect::between(PicPoint::new(a, c), PicPoint::new(b, d));
-            let out = cover_up(&original, &[cover]).unwrap();
+            let out = cover_up(&original, &[cover]);
             assert_eq!(out.size(), original.size());
             for y in 0..h {
                 for x in 0..w {
@@ -118,7 +130,7 @@ mod tests {
             PicRect::new(19.9, 11.9, 30.1, 25.5),
             PicRect::new(-50.0, 28.4, 90.0, 99.0),
         ];
-        let out = cover_up(&original, &covers).unwrap();
+        let out = cover_up(&original, &covers);
         let covered = |x: i32, y: i32| {
             let (px, py) = (x as f32, y as f32);
             covers
@@ -138,26 +150,38 @@ mod tests {
     fn a_cover_is_always_fully_opaque() {
         assert_eq!(COVER_ARGB >> 24, 0xFF);
         let see_through = Picture::new(PxSize::new(2, 1), vec![0x0012_3456, 0x8000_0000]).unwrap();
-        let out = cover_up(&see_through, &[PicRect::new(0.0, 0.0, 2.0, 1.0)]).unwrap();
+        let out = cover_up(&see_through, &[PicRect::new(0.0, 0.0, 2.0, 1.0)]);
         assert_eq!(out.argb(), [COVER_ARGB, COVER_ARGB]);
     }
 
     #[test]
-    fn without_a_cover_the_pixels_are_shared_not_copied() {
-        let p = distinct(4, 4);
-        let out = cover_up(&p, &[]).unwrap();
-        assert!(std::ptr::eq(p.argb().as_ptr(), out.argb().as_ptr()));
-        let missed = cover_up(&p, &[PicRect::new(10.0, 10.0, 20.0, 20.0)]).unwrap();
-        assert!(std::ptr::eq(p.argb().as_ptr(), missed.argb().as_ptr()));
+    fn a_crop_cuts_the_picture_but_never_moves_a_cover() {
+        let original = distinct(23, 17);
+        let mut dice = Dice(0x1234_5678_9ABC_DEF1);
+        for _ in 0..500 {
+            let mut corner = || PicPoint::new(dice.edge(-8.0, 31.0), dice.edge(-8.0, 25.0));
+            let covers = [(); 3].map(|()| PicRect::between(corner(), corner()));
+            let whole = cover_up(&original, &covers);
+            let (x, y) = ((dice.next() % 20) as i32, (dice.next() % 14) as i32);
+            let (w, h) = (
+                (dice.next() % (23 - x as u64)) as i32 + 1,
+                (dice.next() % (17 - y as u64)) as i32 + 1,
+            );
+            let part = kept_part(&original, &covers, PxRect::new(x, y, w, h));
+            for (px, py) in (0..h).flat_map(|py| (0..w).map(move |px| (px, py))) {
+                let there = whole.pixel(PxPoint::new(x + px, y + py));
+                assert_eq!(part.pixel(PxPoint::new(px, py)), there, "{px},{py}");
+            }
+        }
     }
 
     #[test]
     fn odd_numbers_cannot_break_it_and_only_ever_cover_more() {
         let p = distinct(5, 5);
         let nan = PicRect::new(f32::NAN, f32::NAN, f32::NAN, f32::NAN);
-        let out = cover_up(&p, &[nan]).unwrap();
+        let out = cover_up(&p, &[nan]);
         assert!(out.argb().iter().all(|v| *v == COVER_ARGB));
-        let huge = cover_up(&p, &[PicRect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX)]).unwrap();
+        let huge = cover_up(&p, &[PicRect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX)]);
         assert!(huge.argb().iter().all(|v| *v == COVER_ARGB));
     }
 }

@@ -9,13 +9,13 @@ use domain::{
         TEXT_LINE_HEIGHT, TEXT_SIZE, arrow_head, badge_circle,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
-    picture::{Picture, cut},
+    picture::{Picture, checked_area},
 };
 use platform::dib::Dib;
 
 use crate::{
     painter::{Align, Ends, Painter, Studio, Type},
-    surface::Surface,
+    surface::{Surface, over},
     theme::Colour,
 };
 
@@ -166,48 +166,59 @@ pub fn seat(studio: &Studio, document: &Document, at: PicPoint, words: &str) -> 
 }
 
 /// What leaves the editor: one flat picture. Nothing under a cover is in it, because the covered
-/// pixels are gone before anything is drawn.
+/// pixels are gone before anything is drawn. Besides the original it is the only large thing in memory.
 pub fn finished(studio: &Studio, document: &Document) -> Result<Picture, PortError> {
     let size = document.output_size()?;
-    let picture = document.redacted_picture()?;
-    let crop = document.crop();
-    let picture = if crop.size() == picture.size() {
-        picture
-    } else {
-        let whole = PxRect::new(0, 0, picture.size().w, picture.size().h);
-        cut(crop, &[(whole, picture)])?
-    };
-    if document.marks().is_empty() && document.background().is_none() {
-        return Ok(picture);
+    let (crop, backdrop) = (document.crop(), document.background());
+    let is_whole = crop.size() == document.picture().size();
+    if is_whole && document.marks().is_empty() && backdrop.is_none() {
+        return Ok(document.picture().clone());
     }
     let pad = document.padding();
     let image = PxRect::new(pad, pad, crop.w, crop.h);
-    let mut pixels = match document.background() {
-        None => picture.argb().to_vec(),
-        Some(swatch) => {
-            let mut pixels = vec![swatch.argb(); size.area().unwrap_or(0)];
-            let corner = BACKGROUND_CORNER * document.density();
-            Surface {
-                pixels: &mut pixels,
-                size,
-            }
-            .lay_round(
-                picture.argb(),
-                picture.size(),
-                image.origin(),
-                image,
-                corner,
-            );
-            pixels
-        }
-    };
-    drop(picture);
+    let ground = backdrop.map_or(0, Swatch::argb);
+    let mut pixels = vec![ground; checked_area(size)?];
+    document.copy_kept(parts_of_rows(&mut pixels, size, image));
+    if backdrop.is_some() {
+        let corner = BACKGROUND_CORNER * document.density();
+        blend_into(&mut pixels, size, image, corner, ground);
+    }
     let mut sheet = Surface {
         pixels: &mut pixels,
         size,
     };
     mark_pieces(studio, document, &mut sheet, image)?;
     Ok(Picture::new(size, pixels)?)
+}
+
+/// The part of every row that lies in `r`, which is on the sheet.
+fn parts_of_rows(pixels: &mut [u32], size: PxSize, r: PxRect) -> impl Iterator<Item = &mut [u32]> {
+    let rows = pixels.chunks_exact_mut(size.w.max(1) as usize);
+    let rows = rows.skip(r.y as usize).take(r.h as usize);
+    rows.map(move |row| {
+        let part = row.get_mut(r.x as usize..r.right() as usize);
+        part.unwrap_or_default()
+    })
+}
+
+/// Lets the backdrop show around the round corners of the picture that was copied onto it, and where the
+/// picture is see-through. The same corners as `Surface::lay_round` makes.
+fn blend_into(pixels: &mut [u32], size: PxSize, image: PxRect, corner: f32, ground: u32) {
+    let radius = corner.min(image.w.min(image.h) as f32 / 2.0);
+    // How far a pixel is past the middle of the corner's circle, on the way to the edge.
+    let past = |v: i32, side: i32| (radius - v.min(side - 1 - v) as f32 - 0.5).max(0.0);
+    for (y, row) in (0..).zip(parts_of_rows(pixels, size, image)) {
+        let down = past(y, image.h);
+        for (x, pixel) in (0..).zip(row) {
+            let share = if down > 0.0 {
+                let inside = radius + 0.5 - past(x, image.w).hypot(down);
+                (inside.clamp(0.0, 1.0) * 256.0) as u32
+            } else {
+                256
+            };
+            *pixel = over(*pixel, ground, share);
+        }
+    }
 }
 
 fn mark_pieces(
@@ -234,7 +245,11 @@ fn mark_pieces(
             Some(canvas) => canvas,
             None => Dib::new(piece.size())?,
         };
-        canvas.argb_mut().copy_from_slice(&sheet.copy(piece));
+        let rows = canvas.argb_mut().chunks_exact_mut(piece.w as usize);
+        let there = parts_of_rows(sheet.pixels, sheet.size, piece);
+        for (to, from) in rows.zip(there) {
+            to.iter_mut().zip(from).for_each(|(to, from)| *to = *from);
+        }
         let origin = PxPoint::new(-piece.x, -piece.y);
         studio.paint(&mut canvas, Scale::ONE, origin, |p| {
             within(p, document, px_rect(image), 1.0, || {

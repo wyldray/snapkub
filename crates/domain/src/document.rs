@@ -25,7 +25,7 @@ pub use mark::{
     HIGHLIGHTER_ALPHA, HIGHLIGHTER_WIDTH, MAX_TEXT_CHARS, Mark, MarkId, PEN_WIDTH, Shape, Swatch,
     TEXT_SIZE, Text,
 };
-pub use redact::{COVER_ARGB, cover_up};
+pub use redact::COVER_ARGB;
 pub use reshape::Handle;
 pub use shape::{TEXT_LINE_HEIGHT, arrow_head, badge_circle};
 pub use stroke::{MAX_RAW_STROKE_POINTS, MAX_STROKE_POINTS, Stroke};
@@ -173,9 +173,10 @@ impl Document {
         }
     }
 
-    /// The original with every covered pixel replaced for good. Anything that leaves the app
-    /// (copy, save, pin, text reading) must start from this, before anything else is drawn.
-    pub fn redacted_picture(&self) -> Result<Picture, PictureError> {
+    /// Copies the part of the picture that is kept to `rows`, from its first row to its last, with every
+    /// covered pixel replaced for good. Anything that leaves the app (copy, save, pin, text reading)
+    /// must start from this, before anything else is drawn.
+    pub fn copy_kept<'a>(&self, rows: impl Iterator<Item = &'a mut [u32]>) {
         let covers: Vec<PicRect> = self
             .marks
             .iter()
@@ -184,7 +185,7 @@ impl Document {
                 _ => None,
             })
             .collect();
-        cover_up(&self.picture, &covers)
+        redact::copy_covered(&self.picture, &covers, self.crop(), rows);
     }
 
     /// An arrow as dragged. With `snap` (Shift) it turns in 45 degree steps. Use the same call to show
@@ -554,6 +555,14 @@ mod tests {
 
     fn extent(d: &Document, id: MarkId) -> PicRect {
         d.mark(id).unwrap().shape.extent()
+    }
+
+    /// What is left of the picture once the covers have done their work.
+    fn kept(d: &Document) -> Picture {
+        let size = d.crop().size();
+        let mut pixels = vec![0; size.area().unwrap()];
+        d.copy_kept(pixels.chunks_exact_mut(size.w as usize));
+        Picture::new(size, pixels).unwrap()
     }
 
     /// The points of a pen or highlighter mark; nothing for any other mark.
@@ -1104,7 +1113,7 @@ mod tests {
         let covered = |x: i32, y: i32, p: &Picture| {
             p.pixel(crate::geometry::PxPoint::new(x, y)).unwrap() == COVER_ARGB
         };
-        let plain = d.redacted_picture().unwrap();
+        let plain = kept(&d);
         // Rounds outward: 10..31 by 5..21.
         assert!(covered(10, 5, &plain) && covered(30, 20, &plain));
         assert!(!covered(9, 5, &plain) && !covered(31, 20, &plain) && !covered(10, 21, &plain));
@@ -1114,21 +1123,13 @@ mod tests {
             .unwrap()
             .with_background(Some(Swatch::Yellow))
             .unwrap();
-        let after = styled.redacted_picture().unwrap();
-        assert_eq!(after.argb(), plain.argb());
-        assert_eq!(after.size(), PxSize::new(60, 40));
+        let after = kept(&styled);
+        assert_eq!(after.size(), PxSize::new(30, 25));
+        for y in 0..25 {
+            assert_eq!(after.row(y), &plain.row(y + 10)[20..50]);
+        }
         // The original is untouched.
         assert!(!covered(15, 10, d.picture()));
-    }
-
-    #[test]
-    fn a_document_without_covers_hands_back_the_same_pixels() {
-        let d = blank(20, 20);
-        let (d, _) = add(&d, frame(1.0, 1.0, 9.0, 9.0));
-        assert!(std::ptr::eq(
-            d.redacted_picture().unwrap().argb(),
-            d.picture().argb()
-        ));
     }
 
     #[test]
