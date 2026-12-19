@@ -3,7 +3,7 @@
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use domain::{
-    geometry::{PxRect, Scale},
+    geometry::{PxRect, PxSize, Scale},
     hotkey::Hotkey,
     picture::{Picture, PictureError},
     picture_set::PictureId,
@@ -146,6 +146,13 @@ pub trait Offered {
     fn formats(&self) -> &[Format];
     /// Builds one of the formats. A failure leaves that format empty and nothing else.
     fn render(&self, format: Format) -> Result<Rendered, PortError>;
+    /// About how many bytes a format takes once it is built. Nothing is built to find out.
+    fn weight(&self, format: Format) -> usize;
+}
+
+/// About how many bytes a picture takes as a plain bitmap, at three to a pixel.
+pub(crate) fn bitmap_weight(size: PxSize) -> usize {
+    size.area().unwrap_or(0).saturating_mul(3)
 }
 
 /// Draws the round, numbered badge that stands in front of a step in the joined picture.

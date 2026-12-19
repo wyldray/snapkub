@@ -2,7 +2,7 @@
 //! the clipboard.
 
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
     rc::Rc,
 };
@@ -15,11 +15,11 @@ use windows::{
         UI::{
             Shell::NIN_SELECT,
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW,
-                RegisterWindowMessageW, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-                WM_DESTROYCLIPBOARD, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
-                WM_RENDERALLFORMATS, WM_RENDERFORMAT, WM_SETTINGCHANGE, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_POPUP,
+                AllowSetForegroundWindow, ENDSESSION_CLOSEAPP, FindWindowW,
+                GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW, WINDOW_STYLE,
+                WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROYCLIPBOARD, WM_DISPLAYCHANGE,
+                WM_ENDSESSION, WM_HOTKEY, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WM_SETTINGCHANGE,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -69,6 +69,8 @@ pub struct Host {
 struct Inner {
     events: RefCell<VecDeque<HostEvent>>,
     clipboard: OnceCell<Rc<Clipboard>>,
+    /// People sign out or turn the computer off, and the clipboard goes with everything else.
+    session_ends: Cell<bool>,
     taskbar_created: u32,
     opened_again: u32,
 }
@@ -89,6 +91,7 @@ impl Host {
         let inner = Rc::new(Inner {
             events: RefCell::default(),
             clipboard: OnceCell::new(),
+            session_ends: Cell::new(false),
             taskbar_created,
             opened_again,
         });
@@ -165,7 +168,12 @@ impl Handler for Inner {
             },
             WM_DISPLAYCHANGE => HostEvent::ScreensChanged,
             WM_SETTINGCHANGE => HostEvent::PreferencesChanged,
-            WM_ENDSESSION if w.0 != 0 => HostEvent::AskedToClose,
+            WM_ENDSESSION if w.0 != 0 => {
+                // An installer that needs our files ends only the app, and the session goes on.
+                let only_us = l.0 as u32 & ENDSESSION_CLOSEAPP != 0;
+                self.session_ends.set(!only_us);
+                HostEvent::AskedToClose
+            }
             WM_CLOSE => HostEvent::AskedToClose,
             m if m == self.taskbar_created => HostEvent::TrayLost,
             m if m == self.opened_again => HostEvent::OpenedAgain,
@@ -178,6 +186,8 @@ impl Handler for Inner {
                         let _ = clipboard.render(w.0 as u32);
                         self.events.borrow_mut().push_back(HostEvent::Pasted);
                     }
+                    // Nobody is left to paste, and Windows does not wait long for us to end.
+                    WM_RENDERALLFORMATS if self.session_ends.get() => {}
                     WM_RENDERALLFORMATS => drop(clipboard.render_all()),
                     _ if clipboard.was_taken() => {
                         self.events
