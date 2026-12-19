@@ -12,6 +12,7 @@
 //!   picture sits in a real screenshot.
 //! - `--dense 3840x2160`: fills a screen of that size with copies of the pictures, to time the
 //!   worst realistic case. There is nothing to score, so only time and memory are printed.
+//! - `--blank 8760x2880`: reads an empty screen of that size, to time the cheapest case.
 //! - `--only text`: only pictures whose name holds `text`.
 //! - `--set name=value`: changes one tuning number, for example `--set scale=1.5`.
 //! - `--hold`: when done, prints `HOLD` and waits for a line on standard input, so that the
@@ -33,6 +34,7 @@ struct Options {
     folder: PathBuf,
     canvas: Option<(i32, i32)>,
     dense: Option<(i32, i32)>,
+    blank: Option<(i32, i32)>,
     only: Option<String>,
     tuning: Tuning,
     hold: bool,
@@ -88,6 +90,7 @@ fn options() -> Result<Options, String> {
         folder,
         canvas: None,
         dense: None,
+        blank: None,
         only: None,
         tuning: Tuning::default(),
         hold: false,
@@ -98,6 +101,7 @@ fn options() -> Result<Options, String> {
         match flag.as_str() {
             "--canvas" => options.canvas = Some(parse_size(&value()?)?),
             "--dense" => options.dense = Some(parse_size(&value()?)?),
+            "--blank" => options.blank = Some(parse_size(&value()?)?),
             "--only" => options.only = Some(value()?),
             "--set" => {
                 let pair = value()?;
@@ -118,6 +122,7 @@ fn corner_for(canvas: (i32, i32)) -> (i32, i32) {
         (1920, 1080) => (160, 100),
         (2560, 1440) => (240, 140),
         (3840, 2160) => (400, 300),
+        (600, 400) => (20, 0),
         (w, h) => (w / 12, h / 10),
     }
 }
@@ -268,9 +273,18 @@ fn run() -> Result<(), String> {
         codec.decode(&bytes).map_err(|e| format!("{name}: {e}"))
     };
 
-    if let Some(canvas) = options.dense {
+    if let Some(canvas) = options.dense.or(options.blank) {
         let pictures: Vec<Picture> = names.iter().map(|n| load(n)).collect::<Result<_, _>>()?;
-        let screen = dense(canvas, &pictures)?;
+        let screen = if options.blank.is_some() {
+            let size = PxSize::new(canvas.0, canvas.1);
+            Picture::new(
+                size,
+                vec![0xFFFF_FFFF; canvas.0 as usize * canvas.1 as usize],
+            )
+            .map_err(|e| e.to_string())?
+        } else {
+            dense(canvas, &pictures)?
+        };
         let started = Instant::now();
         let lines = reader.read(&screen).map_err(|e| e.to_string())?;
         let took = started.elapsed();
