@@ -155,6 +155,8 @@ pub mod notice {
     pub const PLACE_FAILED: &str = "เซฟไว้ที่นี่ไม่ได้ ลองเลือกที่อื่น";
 
     pub const COPY_FAILED: &str = "คัดลอกไม่ได้ เพราะแอปอื่นใช้คลิปบอร์ดอยู่ ลองกดอีกครั้ง";
+    pub const BRING_BACK_FULL: &str =
+        "ชุดครบ 30 ภาพแล้ว เอาภาพที่เอาออกกลับมาไม่ได้ แคปภาพนั้นใหม่ในชุดใหม่ได้เลย";
     pub const TOO_MANY_PINS: &str = "ปักครบ 20 ภาพแล้ว เลิกปักบางภาพก่อน";
     pub const PIN_FAILED: &str = "ปักภาพไม่ได้ ลองอีกครั้ง";
 

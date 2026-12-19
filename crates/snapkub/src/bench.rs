@@ -94,7 +94,7 @@ impl Bench {
     pub fn make_room(&mut self) {
         self.flight = None;
         self.drop_card();
-        self.set.clear(&mut self.pictures);
+        self.set.clear();
     }
 
     fn drop_card(&mut self) {
@@ -140,7 +140,7 @@ impl Bench {
                 return self.drop_card();
             }
         }
-        self.set.clear(&mut self.pictures);
+        self.set.clear();
         let (Some(latest), Some(stand)) = (self.pictures.latest(), stand) else {
             return;
         };
