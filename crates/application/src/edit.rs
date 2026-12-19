@@ -403,11 +403,14 @@ impl Editing {
         }
     }
 
-    /// People finished typing. Without words there is no text, and one that was there goes.
-    pub fn write(&mut self, spot: &Spot, words: &str) {
+    /// People finished typing. Without words there is no text, and one that was there goes. Answers
+    /// `false` when a picture full of marks has no place for the words, so that they are not lost.
+    pub fn write(&mut self, spot: &Spot, words: &str) -> bool {
         let now = self.document();
         let next = match (spot.mark, Text::new(words)) {
-            (Some(id), _) if self.words(id) == Some(words) && self.stands_at(id, spot.at) => return,
+            (Some(id), _) if self.words(id) == Some(words) && self.stands_at(id, spot.at) => {
+                return true;
+            }
             (Some(id), Some(_)) => now.with_text(id, words).and_then(|next| {
                 let at = self.place_of(id).unwrap_or(spot.at);
                 next.with_moved(id, spot.at.x - at.x, spot.at.y - at.y)
@@ -417,11 +420,9 @@ impl Editing {
                 let (at, colour) = (spot.at, self.colour);
                 return self.add(Shape::Text { at, text, colour });
             }
-            (None, None) => return,
+            (None, None) => return true,
         };
-        if let Ok(next) = next {
-            self.history.commit(next);
-        }
+        self.accept(next)
     }
 
     fn place_of(&self, id: MarkId) -> Option<PicPoint> {
@@ -437,11 +438,18 @@ impl Editing {
 
     // Changes
 
-    fn add(&mut self, shape: Shape) {
-        // The only way this fails is a picture that is full of marks.
-        if let Ok((next, _)) = self.document().with_mark(shape) {
-            self.history.commit(next);
-        }
+    /// Answers whether there was room. The only way this fails is a picture that is full of marks.
+    fn add(&mut self, shape: Shape) -> bool {
+        let next = self.document().with_mark(shape);
+        self.accept(next.map(|(document, _)| document))
+    }
+
+    fn accept(&mut self, next: Result<Document, DocumentError>) -> bool {
+        let Ok(next) = next else {
+            return false;
+        };
+        self.history.commit(next);
+        true
     }
 
     /// The Delete key. Answers whether something went.
@@ -515,7 +523,10 @@ fn straightened(points: &[PicPoint], constrain: bool) -> Vec<PicPoint> {
 
 #[cfg(test)]
 mod tests {
-    use domain::geometry::{PxRect, PxSize};
+    use domain::{
+        document::MAX_MARKS,
+        geometry::{PxRect, PxSize},
+    };
 
     use super::*;
 
@@ -743,6 +754,33 @@ mod tests {
         assert!(e.document().marks().is_empty());
         assert!(e.undo());
         assert_eq!(e.words(id), Some("ลาก่อน"));
+    }
+
+    #[test]
+    fn words_that_find_no_place_are_not_called_written() {
+        let mut full = editing().document().clone();
+        for i in 0..MAX_MARKS {
+            let (at, colour) = (pt(i as f32 % 400.0, 20.0), Swatch::Blue);
+            full = full.with_mark(Shape::Step { at, colour }).unwrap().0;
+        }
+        let mut e = editing();
+        e.history = History::new(full);
+        let spot = Spot {
+            at: pt(50.0, 100.0),
+            mark: None,
+        };
+        assert!(!e.write(&spot, "long story"));
+        assert!(!e.is_dirty());
+        // Nothing to write is nothing lost.
+        assert!(e.write(&spot, " "));
+        e.take(Tool::Step);
+        e.press(pt(50.0, 20.0), REACH);
+        assert!(e.delete());
+        assert!(e.write(&spot, "long story"));
+        // Words that are there already can always change.
+        let mark = e.document().marks().last().map(|m| m.id);
+        assert!(e.write(&Spot { mark, ..spot }, "short"));
+        assert_eq!(e.words(mark.unwrap()), Some("short"));
     }
 
     #[test]

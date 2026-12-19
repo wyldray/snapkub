@@ -262,6 +262,7 @@ impl Work {
                 }
             }
             Want::TooLarge => return Err(notice::TOO_LARGE),
+            Want::TooMany => return Err(notice::TOO_MANY_MARKS),
             // The window does the last two itself, and reading comes later.
             Want::Read | Want::CopyWords(_) | Want::PasteWords => {}
         }

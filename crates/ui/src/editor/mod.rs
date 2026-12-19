@@ -115,6 +115,8 @@ pub enum Want {
     PasteWords,
     /// Say that the picture is too large for a backdrop.
     TooLarge,
+    /// Say that the picture is full of marks.
+    TooMany,
 }
 
 /// What worked just now.
@@ -298,7 +300,15 @@ impl Editor {
     pub fn choose(&mut self, command: EditorCommand, studio: &Studio) -> Option<Want> {
         // A colour is for the words that people are typing, too.
         if !matches!(command, EditorCommand::Colour(_)) {
-            self.finish_writing(studio);
+            let full = self.finish_writing(studio);
+            // A step back makes room for the words, and people can always leave.
+            let goes_on = matches!(
+                command,
+                EditorCommand::Undo | EditorCommand::Close | EditorCommand::Lose
+            );
+            if full.is_some() && !goes_on {
+                return full;
+            }
         }
         let was_asking = std::mem::take(&mut self.is_asking);
         match command {
@@ -391,10 +401,7 @@ impl Editor {
         let wish = self.writing.as_mut()?.field.key(studio, key);
         let want = match wish {
             Wish::Nothing => None,
-            Wish::Finish => {
-                self.finish_writing(studio);
-                None
-            }
+            Wish::Finish => self.finish_writing(studio),
             Wish::GiveUp => {
                 self.writing = None;
                 None
@@ -478,16 +485,18 @@ impl Editor {
         field.fit_in(w);
     }
 
-    /// Puts what people typed on the picture.
-    pub fn finish_writing(&mut self, studio: &Studio) {
+    /// Puts what people typed on the picture. Words that find no place there stay in the field.
+    pub fn finish_writing(&mut self, studio: &Studio) -> Option<Want> {
         let has_typed = self.has_typed();
-        let Some(writing) = self.writing.take().filter(|_| has_typed) else {
-            return;
-        };
+        let writing = self.writing.take().filter(|_| has_typed)?;
         let words = writing.field.text().trim_end();
         let (at, words) = sheet::seat(studio, self.document(), writing.spot.at, words);
         let mark = writing.spot.mark;
-        self.editing.write(&Spot { at, mark }, &words);
+        if self.editing.write(&Spot { at, mark }, &words) {
+            return None;
+        }
+        self.writing = Some(writing);
+        Some(Want::TooMany)
     }
 
     // The pointer
