@@ -200,3 +200,44 @@ impl Handler for Deaf {
         None
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::undocumented_unsafe_blocks)]
+mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDNEXT, GWL_EXSTYLE, GetWindow, GetWindowLongW,
+    };
+
+    use super::*;
+
+    /// Never shown, but Windows keeps it in its place between the others.
+    fn layer(on_top: bool) -> Layer {
+        let nature = Nature {
+            on_top,
+            quiet: true,
+            ..Nature::default()
+        };
+        Layer::new(PxRect::new(0, 0, 8, 8), nature, None, Rc::new(Deaf)).unwrap()
+    }
+
+    fn is_on_top(layer: &Layer) -> bool {
+        let style = unsafe { GetWindowLongW(layer.handle(), GWL_EXSTYLE) };
+        style as u32 & WS_EX_TOPMOST.0 != 0
+    }
+
+    fn lies_below(lower: &Layer, upper: &Layer) -> bool {
+        let next = |at| unsafe { GetWindow(at, GW_HWNDNEXT) }.ok();
+        std::iter::successors(next(upper.handle()), |at| next(*at))
+            .any(|window| window == lower.handle())
+    }
+
+    #[test]
+    fn what_was_on_top_lies_behind_an_ordinary_window_until_it_may_come_back() {
+        let (board, editor) = (layer(true), layer(false));
+        assert!(is_on_top(&board) && lies_below(&editor, &board));
+        board.lie_behind(&editor);
+        assert!(!is_on_top(&board) && lies_below(&board, &editor));
+        board.go_on_top();
+        assert!(is_on_top(&board) && lies_below(&editor, &board));
+    }
+}
