@@ -96,6 +96,15 @@ impl BoardWindow {
         self.panel.set_preferences(preferences)
     }
 
+    /// The screen leaves this much height, in design units. The grid of pictures gives way to it.
+    pub fn fit_to(&mut self, room: Option<f32>) {
+        let room = room.unwrap_or(f32::INFINITY);
+        // While the board is carried it stays as it is, and it settles when it is put down.
+        if !self.panel.is_carried() && self.panel.view.room() != room {
+            self.change(|board| board.set_room(room));
+        }
+    }
+
     pub fn show_key(&mut self, hotkey: &str) {
         self.change(|board| hotkey.clone_into(&mut board.hotkey));
     }

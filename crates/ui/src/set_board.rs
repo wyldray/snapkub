@@ -50,6 +50,8 @@ pub struct SetBoard {
     pub tick: f32,
     /// The capture key, as people read it.
     pub hotkey: String,
+    /// The most height the screen leaves for the whole board.
+    room: f32,
 }
 
 struct Tile {
@@ -112,6 +114,8 @@ const STEPS_ROW: f32 = 48.0;
 const JOINED_ROW: f32 = 58.0;
 const MAIN_GAP: f32 = 10.0;
 const MAIN: f32 = 52.0;
+/// Everything under the grid, down to the lower edge of the board.
+const BELOW_GRID: f32 = HINT + 1.0 + STEPS_ROW + 1.0 + JOINED_ROW + MAIN_GAP + MAIN + SIDE;
 const STATUS_STYLE: Type = Type::regular(15.0);
 const LOUD_STYLE: Type = Type::medium(15.0);
 const SHEET_SHADOW: Drop = Drop {
@@ -247,7 +251,22 @@ impl SetBoard {
             taken_out: None,
             tick: 1.0,
             hotkey,
+            room: f32::INFINITY,
         }
+    }
+
+    /// Says how much height the screen leaves for the board, in design units. The grid of
+    /// pictures gives way to it, so that the button at the bottom stays on the screen.
+    pub fn set_room(&mut self, room: f32) {
+        if !room.is_nan() {
+            self.room = room;
+            // What the grid was scrolled to may lie behind the end of a shorter one.
+            self.scroll_to(self.scroll.to.y);
+        }
+    }
+
+    pub fn room(&self) -> f32 {
+        self.room
     }
 
     pub fn len(&self) -> usize {
@@ -383,8 +402,14 @@ impl SetBoard {
 
     /// The window through which people see the grid.
     fn grid(&self) -> DipRect {
-        let h = self.content_height().min(GRID_MOST);
+        let h = self.content_height().min(self.grid_most());
         DipRect::new(SIDE, GRID_TOP, INNER, h)
+    }
+
+    /// As tall as the design wants it, or as tall as the room allows, but never less than a row.
+    fn grid_most(&self) -> f32 {
+        let fits = self.room - GRID_TOP - BELOW_GRID;
+        fits.clamp(TILE.h, GRID_MOST)
     }
 
     fn scroll_most(&self) -> f32 {
@@ -760,7 +785,10 @@ impl View for SetBoard {
 mod tests {
     use std::time::Duration;
 
-    use domain::{geometry::PxSize, picture_set::PictureSet};
+    use domain::{
+        geometry::PxSize,
+        picture_set::{MAX_PICTURES, PictureSet},
+    };
 
     use super::*;
 
@@ -799,6 +827,48 @@ mod tests {
     fn heights_match_the_design() {
         for (count, height) in [(0, 378.0), (1, 428.0), (2, 428.0), (3, 540.0), (5, 580.0)] {
             assert_eq!(board(count).size().h, height, "{count} pictures");
+        }
+    }
+
+    #[test]
+    fn a_full_board_gives_way_to_the_height_the_screen_leaves() {
+        let mut b = board(MAX_PICTURES);
+        assert_eq!(b.size().h, 580.0);
+        // 1080p at 200%, 768 lines at 125%, and a screen far too low.
+        for room in [476.0, 550.0, 340.0, 120.0] {
+            b.set_room(room);
+            let main = b.controls().last().unwrap().place;
+            assert_eq!(main.bottom() + SIDE, b.size().h);
+            let one_row = b.grid().h == TILE.h;
+            assert!(b.size().h <= room || one_row, "room {room}");
+            assert!(b.grid().h >= TILE.h);
+        }
+        assert_eq!(b.grid().h, TILE.h);
+        // With room again it is as it was designed.
+        b.set_room(f32::INFINITY);
+        assert_eq!(b.size().h, 580.0);
+    }
+
+    #[test]
+    fn a_smaller_grid_still_scrolls_to_every_picture() {
+        let mut b = board(MAX_PICTURES);
+        b.set_room(400.0);
+        let (grid, last) = (b.grid().h, b.tiles[MAX_PICTURES - 1].id);
+        assert!(grid < GRID_MOST);
+        b.reveal(last);
+        assert_eq!(b.scroll.to.y, b.content_height() - grid);
+        // A shorter grid moves what was scrolled to back into reach.
+        b.set_room(f32::INFINITY);
+        assert_eq!(b.scroll.to.y, b.content_height() - GRID_MOST);
+    }
+
+    #[test]
+    fn room_changes_nothing_for_a_board_that_already_fits() {
+        for count in [0, 1, 2, 3] {
+            let mut b = board(count);
+            let before = b.size();
+            b.set_room(before.h);
+            assert_eq!(b.size(), before, "{count} pictures");
         }
     }
 
