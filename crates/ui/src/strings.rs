@@ -1,0 +1,39 @@
+//! Every word people see, in one place.
+//!
+//! Rules: a button starts with a verb, one thing has one name everywhere, no technical terms.
+
+pub const APP: &str = "SnapKub";
+pub const TRAY_TIP: &str = "SnapKub แคปจอ";
+
+pub mod menu {
+    pub const CAPTURE: &str = "แคปจอ";
+    pub const LATEST: &str = "เปิดภาพล่าสุด";
+    pub const SETTINGS: &str = "ตั้งค่า";
+    pub const QUIT: &str = "ปิด SnapKub";
+}
+
+pub mod settings {
+    pub const TITLE: &str = "ตั้งค่า";
+    pub const FIRST_TITLE: &str = "กดปุ่มนี้เพื่อแคปจอ";
+    pub const KEY: &str = "ปุ่มแคป";
+    pub const KEY_HINT: &str = "คลิกปุ่มข้างบนเพื่อเปลี่ยน";
+    pub const KEY_LISTEN: &str = "กดปุ่มที่อยากใช้";
+    pub const KEY_CANCEL: &str = "กด Esc เพื่อยกเลิก";
+    pub const KEY_TAKEN: &str = "แอปอื่นใช้ปุ่มนี้อยู่ ลองปุ่มอื่น";
+    pub const KEY_NEEDS_MORE: &str = "ตัวอักษรต้องกดคู่กับ Ctrl หรือ Alt";
+    pub const SNIPPING_TOOL: &str = "Snipping Tool ใช้ปุ่มนี้อยู่";
+    pub const OPEN_WINDOWS: &str = "เปิดตั้งค่า Windows";
+    pub const AUTOSTART: &str = "เปิดเองเมื่อเปิดเครื่อง";
+    pub const TRY: &str = "ลองแคปเลย";
+    pub const WHERE: &str = "เปิดหน้านี้ได้อีกจากกรรไกรข้างนาฬิกา";
+}
+
+pub mod overlay {
+    pub const DRAG: &str = "ลากเลือก";
+    pub const CLICK: &str = "คลิกเอาทั้งหน้าต่าง";
+    pub const ENTER: &str = "Enter";
+    pub const WHOLE: &str = "ทั้งจอ";
+    pub const ESC: &str = "Esc";
+    pub const CANCEL: &str = "ยกเลิก";
+    pub const SNIPPED: &str = "ฉับ";
+}

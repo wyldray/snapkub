@@ -1,0 +1,87 @@
+//! Keeps the last picture. It starts as raw pixels and shrinks to a PNG once nobody is looking.
+
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use domain::picture::Picture;
+
+use crate::ports::{Offered, PictureCodec, PortError};
+
+pub struct Shelf {
+    codec: Rc<dyn PictureCodec>,
+    kept: RefCell<Kept>,
+}
+
+#[derive(Clone)]
+enum Kept {
+    Raw(Picture),
+    Packed(Arc<[u8]>),
+}
+
+impl Shelf {
+    pub fn new(codec: Rc<dyn PictureCodec>, picture: Picture) -> Rc<Self> {
+        Rc::new(Self {
+            codec,
+            kept: RefCell::new(Kept::Raw(picture)),
+        })
+    }
+
+    /// Frees the raw pixels. If packing fails the picture simply stays as it is.
+    pub fn pack(&self) -> Result<(), PortError> {
+        let png = self.png()?;
+        self.kept.replace(Kept::Packed(png));
+        Ok(())
+    }
+
+    pub fn is_packed(&self) -> bool {
+        matches!(*self.kept.borrow(), Kept::Packed(_))
+    }
+}
+
+impl Offered for Shelf {
+    fn picture(&self) -> Result<Picture, PortError> {
+        let kept = self.kept.borrow().clone();
+        match kept {
+            Kept::Raw(picture) => Ok(picture),
+            Kept::Packed(png) => self.codec.decode(&png),
+        }
+    }
+
+    fn png(&self) -> Result<Arc<[u8]>, PortError> {
+        let kept = self.kept.borrow().clone();
+        match kept {
+            Kept::Raw(picture) => self.codec.encode(&picture),
+            Kept::Packed(png) => Ok(png),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::geometry::PxSize;
+
+    /// Stores each pixel's lowest byte; enough to see what went in and out.
+    struct Bytes;
+
+    impl PictureCodec for Bytes {
+        fn encode(&self, p: &Picture) -> Result<Arc<[u8]>, PortError> {
+            Ok(p.argb().iter().map(|v| *v as u8).collect())
+        }
+
+        fn decode(&self, png: &[u8]) -> Result<Picture, PortError> {
+            let argb: Vec<u32> = png.iter().map(|b| u32::from(*b)).collect();
+            Ok(Picture::new(PxSize::new(argb.len() as i32, 1), argb)?)
+        }
+    }
+
+    #[test]
+    fn packing_keeps_the_picture_readable() {
+        let p = Picture::new(PxSize::new(3, 1), vec![7, 8, 9]).unwrap();
+        let shelf = Shelf::new(Rc::new(Bytes), p);
+        assert!(!shelf.is_packed());
+        shelf.pack().unwrap();
+        assert!(shelf.is_packed());
+        assert_eq!(shelf.picture().unwrap().argb(), [7, 8, 9]);
+        assert_eq!(*shelf.png().unwrap(), [7, 8, 9]);
+    }
+}

@@ -1,0 +1,212 @@
+//! Draws every screen into PNG files, to compare with the design without opening a window.
+//! `cargo run --release -p ui --example shots -- <folder>`
+#![allow(clippy::unwrap_used)]
+
+use std::{fs, path::Path, time::Instant};
+
+use application::ports::PictureCodec;
+use domain::{
+    geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
+    hotkey::Hotkey,
+    picture::Picture,
+};
+use platform::{codec::PngCodec, dib::Dib};
+use ui::{
+    menu::Menu,
+    overlay::still,
+    painter::{Align, Painter, Studio, Type},
+    panel::{Face, Touch, View},
+    settings_page::{KeyState, SettingsPage},
+    surface::Surface,
+    theme::{Colour, Theme},
+};
+
+const WAVES: [(&str, u32, u32); 4] = [
+    (
+        "M-9 300L0 300C240 210 430 330 690 260S1090 120 1280 190L1289 190V729H-9Z",
+        0xFFDCC8,
+        0x38221A,
+    ),
+    (
+        "M-9 430L0 430C250 340 440 500 720 420S1110 300 1280 370L1289 370V729H-9Z",
+        0xFFB994,
+        0x6B3217,
+    ),
+    (
+        "M-9 560L0 560C220 470 420 620 730 540S1120 430 1280 510L1289 510V729H-9Z",
+        0xFF8D52,
+        0xB34A14,
+    ),
+    (
+        "M-9 650L0 650C300 570 520 700 800 640S1140 560 1280 610L1289 610V729H-9Z",
+        0xFF6413,
+        0xFF6413,
+    ),
+];
+
+/// The design's wallpaper, cropped the way its boards crop it.
+fn wallpaper(p: &Painter, w: f32, h: f32, dark: bool) {
+    let ground = if dark { 0x1E1512 } else { 0xFFF1E8 };
+    p.fill(DipRect::new(0.0, 0.0, w, h), 0.0, Colour::rgb(ground));
+    let k = (w / 1280.0).max(h / 590.0);
+    let r = DipRect::new(
+        (w - 1280.0 * k) / 2.0,
+        (h - 590.0 * k) / 2.0 - 130.0 * k,
+        1280.0 * k,
+        1280.0 * k,
+    );
+    for (path, light, night) in WAVES {
+        p.shape(
+            path,
+            1280.0,
+            r,
+            Colour::rgb(if dark { night } else { light }),
+        );
+        p.icon(path, 1280.0, r, 3.0, Colour::rgb(0xFFFFFF).alpha(0.55));
+    }
+}
+
+fn shot<V: View>(
+    studio: &Studio,
+    dir: &Path,
+    name: &str,
+    view: &V,
+    dark: bool,
+    dpi: u32,
+    touch: Touch,
+) {
+    const ROOM: f32 = 36.0;
+    let scale = Scale::from_dpi(dpi);
+    let s = view.size();
+    let full = PxSize::new(scale.px(s.w + 2.0 * ROOM), scale.px(s.h + 2.0 * ROOM));
+    let mut wall = Dib::new(full).unwrap();
+    studio
+        .paint(&wall, scale, PxPoint::default(), |p| {
+            wallpaper(p, s.w + 2.0 * ROOM, s.h + 2.0 * ROOM, dark)
+        })
+        .unwrap();
+    let size = scale.size_px(s);
+    let at = PxPoint::new(scale.px(ROOM), scale.px(ROOM));
+    let all = PxRect::new(0, 0, full.w, full.h);
+    let mut surface = Surface {
+        pixels: wall.argb_mut(),
+        size: full,
+    };
+    let behind = surface.copy(PxRect::new(at.x, at.y, size.w, size.h));
+    let start = Instant::now();
+    let mut face = Face::new(studio, view, Theme::pick(dark, false), scale, &behind).unwrap();
+    let made = start.elapsed();
+    let start = Instant::now();
+    face.pour(studio, view, &behind);
+    let poured = start.elapsed();
+    let start = Instant::now();
+    face.draw(studio, view, touch).unwrap();
+    println!(
+        "{name}: made {made:.1?}, poured again {poured:.1?}, draw {:.1?}",
+        start.elapsed()
+    );
+    let o = face.origin();
+    let frame = face.frame.size();
+    surface.lay(
+        face.frame.argb(),
+        frame,
+        PxPoint::new(at.x - o.x, at.y - o.y),
+        all,
+        1.0,
+    );
+    let picture =
+        Picture::new(full, wall.argb().iter().map(|p| p | 0xff00_0000).collect()).unwrap();
+    fs::write(
+        dir.join(format!("{name}.png")),
+        PngCodec.encode(&picture).unwrap(),
+    )
+    .unwrap();
+}
+
+/// The overlay over a wallpaper with two plain windows on it.
+fn overlay_shots(studio: &Studio, dir: &Path) {
+    let scale = Scale::from_dpi(144);
+    let size = PxSize::new(1920, 1080);
+    let desk = Dib::new(size).unwrap();
+    studio
+        .paint(&desk, scale, PxPoint::default(), |p| {
+            wallpaper(p, 1280.0, 720.0, false);
+            for r in [
+                DipRect::new(72.0, 52.0, 640.0, 420.0),
+                DipRect::new(792.0, 132.0, 400.0, 270.0),
+            ] {
+                p.fill(r, 8.0, Colour::rgb(0xFFFFFF));
+                let line = DipRect::new(r.x + 32.0, r.y + 40.0, r.w - 64.0, 30.0);
+                p.text(
+                    "รายงานประจำเดือน",
+                    line,
+                    Type::medium(22.0),
+                    Align::Left,
+                    Colour::rgb(0x231F1D),
+                );
+                p.fill(line.offset(0.0, 60.0), 4.0, Colour::rgb(0xFFEDE3));
+            }
+        })
+        .unwrap();
+    let picture =
+        Picture::new(size, desk.argb().iter().map(|p| p | 0xff00_0000).collect()).unwrap();
+    let hole = PxRect::new(126, 144, 924, 552);
+    let stills = [
+        ("overlay", hole, Some(PxPoint::new(1049, 695))),
+        (
+            "overlay-full",
+            PxRect::new(0, 0, 1920, 1080),
+            Some(PxPoint::new(1800, 1000)),
+        ),
+        ("overlay-snip", hole, None),
+    ];
+    for (name, hole, pointer) in stills {
+        let out = still(studio, &picture, hole, pointer, scale).unwrap();
+        let out = Picture::new(size, out).unwrap();
+        fs::write(
+            dir.join(format!("{name}.png")),
+            PngCodec.encode(&out).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+fn main() {
+    let dir = std::env::args().nth(1).unwrap();
+    let dir = Path::new(&dir);
+    fs::create_dir_all(dir).unwrap();
+    let studio = Studio::new().unwrap();
+    let menu = Menu {
+        hotkey: "PrtScn".into(),
+        has_latest: true,
+    };
+    let page = |snipping_tool, welcome| SettingsPage {
+        hotkey: Hotkey::PRINT_SCREEN,
+        key_state: KeyState::Resting,
+        snipping_tool,
+        autostart: welcome,
+        knob: if welcome { 1.0 } else { 0.0 },
+        welcome,
+    };
+    let rest = Touch::default();
+    let busy = Touch {
+        hover: Some(2),
+        focus: Some(1),
+        ..rest
+    };
+    for (tail, dark) in [("", false), ("-dark", true)] {
+        shot(&studio, dir, &format!("menu{tail}"), &menu, dark, 144, rest);
+        shot(
+            &studio,
+            dir,
+            &format!("settings{tail}"),
+            &page(true, false),
+            dark,
+            144,
+            rest,
+        );
+    }
+    overlay_shots(&studio, dir);
+    shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
+    shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
+}

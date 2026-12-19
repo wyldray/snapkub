@@ -1,0 +1,70 @@
+//! Everything the use cases need from the outside world.
+
+use std::{rc::Rc, sync::Arc};
+
+use domain::{
+    geometry::{PxRect, Scale},
+    hotkey::Hotkey,
+    picture::{Picture, PictureError},
+    settings::Settings,
+};
+
+/// One monitor: where it sits on the desk and how large it draws things.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Screen {
+    pub place: PxRect,
+    pub scale: Scale,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PortError {
+    /// `what` names the step that failed. It must never hold a person's data.
+    #[error("{what} failed ({code:#010x})")]
+    System { what: &'static str, code: i32 },
+    #[error(transparent)]
+    Picture(#[from] PictureError),
+    #[error("the picture data cannot be read")]
+    BadPicture,
+}
+
+pub trait ScreenSource: Send + Sync {
+    fn screens(&self) -> Result<Vec<Screen>, PortError>;
+    /// Freezes what is on one part of the desk right now.
+    fn grab(&self, place: PxRect) -> Result<Picture, PortError>;
+}
+
+pub trait WindowFinder {
+    /// Visible windows of other programs, front to back.
+    fn windows(&self) -> Vec<PxRect>;
+}
+
+pub trait PictureCodec {
+    fn encode(&self, picture: &Picture) -> Result<Arc<[u8]>, PortError>;
+    fn decode(&self, png: &[u8]) -> Result<Picture, PortError>;
+}
+
+/// A picture waiting on the clipboard. Nothing is built until a program asks for it.
+pub trait Offered {
+    fn picture(&self) -> Result<Picture, PortError>;
+    fn png(&self) -> Result<Arc<[u8]>, PortError>;
+}
+
+pub trait ClipboardWriter {
+    fn offer(&self, what: Rc<dyn Offered>) -> Result<(), PortError>;
+}
+
+pub trait SettingsStore {
+    /// Always answers: a missing or damaged value falls back to its default.
+    fn load(&self) -> Settings;
+    fn save(&self, settings: &Settings) -> Result<(), PortError>;
+}
+
+pub trait Autostart {
+    fn is_on(&self) -> bool;
+    fn set(&self, on: bool) -> Result<(), PortError>;
+}
+
+pub trait HotkeyRegistrar {
+    /// Replaces the key in use. On an error the old one is gone as well.
+    fn register(&self, hotkey: Hotkey) -> Result<(), PortError>;
+}

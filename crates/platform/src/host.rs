@@ -1,0 +1,175 @@
+//! The invisible window that lives as long as the app: it hears the capture key, the tray icon and
+//! the clipboard.
+
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
+
+use application::ports::PortError;
+use domain::geometry::PxRect;
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::NIN_SELECT,
+            WindowsAndMessaging::{
+                FindWindowW, PostMessageW, RegisterWindowMessageW, WINDOW_STYLE, WM_APP,
+                WM_CONTEXTMENU, WM_DESTROYCLIPBOARD, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
+                WM_RENDERALLFORMATS, WM_RENDERFORMAT, WM_SETTINGCHANGE, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_POPUP,
+            },
+        },
+    },
+    core::{PCWSTR, w},
+};
+
+use crate::{
+    clipboard::Clipboard,
+    window::{CLASS, Handler, Window},
+};
+
+/// What the tray icon sends.
+pub const TRAY_MESSAGE: u32 = WM_APP + 1;
+/// `NIN_KEYSELECT`, which the bindings leave out.
+const CHOSEN_BY_KEYBOARD: u32 = NIN_SELECT | 1;
+/// What another thread sends when it has finished work for us.
+const WAKE_MESSAGE: u32 = WM_APP + 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostEvent {
+    HotkeyPressed,
+    TrayClicked,
+    /// Explorer restarted and forgot the icon.
+    TrayLost,
+    /// Monitors were added, removed or rescaled.
+    ScreensChanged,
+    PreferencesChanged,
+    /// A second copy was started.
+    OpenedAgain,
+    SessionEnding,
+}
+
+/// Tells this window from the ones people see.
+const TITLE: PCWSTR = w!("SnapKub.Host");
+
+pub struct Host {
+    window: Window,
+    inner: Rc<Inner>,
+}
+
+struct Inner {
+    events: RefCell<VecDeque<HostEvent>>,
+    clipboard: OnceCell<Rc<Clipboard>>,
+    taskbar_created: u32,
+    opened_again: u32,
+}
+
+/// Lets another thread wake the main loop.
+#[derive(Clone, Copy)]
+pub struct Waker(isize);
+
+impl Host {
+    pub fn new() -> Result<Self, PortError> {
+        // SAFETY: both names are constant strings.
+        let (taskbar_created, opened_again) = unsafe {
+            (
+                RegisterWindowMessageW(w!("TaskbarCreated")),
+                opened_again_message(),
+            )
+        };
+        let inner = Rc::new(Inner {
+            events: RefCell::default(),
+            clipboard: OnceCell::new(),
+            taskbar_created,
+            opened_again,
+        });
+        let window = Window::new(
+            TITLE,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WINDOW_STYLE(WS_POPUP.0),
+            PxRect::default(),
+            inner.clone(),
+        )?;
+        let clipboard = Rc::new(Clipboard::new(window.handle()));
+        let _ = inner.clipboard.set(clipboard);
+        Ok(Self { window, inner })
+    }
+
+    pub fn handle(&self) -> HWND {
+        self.window.handle()
+    }
+
+    pub fn clipboard(&self) -> Option<Rc<Clipboard>> {
+        self.inner.clipboard.get().cloned()
+    }
+
+    pub fn next_event(&self) -> Option<HostEvent> {
+        self.inner.events.borrow_mut().pop_front()
+    }
+
+    pub fn waker(&self) -> Waker {
+        Waker(self.handle().0 as isize)
+    }
+}
+
+impl Waker {
+    pub fn wake(self) {
+        // SAFETY: posting to a window that is gone only reports an error.
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.0 as *mut _)),
+                WAKE_MESSAGE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+/// Tells the copy that already runs that someone tried to start the app again.
+pub fn greet_running_copy() {
+    // SAFETY: the names are constants; a missing window or message is fine.
+    unsafe {
+        if let Ok(window) = FindWindowW(CLASS, TITLE) {
+            let _ = PostMessageW(Some(window), opened_again_message(), WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn opened_again_message() -> u32 {
+    // SAFETY: the name is a constant string.
+    unsafe { RegisterWindowMessageW(w!("SnapKub.OpenedAgain")) }
+}
+
+impl Handler for Inner {
+    fn handle(&self, _: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+        let event = match message {
+            WM_HOTKEY => HostEvent::HotkeyPressed,
+            TRAY_MESSAGE => match l.0 as u32 & 0xffff {
+                NIN_SELECT | CHOSEN_BY_KEYBOARD | WM_CONTEXTMENU => HostEvent::TrayClicked,
+                _ => return Some(LRESULT(0)),
+            },
+            WM_DISPLAYCHANGE => HostEvent::ScreensChanged,
+            WM_SETTINGCHANGE => HostEvent::PreferencesChanged,
+            WM_ENDSESSION if w.0 != 0 => HostEvent::SessionEnding,
+            m if m == self.taskbar_created => HostEvent::TrayLost,
+            m if m == self.opened_again => HostEvent::OpenedAgain,
+            // These three want their answer now, while another program waits.
+            WM_RENDERFORMAT | WM_RENDERALLFORMATS | WM_DESTROYCLIPBOARD => {
+                let clipboard = self.clipboard.get()?;
+                // A failed paste leaves that format empty, which the other program handles.
+                match message {
+                    WM_RENDERFORMAT => drop(clipboard.render(w.0 as u32)),
+                    WM_RENDERALLFORMATS => drop(clipboard.render_all()),
+                    _ => clipboard.forget(),
+                }
+                return Some(LRESULT(0));
+            }
+            _ => return None,
+        };
+        self.events.borrow_mut().push_back(event);
+        Some(LRESULT(0))
+    }
+}

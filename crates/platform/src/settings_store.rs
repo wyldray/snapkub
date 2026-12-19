@@ -1,0 +1,138 @@
+//! `%LOCALAPPDATA%\SnapKub\settings.json`. Each value is read on its own, so one bad value costs
+//! only itself.
+
+use std::{fs, io::Read, path::PathBuf};
+
+use application::ports::{PortError, SettingsStore};
+use domain::settings::{Settings, TIPS_AT_FIRST};
+use serde_json::{Value, json};
+
+/// A real file is far smaller; anything bigger is not ours.
+const LARGEST_FILE: u64 = 64 * 1024;
+
+pub struct JsonFile {
+    path: PathBuf,
+}
+
+impl JsonFile {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    pub fn in_profile() -> Self {
+        let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+        Self::new(base.join("SnapKub").join("settings.json"))
+    }
+
+    fn read(&self) -> Option<Value> {
+        let mut text = String::new();
+        fs::File::open(&self.path)
+            .ok()?
+            .take(LARGEST_FILE)
+            .read_to_string(&mut text)
+            .ok()?;
+        serde_json::from_str(&text).ok()
+    }
+}
+
+impl SettingsStore for JsonFile {
+    fn load(&self) -> Settings {
+        parse(&self.read().unwrap_or_default())
+    }
+
+    fn save(&self, s: &Settings) -> Result<(), PortError> {
+        let text = format!("{:#}\n", to_json(s));
+        let write = || {
+            if let Some(dir) = self.path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            // Written beside and swapped in, so a power cut never leaves half a file.
+            let next = self.path.with_extension("new");
+            fs::write(&next, text)?;
+            fs::rename(&next, &self.path)
+        };
+        write().map_err(|e| PortError::System {
+            what: "save settings",
+            code: e.raw_os_error().unwrap_or(-1),
+        })
+    }
+}
+
+fn parse(v: &Value) -> Settings {
+    let usual = Settings::default();
+    let flag = |name: &str, otherwise| v[name].as_bool().unwrap_or(otherwise);
+    Settings {
+        hotkey: v["hotkey"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(usual.hotkey),
+        tips_left: v["tipsLeft"]
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|n| *n <= TIPS_AT_FIRST)
+            .unwrap_or(usual.tips_left),
+        welcomed: flag("welcomed", usual.welcomed),
+    }
+}
+
+fn to_json(s: &Settings) -> Value {
+    json!({
+        "hotkey": s.hotkey.to_string(),
+        "tipsLeft": s.tips_left,
+        "welcomed": s.welcomed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Settings {
+        parse(&serde_json::from_str(text).unwrap_or_default())
+    }
+
+    #[test]
+    fn settings_survive_a_round_trip() {
+        let s = Settings {
+            hotkey: "Ctrl + Shift + F9".parse().unwrap(),
+            tips_left: 3,
+            welcomed: true,
+        };
+        assert_eq!(parse(&to_json(&s)), s);
+    }
+
+    #[test]
+    fn one_bad_value_costs_only_itself() {
+        let s = read(r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true}"#);
+        assert_eq!(
+            s,
+            Settings {
+                welcomed: true,
+                ..Settings::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_broken_or_odd_file_means_defaults() {
+        for text in ["", "{", "[]", "null", "{\"hotkey\":{}}"] {
+            assert_eq!(read(text), Settings::default(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_oversized_file_is_ignored_and_saving_replaces_it() {
+        let path = std::env::temp_dir().join(format!("snapkub-test-{}.json", std::process::id()));
+        let padding = " ".repeat(LARGEST_FILE as usize);
+        fs::write(&path, format!("{padding}{{\"welcomed\":true}}")).unwrap();
+        let store = JsonFile::new(path.clone());
+        assert!(!store.load().welcomed);
+        let s = Settings {
+            welcomed: true,
+            ..Settings::default()
+        };
+        store.save(&s).unwrap();
+        assert_eq!(store.load(), s);
+        fs::remove_file(path).unwrap();
+    }
+}

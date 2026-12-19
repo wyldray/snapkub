@@ -1,0 +1,128 @@
+//! Monitors, and freezing what is on them.
+
+use std::{mem::size_of, sync::Arc};
+
+use application::ports::{PortError, Screen, ScreenSource};
+use domain::{
+    geometry::{PxPoint, PxRect, Scale},
+    picture::Picture,
+};
+use windows::{
+    Win32::{
+        Foundation::{LPARAM, POINT, RECT, TRUE},
+        Graphics::Gdi::{
+            BitBlt, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+            ReleaseDC, SRCCOPY,
+        },
+        UI::{
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            WindowsAndMessaging::GetCursorPos,
+        },
+    },
+    core::BOOL,
+};
+
+use crate::{
+    dib::Dib,
+    error::{Step, last_error},
+};
+
+pub struct Desk;
+
+pub(crate) fn rect(r: RECT) -> PxRect {
+    PxRect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
+}
+
+pub fn pointer() -> PxPoint {
+    let mut p = POINT::default();
+    // SAFETY: `p` outlives the call. On failure it stays at the origin.
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    PxPoint::new(p.x, p.y)
+}
+
+/// The part of a screen that the taskbar leaves free.
+pub fn work_area(near: PxPoint) -> Option<(PxRect, Scale)> {
+    let monitors = monitors();
+    let at = monitors
+        .iter()
+        .copied()
+        .find(|m| describe(*m).is_some_and(|(i, _)| rect(i.rcMonitor).contains(near)))
+        .or(monitors.first().copied())?;
+    let (info, scale) = describe(at)?;
+    Some((rect(info.rcWork), scale))
+}
+
+fn monitors() -> Vec<HMONITOR> {
+    extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the vector below, alive and not otherwise used during the call.
+        unsafe { (*(list.0 as *mut Vec<HMONITOR>)).push(m) };
+        TRUE
+    }
+    let mut list: Vec<HMONITOR> = Vec::new();
+    // SAFETY: the callback only runs inside this call, while `list` is alive.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut list as isize));
+    }
+    list
+}
+
+fn describe(m: HMONITOR) -> Option<(MONITORINFO, Scale)> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (mut dpi, mut unused) = (96, 96);
+    // SAFETY: every out-pointer is a local that outlives the calls, and `cbSize` is set.
+    unsafe {
+        GetMonitorInfoW(m, &mut info).ok().ok()?;
+        GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dpi, &mut unused).ok()?;
+    }
+    Some((info, Scale::from_dpi(dpi)))
+}
+
+impl ScreenSource for Desk {
+    fn screens(&self) -> Result<Vec<Screen>, PortError> {
+        let list: Vec<Screen> = monitors()
+            .into_iter()
+            .filter_map(describe)
+            .map(|(info, scale)| Screen {
+                place: rect(info.rcMonitor),
+                scale,
+            })
+            .collect();
+        if list.is_empty() {
+            return Err(last_error("list screens"));
+        }
+        Ok(list)
+    }
+
+    fn grab(&self, place: PxRect) -> Result<Picture, PortError> {
+        let mut dib = Dib::new(place.size())?;
+        // SAFETY: the desktop context is released right below, on every path.
+        let copied = unsafe {
+            let desktop = GetDC(None);
+            let copied = BitBlt(
+                dib.dc(),
+                0,
+                0,
+                place.w,
+                place.h,
+                Some(desktop),
+                place.x,
+                place.y,
+                SRCCOPY,
+            );
+            ReleaseDC(None, desktop);
+            copied
+        };
+        copied.step("copy screen")?;
+        // The desktop leaves the top byte unset, which a PNG would read as transparent.
+        for p in dib.argb_mut() {
+            *p |= 0xff00_0000;
+        }
+        let frozen = dib.freeze().ok_or(PortError::BadPicture)?;
+        Ok(Picture::share(Arc::new(frozen))?)
+    }
+}

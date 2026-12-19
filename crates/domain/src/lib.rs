@@ -1,0 +1,9 @@
+//! The rules of SnapKub. Knows nothing about Windows, files or drawing.
+#![forbid(unsafe_code)]
+
+pub mod geometry;
+pub mod hotkey;
+pub mod motion;
+pub mod picture;
+pub mod selection;
+pub mod settings;

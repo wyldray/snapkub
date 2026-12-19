@@ -1,0 +1,101 @@
+//! The menu behind the scissors next to the clock.
+
+use domain::geometry::{DipRect, DipSize};
+
+use crate::{
+    icons,
+    painter::{Align, Painter, Type},
+    panel::{Control, Kind, View},
+    strings::menu as words,
+    theme::{DARK_INK, Theme, WHITE, corner},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuCommand {
+    Capture,
+    Latest,
+    Settings,
+    Quit,
+}
+
+pub struct Menu {
+    /// The capture key, as people read it.
+    pub hotkey: String,
+    pub has_latest: bool,
+}
+
+const WIDTH: f32 = 288.0;
+const PAD: f32 = 10.0;
+const MAIN_ROW: f32 = 54.0;
+const ROW: f32 = 46.0;
+const TEXT_LEFT: f32 = 18.0;
+const ICON: f32 = 22.0;
+const GAP: f32 = 14.0;
+
+impl View for Menu {
+    type Command = MenuCommand;
+
+    fn size(&self) -> DipSize {
+        DipSize {
+            w: WIDTH,
+            h: 3.0 * PAD + MAIN_ROW + 3.0 * ROW,
+        }
+    }
+
+    fn controls(&self) -> Vec<Control<MenuCommand>> {
+        let w = WIDTH - 2.0 * PAD;
+        let row = |i: f32| DipRect::new(PAD, 2.0 * PAD + MAIN_ROW + i * ROW, w, ROW);
+        let latest = Control {
+            kind: if self.has_latest {
+                Kind::Plain
+            } else {
+                Kind::Off
+            },
+            ..Control::plain(MenuCommand::Latest, row(0.0))
+        };
+        vec![
+            Control::main(MenuCommand::Capture, DipRect::new(PAD, PAD, w, MAIN_ROW)),
+            latest,
+            Control::plain(MenuCommand::Settings, row(1.0)),
+            Control::plain(MenuCommand::Quit, row(2.0)),
+        ]
+    }
+
+    fn paint(&self, _: &Painter, _: &Theme) {}
+
+    fn paint_control(&self, c: &Control<MenuCommand>, p: &Painter, theme: &Theme) {
+        let (icon, label) = match c.command {
+            MenuCommand::Capture => return self.paint_capture(c.place, p),
+            MenuCommand::Latest => (icons::PICTURE, words::LATEST),
+            MenuCommand::Settings => (icons::SLIDERS, words::SETTINGS),
+            MenuCommand::Quit => (icons::POWER, words::QUIT),
+        };
+        let colour = if c.kind == Kind::Off {
+            theme.ink.alpha(0.4)
+        } else {
+            theme.ink
+        };
+        let square = icons::leading(c.place, TEXT_LEFT, ICON);
+        p.icon(icon, icons::VIEW, square, icons::STROKE, colour);
+        let text = rest_of(c.place, square.right() + GAP);
+        p.text(label, text, Type::regular(16.0), Align::Left, colour);
+    }
+}
+
+impl Menu {
+    fn paint_capture(&self, r: DipRect, p: &Painter) {
+        let square = icons::leading(r, TEXT_LEFT, 24.0);
+        icons::scissors(p, square, 2.4, 0.0, WHITE);
+        let text = rest_of(r, square.right() + GAP);
+        p.text(words::CAPTURE, text, Type::medium(19.0), Align::Left, WHITE);
+        let style = Type::regular(14.0);
+        let w = p.measure(&self.hotkey, style) + 24.0;
+        let chip = DipRect::new(r.right() - 12.0 - w, r.centre().y - 12.5, w, 25.0);
+        p.fill(chip, corner::SMALL, WHITE);
+        p.text(&self.hotkey, chip, style, Align::Centre, DARK_INK);
+    }
+}
+
+fn rest_of(r: DipRect, from: f32) -> DipRect {
+    DipRect::new(from, r.y, r.right() - from, r.h)
+}

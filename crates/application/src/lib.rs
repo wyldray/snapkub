@@ -1,0 +1,7 @@
+//! What SnapKub does for people, told through ports that the outer crates fill in.
+#![forbid(unsafe_code)]
+
+pub mod capture;
+pub mod change_settings;
+pub mod ports;
+pub mod shelf;

@@ -1,0 +1,21 @@
+//! Windows, behind the ports that `application` defines. All `unsafe` here is wrapped in small
+//! safe functions, and every Windows resource is returned by `Drop`.
+
+pub mod autostart;
+pub mod clipboard;
+pub mod codec;
+pub mod dib;
+mod error;
+pub mod event_loop;
+pub mod focus;
+pub mod host;
+pub mod hotkey;
+pub mod instance;
+pub mod memory;
+pub mod preferences;
+pub mod screens;
+pub mod settings_store;
+pub mod shell;
+pub mod tray;
+pub mod window;
+pub mod windows_finder;
