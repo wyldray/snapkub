@@ -27,6 +27,15 @@ impl Focus {
     }
 }
 
+/// Gives `window` the keyboard. `false` when Windows keeps it where it is.
+pub fn take(window: HWND) -> bool {
+    // SAFETY: a window that is gone by now only reports an error.
+    unsafe {
+        let _ = SetForegroundWindow(window);
+    }
+    active() == window
+}
+
 fn active() -> HWND {
     // SAFETY: takes no arguments.
     unsafe { GetForegroundWindow() }

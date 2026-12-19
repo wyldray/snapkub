@@ -9,7 +9,10 @@ mod sheet;
 mod sprites;
 mod still;
 
-use std::time::{Duration, Instant};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use application::{capture::Capture, ports::PortError};
 use domain::{
@@ -17,7 +20,7 @@ use domain::{
     motion::{self, mix},
     picture::Picture,
 };
-use platform::{event_loop::Next, focus::Focus};
+use platform::{event_loop::Next, focus::Focus, hotkey::BorrowedKeys};
 
 use self::{
     base::{Dash, Look, Ring, changes},
@@ -25,7 +28,12 @@ use self::{
     sprites::{Sprite, hint, lens, tag},
 };
 pub use self::{session::Session, still::still};
-use crate::{icons::blade_angle, inbox::Input, panel::Kit, strings::overlay as words};
+use crate::{
+    icons::blade_angle,
+    inbox::{Input, Queue},
+    panel::Kit,
+    strings::overlay as words,
+};
 
 const LINE: f32 = 3.0;
 const SNIPPED_LINE: f32 = 4.0;
@@ -79,10 +87,14 @@ struct Hop {
 }
 
 pub struct Overlay {
+    /// Held when Windows would not give us the keyboard. Goes before the windows it belongs to.
+    borrowed: Option<BorrowedKeys>,
     kit: Kit,
     pub capture: Capture,
     /// In the order of the capture's screens. Empty until that screen is frozen.
     sheets: Vec<Option<Sheet>>,
+    /// What people did on any of the sheets, in order, in desk coordinates.
+    inputs: Rc<Queue>,
     phase: Phase,
     opened: Instant,
     hole: PxRect,
@@ -106,6 +118,7 @@ impl Overlay {
         Self {
             sheets: capture.screens().iter().map(|_| None).collect(),
             hole: capture.selection.rect(),
+            inputs: Rc::default(),
             kit,
             capture,
             phase: Phase::Choosing,
@@ -120,6 +133,7 @@ impl Overlay {
             moved_at: now,
             band: Vec::new(),
             before: None,
+            borrowed: None,
         }
     }
 
@@ -128,7 +142,7 @@ impl Overlay {
         let Some(screen) = self.capture.screens().get(index).copied() else {
             return Ok(());
         };
-        let sheet = Sheet::new(screen, picture.clone())?;
+        let sheet = Sheet::new(screen, picture.clone(), self.inputs.clone())?;
         self.capture.add_shot(index, picture);
         if let Some(slot) = self.sheets.get_mut(index) {
             *slot = Some(sheet);
@@ -140,9 +154,8 @@ impl Overlay {
     /// when they stop being the active one.
     pub fn take_focus(&mut self) {
         self.before = Focus::now();
-        if let Some(sheet) = self.sheet(self.home_of(self.capture.selection.pointer())) {
-            sheet.take_focus();
-        }
+        let home = self.home_of(self.capture.selection.pointer());
+        self.borrowed = self.sheet(home).and_then(Sheet::take_focus);
     }
 
     pub fn is_over(&self) -> bool {
@@ -161,6 +174,7 @@ impl Overlay {
     }
 
     fn give_focus_back(&mut self) {
+        self.borrowed = None;
         if let Some(before) = self.before.take() {
             before.give_back();
         }
@@ -181,52 +195,54 @@ impl Overlay {
 
     /// Handles what people did since the last call.
     pub fn events(&mut self) -> Option<OverlayEvent> {
-        for i in 0..self.sheets.len() {
-            while let Some(input) = self.sheet(i).and_then(|s| s.inbox.next()) {
-                if self.phase != Phase::Choosing {
-                    continue;
-                }
-                if let Some(event) = self.react(i, input) {
-                    return Some(event);
-                }
+        for sheet in self.sheets.iter_mut().flatten() {
+            sheet.note_uncovered();
+        }
+        while let Some(input) = self.inputs.next() {
+            if self.phase != Phase::Choosing {
+                continue;
+            }
+            if let Some(event) = self.react(input) {
+                return Some(event);
             }
         }
         None
     }
 
-    fn react(&mut self, index: usize, input: Input) -> Option<OverlayEvent> {
+    fn react(&mut self, input: Input) -> Option<OverlayEvent> {
         const ENTER: u16 = 0x0D;
         const ESC: u16 = 0x1B;
-        let sheet = self.sheets.get_mut(index)?.as_mut()?;
-        let origin = sheet.place.origin();
-        let desk = |p: PxPoint| PxPoint::new(p.x + origin.x, p.y + origin.y);
         let selection = &mut self.capture.selection;
         match input {
             Input::Move(at) => {
-                if selection.pointer() != desk(at) {
+                if selection.pointer() != at {
                     self.moved_at = Instant::now();
                 }
-                selection.move_to(desk(at));
+                selection.move_to(at);
             }
             Input::Press(at) => {
-                selection.press(desk(at));
-                sheet.hold_mouse();
+                selection.press(at);
+                if let Some(sheet) = self.sheet(self.home_of(at)) {
+                    sheet.hold_mouse();
+                }
             }
             Input::Release(at) => {
-                let chosen = selection.release(desk(at));
-                sheet.let_mouse_go();
+                let chosen = selection.release(at);
+                for sheet in self.sheets.iter().flatten() {
+                    sheet.let_mouse_go();
+                }
                 return chosen.map(OverlayEvent::Chosen);
             }
             Input::Interrupted => selection.let_go(),
-            Input::Key(k) if k.code == ENTER => {
+            // A key still held from choosing "capture" is not a choice of what to capture.
+            Input::Key(k) if k.code == ENTER && !k.repeat => {
                 return Some(OverlayEvent::Chosen(selection.whole_screen()));
             }
             Input::Key(k) if k.code == ESC => return Some(OverlayEvent::Cancelled),
             Input::RightClick | Input::Deactivated | Input::Close => {
                 return Some(OverlayEvent::Cancelled);
             }
-            Input::Uncovered => sheet.untouched = true,
-            Input::Key(_) | Input::Leave => {}
+            Input::Key(_) | Input::Leave | Input::Wheel(_) => {}
         }
         None
     }

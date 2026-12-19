@@ -255,10 +255,17 @@ impl Pane {
     /// Fills whole rows of `outer()`, the first one being the pane's row `from`.
     fn pour_rows(&self, view: &View, from: usize, rows: &mut [u32]) {
         let (left, top) = ((-self.margin.x) as usize, (-self.margin.y) as usize);
-        let w = self.size.w as usize;
+        let (w, h) = (self.size.w as usize, self.size.h as usize);
+        // Further in than this nothing bends or glows.
+        let rim = self.reach.max(self.shape.r).ceil() as usize + 1;
         for (y, row) in rows.chunks_exact_mut(self.margin.w as usize).enumerate() {
             let y = y + from;
+            let flat = y >= rim.max(self.top_glow.len()) && y + rim < h;
             for (x, p) in row.iter_mut().skip(left).take(w).enumerate() {
+                if flat && x >= rim && x + rim < w {
+                    *p = self.middle(view, x, y);
+                    continue;
+                }
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
                 let (d, nx, ny) = self.shape.edge(fx, fy);
                 let cover = (d + 0.5).clamp(0.0, 1.0);
@@ -280,6 +287,18 @@ impl Pane {
                 };
             }
         }
+    }
+
+    /// The pane away from its rim, where only the tint is left.
+    fn middle(&self, view: &View, x: usize, y: usize) -> u32 {
+        let clear = self.vivid == 1.0 && self.skin.veil.a == 0.0 && self.skin.fill.a == 0.0;
+        if clear && view.shrink == 1.0 {
+            return view.pixels.get(y * view.w + x).copied().unwrap_or(0) | 0xff00_0000;
+        }
+        let mut c = enliven(view.sample(x as f32 + 0.5, y as f32 + 0.5), self.vivid);
+        lay(&mut c, self.skin.veil, 1.0);
+        lay(&mut c, self.skin.fill, 1.0);
+        pack([c[0], c[1], c[2], 1.0])
     }
 
     fn glass_at(&self, view: &View, x: f32, y: f32, d: f32, nx: f32, ny: f32) -> [f32; 3] {

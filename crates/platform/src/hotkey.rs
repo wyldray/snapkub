@@ -6,8 +6,8 @@ use windows::Win32::{
     Foundation::HWND,
     UI::Input::KeyboardAndMouse::{
         HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
-        UnregisterHotKey, VIRTUAL_KEY, VK_END, VK_F1, VK_HOME, VK_INSERT, VK_NEXT, VK_PAUSE,
-        VK_PRIOR, VK_SCROLL, VK_SNAPSHOT,
+        UnregisterHotKey, VIRTUAL_KEY, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT, VK_NEXT,
+        VK_PAUSE, VK_PRIOR, VK_RETURN, VK_SCROLL, VK_SNAPSHOT,
     },
 };
 
@@ -68,6 +68,38 @@ impl Drop for HotkeySlot {
     }
 }
 
+/// Enter and Esc, taken from every program for a short while. They arrive at the window as
+/// `WM_HOTKEY`.
+pub struct BorrowedKeys {
+    window: HWND,
+}
+
+impl BorrowedKeys {
+    const KEYS: [(i32, VIRTUAL_KEY); 2] = [(2, VK_RETURN), (3, VK_ESCAPE)];
+
+    /// A key that another program holds is left out; the mouse still works.
+    pub fn new(window: HWND) -> Self {
+        for (id, key) in Self::KEYS {
+            // SAFETY: the window belongs to this thread and outlives the keys.
+            unsafe {
+                let _ = RegisterHotKey(Some(window), id, MOD_NOREPEAT, u32::from(key.0));
+            }
+        }
+        Self { window }
+    }
+}
+
+impl Drop for BorrowedKeys {
+    fn drop(&mut self) {
+        for (id, _) in Self::KEYS {
+            // SAFETY: asks only about our own window and ids; not being registered is fine.
+            unsafe {
+                let _ = UnregisterHotKey(Some(self.window), id);
+            }
+        }
+    }
+}
+
 fn flags(m: Modifiers) -> HOT_KEY_MODIFIERS {
     [
         (m.ctrl, MOD_CONTROL),
@@ -110,7 +142,7 @@ mod tests {
 
     #[test]
     fn keys_go_to_windows_and_back() {
-        for text in ["PrtScn", "F1", "F24", "Ctrl + A", "Alt + 9", "PgDn"] {
+        for text in ["PrtScn", "F1", "F24", "Ctrl + D", "Alt + 9", "PgDn"] {
             let key = text.parse::<Hotkey>().unwrap().key();
             assert_eq!(key_from_code(virtual_key(key).0), Some(key), "{text}");
         }

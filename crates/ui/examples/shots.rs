@@ -81,7 +81,7 @@ fn shot<V: View>(
     let full = PxSize::new(scale.px(s.w + 2.0 * ROOM), scale.px(s.h + 2.0 * ROOM));
     let mut wall = Dib::new(full).unwrap();
     studio
-        .paint(&wall, scale, PxPoint::default(), |p| {
+        .paint(&mut wall, scale, PxPoint::default(), |p| {
             wallpaper(p, s.w + 2.0 * ROOM, s.h + 2.0 * ROOM, dark)
         })
         .unwrap();
@@ -127,9 +127,9 @@ fn shot<V: View>(
 fn overlay_shots(studio: &Studio, dir: &Path) {
     let scale = Scale::from_dpi(144);
     let size = PxSize::new(1920, 1080);
-    let desk = Dib::new(size).unwrap();
+    let mut desk = Dib::new(size).unwrap();
     studio
-        .paint(&desk, scale, PxPoint::default(), |p| {
+        .paint(&mut desk, scale, PxPoint::default(), |p| {
             wallpaper(p, 1280.0, 720.0, false);
             for r in [
                 DipRect::new(72.0, 52.0, 640.0, 420.0),

@@ -164,7 +164,8 @@ impl Studio {
     /// Draws on `dib` with the design's zero point at `origin`.
     pub fn paint(
         &self,
-        dib: &Dib,
+        // Nobody may read the pixels while they are being drawn.
+        dib: &mut Dib,
         scale: Scale,
         origin: PxPoint,
         draw: impl FnOnce(&Painter),

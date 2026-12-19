@@ -25,6 +25,14 @@ pub struct Modifiers {
     pub shift: bool,
 }
 
+impl Modifiers {
+    const CTRL: Self = Self {
+        ctrl: true,
+        alt: false,
+        shift: false,
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hotkey {
     modifiers: Modifiers,
@@ -37,7 +45,13 @@ pub enum HotkeyError {
     UnknownKey,
     #[error("a letter or digit needs Ctrl or Alt, or typing would set off a capture")]
     NeedsModifier,
+    #[error("every other program uses this combination")]
+    UsedEverywhere,
 }
+
+/// With Ctrl alone these copy, paste, save, undo and so on. A capture key is taken away from every
+/// program, so none of them would work anywhere.
+const EVERYDAY: &str = "ACFNOPSTVWXYZ";
 
 const NAMED: [(Key, &str); 8] = [
     (Key::PrintScreen, "PrtScn"),
@@ -69,6 +83,11 @@ impl Hotkey {
             Key::Character(_) if !(modifiers.ctrl || modifiers.alt) => {
                 Err(HotkeyError::NeedsModifier)
             }
+            Key::Character(c) if modifiers == Modifiers::CTRL && EVERYDAY.contains(c) => {
+                Err(HotkeyError::UsedEverywhere)
+            }
+            // Closes windows.
+            Key::Function(4) if modifiers.alt => Err(HotkeyError::UsedEverywhere),
             _ => Ok(Self { modifiers, key }),
         }
     }
@@ -181,7 +200,21 @@ mod tests {
             "Shift + S".parse::<Hotkey>(),
             Err(HotkeyError::NeedsModifier)
         );
-        assert!("Ctrl + S".parse::<Hotkey>().is_ok());
+        assert!("Ctrl + Shift + S".parse::<Hotkey>().is_ok());
+    }
+
+    #[test]
+    fn combinations_every_program_needs_are_refused() {
+        for text in ["Ctrl + C", "Ctrl + V", "Alt + F4"] {
+            assert_eq!(
+                text.parse::<Hotkey>(),
+                Err(HotkeyError::UsedEverywhere),
+                "{text}"
+            );
+        }
+        for text in ["Ctrl + Alt + C", "Ctrl + F4", "Ctrl + 1"] {
+            assert!(text.parse::<Hotkey>().is_ok(), "{text}");
+        }
     }
 
     #[test]

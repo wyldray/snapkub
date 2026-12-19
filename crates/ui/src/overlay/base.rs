@@ -31,6 +31,13 @@ pub struct Ring {
     pub dash: Option<Dash>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ink {
+    Halo,
+    Snap,
+    White,
+}
+
 /// Orange dashes on white, in pixels along the frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dash {
@@ -69,7 +76,7 @@ impl Ring {
     }
 
     /// The frame's colour at a spot inside `outer`, or `None` where it is open.
-    fn at(&self, p: PxPoint) -> Option<Colour> {
+    fn at(&self, p: PxPoint) -> Option<Ink> {
         let o = self.outer;
         let (left, up) = (p.x - o.x, p.y - o.y);
         let (right, down) = (o.right() - 1 - p.x, o.bottom() - 1 - p.y);
@@ -78,10 +85,10 @@ impl Ring {
             return None;
         }
         if depth < self.halo || depth >= self.halo + self.line {
-            return Some(FRAME_HALO);
+            return Some(Ink::Halo);
         }
         let Some(dash) = self.dash else {
-            return Some(SNAP);
+            return Some(Ink::Snap);
         };
         // Clockwise from the top left corner, like the design's outline.
         let along = if depth == up {
@@ -94,7 +101,11 @@ impl Ring {
             2 * o.w + o.h + down
         };
         let phase = (along as f32 - dash.run).rem_euclid(dash.period);
-        Some(if phase < dash.on { SNAP } else { WHITE })
+        Some(if phase < dash.on {
+            Ink::Snap
+        } else {
+            Ink::White
+        })
     }
 }
 
@@ -120,6 +131,7 @@ pub fn compose(picture: &Picture, place: PxRect, look: &Look, area: PxRect, out:
         row[bright.clone()].copy_from_slice(&source[bright.clone()]);
         darken(&source[bright.end..], &mut row[bright.end..]);
     }
+    let [halo, snap, white] = [FRAME_HALO, SNAP, WHITE].map(flat);
     for side in look.ring.sides() {
         let Some(part) = side.intersect(area) else {
             continue;
@@ -127,8 +139,13 @@ pub fn compose(picture: &Picture, place: PxRect, look: &Look, area: PxRect, out:
         for y in part.y..part.bottom() {
             for x in part.x..part.right() {
                 let i = (y - area.y) as usize * w + (x - area.x) as usize;
-                if let (Some(c), Some(p)) = (look.ring.at(PxPoint::new(x, y)), out.get_mut(i)) {
-                    *p = over(flat(c), *p, 256);
+                if let (Some(ink), Some(p)) = (look.ring.at(PxPoint::new(x, y)), out.get_mut(i)) {
+                    let top = match ink {
+                        Ink::Halo => halo,
+                        Ink::Snap => snap,
+                        Ink::White => white,
+                    };
+                    *p = over(top, *p, 256);
                 }
             }
         }
@@ -155,8 +172,14 @@ pub fn changes(a: &Look, b: &Look) -> Vec<PxRect> {
         all.extend(without(b.hole, a.hole));
     }
     if a.ring != b.ring {
-        all.extend(a.ring.sides());
-        all.extend(b.ring.sides());
+        for (old, new) in a.ring.sides().into_iter().zip(b.ring.sides()) {
+            // During a drag the frame moves by a few pixels, and one strip is quicker than two.
+            if old.intersect(new).is_some() {
+                all.push(old.union(new));
+            } else {
+                all.extend([old, new]);
+            }
+        }
     }
     all
 }

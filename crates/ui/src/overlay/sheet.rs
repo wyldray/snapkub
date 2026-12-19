@@ -8,7 +8,7 @@ use domain::{
     motion,
     picture::Picture,
 };
-use platform::window::Window;
+use platform::{focus, hotkey::BorrowedKeys, window::Window};
 use windows::{
     Win32::{
         Foundation::COLORREF,
@@ -16,13 +16,9 @@ use windows::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, ReleaseDC,
             SetDIBitsToDevice, ValidateRect,
         },
-        UI::{
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
-            WindowsAndMessaging::{
-                IDC_CROSS, LWA_ALPHA, SW_SHOWNOACTIVATE, SetForegroundWindow,
-                SetLayeredWindowAttributes, ShowWindow, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_POPUP,
-            },
+        UI::WindowsAndMessaging::{
+            IDC_CROSS, LWA_ALPHA, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes, ShowWindow,
+            WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
     core::w,
@@ -32,14 +28,18 @@ use super::{
     base::{Look, compose},
     sprites::Sprite,
 };
-use crate::{inbox::Inbox, surface::Surface};
+use crate::{
+    inbox::{Inbox, Queue},
+    surface::Surface,
+};
 
-/// Rows painted at a time, so painting a whole screen needs only a small buffer.
+/// Full-width rows painted at a time, so painting a whole screen needs only a small buffer. Narrow
+/// parts take more rows for the same buffer.
 const BAND: i32 = 64;
 
 pub struct Sheet {
     window: Window,
-    pub inbox: Rc<Inbox>,
+    inbox: Rc<Inbox>,
     pub place: PxRect,
     pub scale: Scale,
     pub picture: Picture,
@@ -51,8 +51,9 @@ pub struct Sheet {
 
 impl Sheet {
     /// Starts invisible; `fade_in` brings it up.
-    pub fn new(screen: Screen, picture: Picture) -> Result<Self, PortError> {
-        let inbox = Rc::new(Inbox::new(IDC_CROSS, true));
+    pub fn new(screen: Screen, picture: Picture, queue: Rc<Queue>) -> Result<Self, PortError> {
+        let origin = screen.place.origin();
+        let inbox = Rc::new(Inbox::sharing(queue, origin, IDC_CROSS, true));
         let window = Window::new(
             w!("SnapKub"),
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -82,22 +83,25 @@ impl Sheet {
 
     /// The mouse stays with this window across monitors until it is let go.
     pub fn hold_mouse(&self) {
-        // SAFETY: the window is ours.
-        unsafe { SetCapture(self.window.handle()) };
+        self.inbox.hold_mouse(self.window.handle());
     }
 
     pub fn let_mouse_go(&self) {
-        // SAFETY: not having the mouse is fine.
-        unsafe {
-            let _ = ReleaseCapture();
-        }
+        self.inbox.let_mouse_go();
     }
 
-    pub fn take_focus(&self) {
-        // SAFETY: the window is ours. If Windows refuses, the mouse still works.
-        unsafe {
-            let _ = SetForegroundWindow(self.window.handle());
+    /// Windows may refuse the keyboard, for example while another program has a menu open. Then the
+    /// keys people need here are borrowed, or they would go to a program nobody can see.
+    pub fn take_focus(&self) -> Option<BorrowedKeys> {
+        if focus::take(self.window.handle()) {
+            return None;
         }
+        Some(BorrowedKeys::new(self.window.handle()))
+    }
+
+    /// Has to be painted again because Windows lost some of it.
+    pub fn note_uncovered(&mut self) {
+        self.untouched |= self.inbox.take_uncovered();
     }
 
     /// `true` while there is more to come.
@@ -134,8 +138,9 @@ impl Sheet {
     pub fn paint(&self, look: &Look, part: PxRect, tops: &[&Sprite], band: &mut Vec<u32>) {
         // SAFETY: the context belongs to our window and is released below.
         let dc = unsafe { GetDC(Some(self.window.handle())) };
-        for y in (part.y..part.bottom()).step_by(BAND as usize) {
-            let r = PxRect::new(part.x, y, part.w, BAND.min(part.bottom() - y));
+        let rows = (self.place.w / part.w.max(1)).max(1) * BAND;
+        for y in (part.y..part.bottom()).step_by(rows as usize) {
+            let r = PxRect::new(part.x, y, part.w, rows.min(part.bottom() - y));
             band.resize(r.size().area().unwrap_or(0), 0);
             compose(&self.picture, self.place, look, r, band);
             let mut surface = Surface {

@@ -1,7 +1,11 @@
 //! `%LOCALAPPDATA%\SnapKub\settings.json`. Each value is read on its own, so one bad value costs
 //! only itself.
 
-use std::{fs, io::Read, path::PathBuf};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::PathBuf,
+};
 
 use application::ports::{PortError, SettingsStore};
 use domain::settings::{Settings, TIPS_AT_FIRST};
@@ -48,7 +52,10 @@ impl SettingsStore for JsonFile {
             }
             // Written beside and swapped in, so a power cut never leaves half a file.
             let next = self.path.with_extension("new");
-            fs::write(&next, text)?;
+            let mut file = fs::File::create(&next)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
             fs::rename(&next, &self.path)
         };
         write().map_err(|e| PortError::System {

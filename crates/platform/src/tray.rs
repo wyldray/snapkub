@@ -28,7 +28,7 @@ pub struct TrayIcon {
 
 impl TrayIcon {
     /// `argb` is the icon as `Dib` holds it, colours multiplied by alpha. Clicks arrive at `window`
-    /// as `message`.
+    /// as `message`. Nothing shows before `show`.
     pub fn new(
         window: HWND,
         message: u32,
@@ -49,12 +49,10 @@ impl TrayIcon {
             ..Default::default()
         };
         fill(&mut data.szTip, tip);
-        let tray = Self { data };
-        tray.show()?;
-        Ok(tray)
+        Ok(Self { data })
     }
 
-    /// Also used when Explorer restarts and forgets every icon.
+    /// Fails while Explorer is still starting. Also used when it restarts and forgets every icon.
     pub fn show(&self) -> Result<(), PortError> {
         self.send(NIM_ADD)
             .then_some(())

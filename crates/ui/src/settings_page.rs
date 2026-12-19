@@ -71,7 +71,7 @@ impl SettingsPage {
     /// Takes a key press while listening. Keys that only modify others are waited out.
     pub fn hear(&mut self, key: KeyPress) -> Option<Hotkey> {
         const ONLY_MODIFIERS: [u16; 5] = [0x10, 0x11, 0x12, 0x5B, 0x5C];
-        if ONLY_MODIFIERS.contains(&key.code) {
+        if key.repeat || ONLY_MODIFIERS.contains(&key.code) {
             return None;
         }
         let modifiers = Modifiers {
@@ -121,7 +121,9 @@ impl SettingsPage {
                 (words::KEY_CANCEL, false)
             }
             KeyState::Refused(HotkeyError::NeedsModifier) => (words::KEY_NEEDS_MORE, true),
-            KeyState::Taken => (words::KEY_TAKEN, true),
+            KeyState::Taken | KeyState::Refused(HotkeyError::UsedEverywhere) => {
+                (words::KEY_TAKEN, true)
+            }
         }
     }
 }
@@ -319,6 +321,7 @@ mod tests {
             ctrl,
             alt: false,
             shift: false,
+            repeat: false,
         }
     }
 
@@ -340,9 +343,11 @@ mod tests {
         assert_eq!(p.hear(key(0x53, false)), None);
         assert_eq!(p.hint().0, words::KEY_NEEDS_MORE);
         assert!(p.is_listening());
+        assert_eq!(p.hear(key(0x43, true)), None);
+        assert_eq!(p.hint().0, words::KEY_TAKEN);
         assert_eq!(
-            p.hear(key(0x53, true)).map(|h| h.to_string()).as_deref(),
-            Some("Ctrl + S")
+            p.hear(key(0x44, true)).map(|h| h.to_string()).as_deref(),
+            Some("Ctrl + D")
         );
     }
 }

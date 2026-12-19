@@ -12,18 +12,15 @@ use domain::{
     geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, PxSize, Scale},
     motion::{self, mix},
 };
-use platform::{dib::Dib, event_loop::Next, preferences::Preferences, window::Window};
+use platform::{dib::Dib, event_loop::Next, focus, preferences::Preferences, window::Window};
 use windows::{
     Win32::{
         Foundation::{COLORREF, POINT, SIZE},
         Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION},
-        UI::{
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
-            WindowsAndMessaging::{
-                IDC_ARROW, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowDisplayAffinity,
-                ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE,
-                WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-            },
+        UI::WindowsAndMessaging::{
+            IDC_ARROW, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity, ShowWindow, ULW_ALPHA,
+            UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_LAYERED,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
     core::w,
@@ -359,9 +356,14 @@ impl<V: View> Panel<V> {
         unsafe {
             let _ = SetWindowDisplayAffinity(panel.window.handle(), WDA_EXCLUDEFROMCAPTURE);
             let _ = ShowWindow(panel.window.handle(), SW_SHOWNOACTIVATE);
-            let _ = SetForegroundWindow(panel.window.handle());
         }
+        panel.raise();
         Ok(panel)
+    }
+
+    /// Puts the panel in front of everything and gives it the keyboard.
+    pub fn raise(&self) {
+        focus::take(self.window.handle());
     }
 
     pub fn close(&mut self) {
@@ -452,7 +454,7 @@ impl<V: View> Panel<V> {
             Input::Deactivated => Some(PanelEvent::Left),
             Input::Close => Some(PanelEvent::Dismissed),
             Input::Key(key) => self.key(key),
-            Input::RightClick | Input::Uncovered => None,
+            Input::RightClick | Input::Wheel(_) => None,
         }
     }
 
@@ -467,8 +469,7 @@ impl<V: View> Panel<V> {
         if on.is_none() && !self.view.can_drag(dip) {
             return;
         }
-        // SAFETY: the window is ours. The mouse stays with it until the button is let go.
-        unsafe { SetCapture(self.window.handle()) };
+        self.inbox.hold_mouse(self.window.handle());
         match on {
             Some(i) => self.show_press(Some(i)),
             None => self.drag = Some(at),
@@ -480,10 +481,7 @@ impl<V: View> Panel<V> {
         if self.drag.take().is_some() {
             self.settle();
         }
-        // SAFETY: gives back the mouse taken in `hold`; not having it is fine.
-        unsafe {
-            let _ = ReleaseCapture();
-        }
+        self.inbox.let_mouse_go();
         self.show_press(None);
         let i = held.filter(|i| self.control_at(at) == Some(*i))?;
         self.focus = i;
@@ -509,6 +507,7 @@ impl<V: View> Panel<V> {
             TAB if !key.alt && !key.ctrl => self.step_focus(!key.shift),
             UP => self.step_focus(false),
             DOWN => self.step_focus(true),
+            ENTER | SPACE if key.repeat => {}
             ENTER | SPACE => return self.chosen(self.touch.focus?),
             ESC => return Some(PanelEvent::Dismissed),
             _ => return Some(PanelEvent::Key(key)),

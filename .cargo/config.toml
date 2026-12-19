@@ -1,0 +1,4 @@
+# The program carries the C runtime itself. A clean Windows does not have VCRUNTIME140.dll, and the
+# app loads libraries from the Windows folder only, so one beside the program would not help.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

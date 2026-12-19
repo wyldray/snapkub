@@ -1,7 +1,11 @@
 //! Turns window messages into a queue of plain inputs. The main loop empties it between messages,
 //! so nothing ever runs in the middle of something else.
 
-use std::{cell::RefCell, collections::VecDeque};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
 
 use domain::geometry::PxPoint;
 use windows::{
@@ -10,14 +14,15 @@ use windows::{
         UI::{
             Controls::WM_MOUSELEAVE,
             Input::KeyboardAndMouse::{
-                GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_MENU,
-                VK_SHIFT, VK_SNAPSHOT,
+                GetKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, ReleaseCapture, SetCapture,
+                TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_MENU, VK_SHIFT,
+                VK_SNAPSHOT,
             },
             WindowsAndMessaging::{
-                HTCLIENT, LoadCursorW, MA_NOACTIVATE, SetCursor, WA_INACTIVE, WM_ACTIVATE,
-                WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-                WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-                WM_SYSKEYDOWN,
+                HTCLIENT, LoadCursorW, MA_NOACTIVATE, SetCursor, WA_INACTIVE, WHEEL_DELTA,
+                WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
+                WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+                WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
             },
         },
     },
@@ -31,47 +36,52 @@ pub struct KeyPress {
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
+    /// The key was already down and Windows is repeating it.
+    pub repeat: bool,
 }
 
-/// Points are pixels from the window's own top left corner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Points are pixels from the inbox's origin: the window's own top left corner, unless the windows
+/// share a queue.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
     Move(PxPoint),
     Leave,
     Press(PxPoint),
     Release(PxPoint),
     RightClick,
+    /// How many notches the wheel turned, away from people being more.
+    Wheel(f32),
     Key(KeyPress),
     /// Another window took the mouse away in the middle of a press.
     Interrupted,
     /// Another window became the active one.
     Deactivated,
     Close,
-    Uncovered,
 }
 
+/// What happened, oldest first. Windows that share one keep the order of events between them.
+#[derive(Default)]
+pub struct Queue(RefCell<VecDeque<Input>>);
+
 pub struct Inbox {
-    queue: RefCell<VecDeque<Input>>,
+    queue: Rc<Queue>,
+    /// Added to every point.
+    origin: PxPoint,
     cursor: PCWSTR,
     /// Clicking the window does not make it the active one.
     quiet: bool,
+    /// The window asked for the mouse and did not let go of it yet.
+    holding: Cell<bool>,
+    uncovered: Cell<bool>,
 }
 
-impl Inbox {
-    pub fn new(cursor: PCWSTR, quiet: bool) -> Self {
-        Self {
-            queue: RefCell::default(),
-            cursor,
-            quiet,
-        }
-    }
-
+impl Queue {
     pub fn next(&self) -> Option<Input> {
-        self.queue.borrow_mut().pop_front()
+        self.0.borrow_mut().pop_front()
     }
 
     fn put(&self, input: Input) {
-        let mut queue = self.queue.borrow_mut();
+        let mut queue = self.0.borrow_mut();
         // Only the newest position matters.
         if let (Input::Move(_), Some(last @ Input::Move(_))) = (input, queue.back_mut()) {
             *last = input;
@@ -81,30 +91,86 @@ impl Inbox {
     }
 }
 
+impl Inbox {
+    pub fn new(cursor: PCWSTR, quiet: bool) -> Self {
+        Self::sharing(Rc::default(), PxPoint::default(), cursor, quiet)
+    }
+
+    /// For one of several windows that act as one. `origin` is where the window stands.
+    pub fn sharing(queue: Rc<Queue>, origin: PxPoint, cursor: PCWSTR, quiet: bool) -> Self {
+        Self {
+            queue,
+            origin,
+            cursor,
+            quiet,
+            holding: Cell::new(false),
+            uncovered: Cell::new(false),
+        }
+    }
+
+    pub fn next(&self) -> Option<Input> {
+        self.queue.next()
+    }
+
+    /// The mouse stays with `window` until `let_mouse_go`, wherever it moves.
+    pub fn hold_mouse(&self, window: HWND) {
+        self.holding.set(true);
+        // SAFETY: a window that is gone only makes the call fail.
+        unsafe { SetCapture(window) };
+    }
+
+    /// Letting go is not an interruption, so the window hears nothing about it.
+    pub fn let_mouse_go(&self) {
+        if self.holding.replace(false) {
+            // SAFETY: not having the mouse any more is fine.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    /// Windows lost a part of the window's picture since the last call.
+    pub fn take_uncovered(&self) -> bool {
+        self.uncovered.take()
+    }
+
+    fn point(&self, l: LPARAM) -> PxPoint {
+        let p = point(l);
+        PxPoint::new(p.x + self.origin.x, p.y + self.origin.y)
+    }
+}
+
 impl platform::window::Handler for Inbox {
     fn handle(&self, window: HWND, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         let input = match message {
             WM_MOUSEMOVE => {
                 tell_when_left(window);
-                Input::Move(point(l))
+                Input::Move(self.point(l))
             }
             WM_MOUSELEAVE => Input::Leave,
-            WM_LBUTTONDOWN => Input::Press(point(l)),
-            WM_LBUTTONUP => Input::Release(point(l)),
+            WM_LBUTTONDOWN => Input::Press(self.point(l)),
+            WM_LBUTTONUP => Input::Release(self.point(l)),
             WM_RBUTTONUP => Input::RightClick,
-            WM_KEYDOWN => Input::Key(pressed(w)),
+            WM_MOUSEWHEEL => {
+                Input::Wheel(f32::from((w.0 >> 16) as u16 as i16) / WHEEL_DELTA as f32)
+            }
+            WM_KEYDOWN => Input::Key(pressed(w, l)),
             WM_SYSKEYDOWN => {
-                self.put(Input::Key(pressed(w)));
+                self.queue.put(Input::Key(pressed(w, l)));
                 // Windows still has to see these, or Alt+F4 would stop working.
                 return None;
             }
             // Print Screen never reports being pressed, only being let go.
-            WM_KEYUP if w.0 == usize::from(VK_SNAPSHOT.0) => Input::Key(pressed(w)),
-            WM_CAPTURECHANGED => Input::Interrupted,
+            WM_KEYUP if w.0 == usize::from(VK_SNAPSHOT.0) => Input::Key(KeyPress {
+                repeat: false,
+                ..pressed(w, l)
+            }),
+            WM_HOTKEY => Input::Key(borrowed(l)),
+            WM_CAPTURECHANGED if self.holding.replace(false) => Input::Interrupted,
             WM_ACTIVATE if w.0 as u32 & 0xffff == WA_INACTIVE => Input::Deactivated,
             WM_CLOSE => Input::Close,
             WM_PAINT => {
-                self.put(Input::Uncovered);
+                self.uncovered.set(true);
                 return None;
             }
             WM_ERASEBKGND => return Some(LRESULT(1)),
@@ -116,7 +182,7 @@ impl platform::window::Handler for Inbox {
             }
             _ => return None,
         };
-        self.put(input);
+        self.queue.put(input);
         Some(LRESULT(0))
     }
 }
@@ -127,7 +193,8 @@ fn point(l: LPARAM) -> PxPoint {
     PxPoint::new(half(l.0), half(l.0 >> 16))
 }
 
-fn pressed(w: WPARAM) -> KeyPress {
+fn pressed(w: WPARAM, l: LPARAM) -> KeyPress {
+    const WAS_DOWN: isize = 1 << 30;
     // SAFETY: only reads the keyboard state that belongs to the current message.
     let held = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
     KeyPress {
@@ -135,6 +202,19 @@ fn pressed(w: WPARAM) -> KeyPress {
         ctrl: held(VK_CONTROL.0),
         alt: held(VK_MENU.0),
         shift: held(VK_SHIFT.0),
+        repeat: l.0 & WAS_DOWN != 0,
+    }
+}
+
+/// A key that reached us although another program has the keyboard.
+fn borrowed(l: LPARAM) -> KeyPress {
+    let held = |modifier: u32| l.0 as u32 & modifier != 0;
+    KeyPress {
+        code: (l.0 >> 16) as u16,
+        ctrl: held(MOD_CONTROL.0),
+        alt: held(MOD_ALT.0),
+        shift: held(MOD_SHIFT.0),
+        repeat: false,
     }
 }
 
@@ -172,12 +252,40 @@ mod tests {
             Input::Press(at(2)),
             Input::Move(at(3)),
         ] {
-            inbox.put(i);
+            inbox.queue.put(i);
         }
         let all: Vec<Input> = std::iter::from_fn(|| inbox.next()).collect();
         assert_eq!(
             all,
             [Input::Move(at(2)), Input::Press(at(2)), Input::Move(at(3))]
         );
+    }
+
+    #[test]
+    fn windows_that_share_a_queue_keep_the_order_and_use_one_desk() {
+        let queue = Rc::new(Queue::default());
+        let on = |x| Inbox::sharing(queue.clone(), PxPoint::new(x, 0), IDC_ARROW, true);
+        let (left, right) = (on(-2560), on(0));
+        let at = |x: i16| LPARAM(x as u16 as isize);
+        left.queue.put(Input::Press(left.point(at(2500))));
+        right.queue.put(Input::Release(right.point(at(40))));
+        left.queue.put(Input::Leave);
+        let all: Vec<Input> = std::iter::from_fn(|| queue.next()).collect();
+        let desk = |x| PxPoint::new(x, 0);
+        assert_eq!(
+            all,
+            [
+                Input::Press(desk(-60)),
+                Input::Release(desk(40)),
+                Input::Leave
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_held_down_is_told_apart_from_a_new_press() {
+        let w = WPARAM(0x0D);
+        assert!(!pressed(w, LPARAM(0x001C_0001)).repeat);
+        assert!(pressed(w, LPARAM(0x401C_0001)).repeat);
     }
 }

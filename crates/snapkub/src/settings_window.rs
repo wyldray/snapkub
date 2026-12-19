@@ -72,6 +72,10 @@ impl SettingsWindow {
         self.panel.close();
     }
 
+    pub fn raise(&self) {
+        self.panel.raise();
+    }
+
     pub fn is_closed(&self) -> bool {
         self.panel.is_closed()
     }

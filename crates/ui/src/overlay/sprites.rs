@@ -72,7 +72,7 @@ impl Sprite {
         self.pane.pour(behind, self.dib.argb_mut());
         let outer = self.pane.outer();
         let origin = PxPoint::new(-outer.x, -outer.y);
-        studio.paint(&self.dib, self.scale, origin, write)
+        studio.paint(&mut self.dib, self.scale, origin, write)
     }
 }
 

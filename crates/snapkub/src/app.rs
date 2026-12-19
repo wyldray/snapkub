@@ -7,7 +7,7 @@ use std::{
 };
 
 use application::{
-    change_settings::change_hotkey,
+    change_settings::{KeyChange, change_hotkey},
     ports::{Autostart, ClipboardWriter, HotkeyRegistrar, PictureCodec, PortError, SettingsStore},
     shelf::Shelf,
 };
@@ -51,6 +51,10 @@ const TIDY_AFTER: Duration = Duration::from_millis(400);
 /// must not open it again.
 const SAME_CLICK: Duration = Duration::from_millis(300);
 const TRAY_ICON_SIZE: f32 = 16.0;
+/// Right after signing in Explorer may be too busy to take the icon.
+const TRY_TRAY_AGAIN: Duration = Duration::from_secs(2);
+/// After this many tries Explorer is not running. It sends word when it starts.
+const TRAY_TRIES: u8 = 30;
 
 /// Fields are dropped from top to bottom: windows first, the host last, because it still answers
 /// for the clipboard while it goes.
@@ -64,6 +68,8 @@ pub struct App {
     studio: Option<Rc<Studio>>,
     tidy_at: Option<Instant>,
     is_quitting: bool,
+    /// When to offer the tray icon again, and how many tries are left.
+    tray_next: Option<(Instant, u8)>,
 
     settings: Settings,
     key_works: bool,
@@ -95,6 +101,7 @@ impl App {
             latest: None,
             tidy_at: Some(Instant::now()),
             is_quitting: false,
+            tray_next: None,
             settings,
             key_works,
             preferences: Preferences::read(),
@@ -108,6 +115,7 @@ impl App {
             clipboard: host.clipboard().ok_or(PortError::BadPicture)?,
             host,
         };
+        app.show_tray(TRAY_TRIES);
         if !settings.welcomed || !key_works {
             app.open_settings();
         }
@@ -124,6 +132,7 @@ impl App {
             .run_menu(now)
             .sooner(self.run_settings(now))
             .sooner(self.run_capture(now))
+            .sooner(self.run_tray(now))
             .sooner(self.tidy(now));
         if self.is_quitting { Next::Quit } else { next }
     }
@@ -137,10 +146,7 @@ impl App {
                 }
             }
             HostEvent::TrayClicked => self.click_tray(),
-            HostEvent::TrayLost => {
-                // Explorer may not be ready yet. It asks again when it is.
-                let _ = self.tray.show();
-            }
+            HostEvent::TrayLost => self.show_tray(TRAY_TRIES),
             HostEvent::ScreensChanged => {
                 self.session = None;
                 self.menu = None;
@@ -180,6 +186,24 @@ impl App {
             source: self.desk.clone(),
             preferences: self.preferences,
         })
+    }
+
+    // The tray
+
+    fn show_tray(&mut self, tries: u8) {
+        let done = self.tray.show().is_ok() || tries == 0;
+        self.tray_next = (!done).then(|| (Instant::now() + TRY_TRAY_AGAIN, tries - 1));
+    }
+
+    fn run_tray(&mut self, now: Instant) -> Next {
+        match self.tray_next {
+            Some((at, tries)) if now >= at => {
+                self.show_tray(tries);
+                self.run_tray(now)
+            }
+            Some((at, _)) => Next::WaitFor(at - now),
+            None => Next::Wait,
+        }
     }
 
     // The menu
@@ -254,8 +278,16 @@ impl App {
     // Settings
 
     fn open_settings(&mut self) {
-        if self.page.is_some() || self.session.is_some() {
+        if self.session.is_some() {
             return;
+        }
+        if let Some(page) = &self.page {
+            page.raise();
+            return;
+        }
+        if !self.key_works {
+            // The program that held the key may be gone by now.
+            self.key_works = self.keys.register(self.settings.hotkey).is_ok();
         }
         let with = Opening {
             hotkey: self.settings.hotkey,
@@ -298,13 +330,11 @@ impl App {
     fn grant(&mut self, wish: Wish) {
         match wish {
             Wish::UseKey(hotkey) => {
-                let changed = change_hotkey(&mut self.settings, hotkey, &self.keys, &self.store);
-                // The key may work even when it could not be written down.
-                let works = changed.is_ok() || self.settings.hotkey == hotkey;
-                // When it does not, the earlier key stays in use.
-                self.key_works |= works;
+                let change = change_hotkey(&mut self.settings, hotkey, &self.keys, &self.store);
+                self.key_works = change.key_works();
+                let taken = matches!(change, KeyChange::Taken { .. });
                 if let Some(page) = &mut self.page {
-                    page.show_key(self.settings.hotkey, works);
+                    page.show_key(self.settings.hotkey, !taken);
                 }
             }
             Wish::StartWithWindows(on) => {
@@ -322,9 +352,12 @@ impl App {
     // Capturing
 
     fn capture(&mut self) {
-        if self.session.is_some() {
+        let is_choosing = |s: &Session| s.overlay.is_choosing();
+        if self.session.as_ref().is_some_and(is_choosing) {
             return;
         }
+        // The last cut may still be showing. Nobody has to wait for it.
+        self.session = None;
         // Our own windows never show up in a picture, but they would lie above the frozen screen.
         self.menu = None;
         self.page = None;
@@ -409,9 +442,9 @@ impl App {
 fn tray_icon(host: &Host, studio: &Studio) -> Result<TrayIcon, PortError> {
     let scale = work_area(PxPoint::default()).map_or(Scale::ONE, |(_, s)| s);
     let side = scale.px(TRAY_ICON_SIZE);
-    let dib = Dib::new(PxSize::new(side, side))?;
+    let mut dib = Dib::new(PxSize::new(side, side))?;
     let all = DipRect::new(0.0, 0.0, TRAY_ICON_SIZE, TRAY_ICON_SIZE);
-    studio.paint(&dib, scale, PxPoint::default(), |p| icons::mark(p, all))?;
+    studio.paint(&mut dib, scale, PxPoint::default(), |p| icons::mark(p, all))?;
     let tip = strings::TRAY_TIP;
     TrayIcon::new(host.handle(), TRAY_MESSAGE, tip, dib.size(), dib.argb())
 }
