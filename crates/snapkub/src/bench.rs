@@ -222,7 +222,7 @@ impl Bench {
         let next = self
             .run_flight(now)
             .sooner(self.run_card(now))
-            .sooner(self.run_pins(now));
+            .sooner(self.run_pins(now, is_choosing));
         let has_room = !is_choosing && self.card.is_none();
         let set = &mut self.set;
         let next = next.sooner(set.turn(now, has_room, &mut self.pictures, &mut self.asks));
@@ -290,7 +290,7 @@ impl Bench {
         }
     }
 
-    fn run_pins(&mut self, now: Instant) -> Next {
+    fn run_pins(&mut self, now: Instant, is_choosing: bool) -> Next {
         let mut next = Next::Wait;
         for i in 0..self.pins.len() {
             let wanted = self
@@ -306,7 +306,7 @@ impl Bench {
                 self.clipboard_taken();
             }
             if let Some(pin) = self.pins.get_mut(i) {
-                match pin.tick(now) {
+                match pin.tick(now, is_choosing) {
                     Ok(soon) => next = next.sooner(soon),
                     Err(_) => pin.close(),
                 }

@@ -421,9 +421,11 @@ impl App {
             return Next::Wait;
         };
         match session.turn(now) {
-            Ok((Some(OverlayEvent::Chosen(area)), next)) => {
+            Ok((Some(OverlayEvent::Chosen(area)), _)) => {
                 self.finish(area);
-                return next;
+                // The bench has run in this turn already. The card and the flight that `finish`
+                // started get their first tick at the next frame.
+                return Next::Frame;
             }
             Ok((None, next)) if !session.overlay.is_over() => return next,
             Ok(_) => {}

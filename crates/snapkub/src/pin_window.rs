@@ -328,10 +328,11 @@ impl PinWindow {
         }
     }
 
-    pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
+    /// While `is_choosing` the frozen screens lie on top, and no strip may come up above them.
+    pub fn tick(&mut self, now: Instant, is_choosing: bool) -> Result<Next, PortError> {
         let next = self
             .forget_copied(now)
-            .sooner(self.show_strip(now))
+            .sooner(self.show_strip(now, is_choosing))
             .sooner(self.run_strip(now));
         Ok(next.sooner(self.panel.tick(now)?))
     }
@@ -350,7 +351,7 @@ impl PinWindow {
     }
 
     /// Decides whether the strip should be there.
-    fn show_strip(&mut self, now: Instant) -> Next {
+    fn show_strip(&mut self, now: Instant, is_choosing: bool) -> Next {
         if self.panel.is_closing() {
             return Next::Wait;
         }
@@ -359,7 +360,7 @@ impl PinWindow {
             return Next::Wait;
         }
         let pointed = self.panel.is_pointed() || self.strip.as_ref().is_some_and(Panel::is_pointed);
-        let wanted = pointed || self.copied.is_some();
+        let wanted = !is_choosing && (pointed || self.copied.is_some());
         if wanted {
             self.away = None;
             if self.strip.is_none() {
