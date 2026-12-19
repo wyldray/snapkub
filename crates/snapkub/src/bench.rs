@@ -320,7 +320,7 @@ impl Bench {
 
     fn save_latest(&mut self) {
         if self.saver.is_asking() {
-            return;
+            return self.tell(notice::SAVE_OPEN);
         }
         let png = match self.pictures.latest() {
             Some(latest) => latest.png(),
