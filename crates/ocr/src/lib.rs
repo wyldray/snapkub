@@ -23,6 +23,7 @@ mod raster;
 mod reader;
 mod recognise;
 mod shape;
+mod split;
 mod text;
 mod tiles;
 mod tuning;

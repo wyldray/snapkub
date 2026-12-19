@@ -24,9 +24,9 @@ pub struct Line {
     pub pixels: Vec<u8>,
 }
 
-/// Cuts the line out of the picture. `enlarge` is how much bigger than the picture shows it the
-/// first cut is made. Lines wider than the reader allows are cut off at its limit.
-pub fn cut_line(raster: &Raster, quad: &Quad, enlarge: f32) -> Option<Line> {
+/// How many pixels across and down the first cut of a box has. There is no answer for a box whose
+/// corners are not numbers.
+fn cut_size(quad: &Quad, enlarge: f32) -> Option<(f64, f64)> {
     // Zero asks for the cut to be made at the final height straight away.
     let enlarge = if enlarge > 0.0 {
         enlarge
@@ -41,7 +41,20 @@ pub fn cut_line(raster: &Raster, quad: &Quad, enlarge: f32) -> Option<Line> {
     if !across.is_finite() || !down.is_finite() {
         return None;
     }
-    let (across, down) = (across.trunc().max(1.0), down.trunc().max(1.0));
+    Some((across.max(1.0), down.trunc().max(1.0)))
+}
+
+/// How wide the box is when its line is `LINE_HEIGHT` high.
+pub fn width_for_reader(quad: &Quad, enlarge: f32) -> Option<f64> {
+    cut_size(quad, enlarge).map(|(across, down)| LINE_HEIGHT as f64 * across / down)
+}
+
+/// Cuts the line out of the picture. `enlarge` is how much bigger than the picture shows it the
+/// first cut is made. Lines wider than the reader allows are cut off at its limit, so they are
+/// split before they come here.
+pub fn cut_line(raster: &Raster, quad: &Quad, enlarge: f32) -> Option<Line> {
+    let (across, down) = cut_size(quad, enlarge)?;
+    let across = across.trunc();
     let rows = LINE_HEIGHT as f64;
     let widest = MAX_LINE_WIDTH as f64;
     let wanted = (rows * across / down).ceil().max(1.0);

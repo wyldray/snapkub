@@ -237,6 +237,14 @@ fn score(reference_rows: &[String], read_rows: &[String]) -> Score {
     }
 }
 
+fn partial_note(is_partial: bool) -> &'static str {
+    if is_partial {
+        " (a part is missing)"
+    } else {
+        ""
+    }
+}
+
 fn memory_line() -> String {
     format!(
         "private working set now {:.1} MB, promised {:.1} MB",
@@ -286,14 +294,16 @@ fn run() -> Result<(), String> {
             dense(canvas, &pictures)?
         };
         let started = Instant::now();
-        let lines = reader.read(&screen).map_err(|e| e.to_string())?;
+        let reading = reader.read(&screen).map_err(|e| e.to_string())?;
         let took = started.elapsed();
+        let lines = reading.lines;
         let characters: usize = lines.iter().map(|l| l.text.chars().count()).sum();
         println!(
-            "dense {}x{}: {} lines, {characters} characters, {:.0} ms, {}",
+            "dense {}x{}: {} lines{}, {characters} characters, {:.0} ms, {}",
             canvas.0,
             canvas.1,
             lines.len(),
+            partial_note(reading.is_partial),
             took.as_secs_f64() * 1e3,
             memory_line()
         );
@@ -314,17 +324,19 @@ fn run() -> Result<(), String> {
             picture = paste(canvas, &picture)?;
         }
         let started = Instant::now();
-        let lines = reader.read(&picture).map_err(|e| format!("{name}: {e}"))?;
+        let reading = reader.read(&picture).map_err(|e| format!("{name}: {e}"))?;
         let took = started.elapsed();
+        let lines = reading.lines;
         let read_rows: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
         let result = score(&reference_rows, &read_rows);
         println!(
-            "{name:<44} {:6.2}%  {:3}/{:3} edits  rows {}/{}  {:6.0} ms",
+            "{name:<44} {:6.2}%  {:3}/{:3} edits  rows {}/{}{}  {:6.0} ms",
             result.accuracy * 100.0,
             result.edits,
             result.reference_length,
             read_rows.len(),
             reference_rows.len(),
+            partial_note(reading.is_partial),
             took.as_secs_f64() * 1e3
         );
         if options.show {

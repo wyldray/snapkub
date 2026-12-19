@@ -26,6 +26,13 @@ pub struct BoxRules {
     pub min_side: f32,
 }
 
+/// The boxes that were found, and whether a limit or a failure left some out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Boxes {
+    pub quads: Vec<Quad>,
+    pub is_partial: bool,
+}
+
 /// Boxes of the blobs in the detector's answer, in the answer's own pixels. `chances` holds a
 /// number from 0 to 1 for each pixel, row after row. At most `limit` blobs are looked at.
 pub fn boxes_from_chances(
@@ -34,22 +41,29 @@ pub fn boxes_from_chances(
     height: usize,
     rules: &BoxRules,
     limit: usize,
-) -> Vec<Quad> {
+) -> Boxes {
+    let mut boxes = Boxes::default();
     if width.checked_mul(height) != Some(chances.len()) {
-        return Vec::new();
+        return boxes;
     }
     // A chance that is not a number is not above anything, so it counts as no text.
     let map: Vec<u8> = chances
         .iter()
         .map(|c| u8::from(*c > rules.threshold))
         .collect();
-    let mut boxes = Vec::new();
     let mut pairs: Vec<(f64, f64)> = Vec::new();
-    trace_borders(&map, width, height, limit, |points| {
+    let mut seen = 0usize;
+    // One blob more than the limit is asked for, to know whether there is one.
+    trace_borders(&map, width, height, limit.saturating_add(1), |points| {
+        seen += 1;
+        if seen > limit {
+            boxes.is_partial = true;
+            return;
+        }
         pairs.clear();
         pairs.extend(points.iter().map(|(x, y)| (f64::from(*x), f64::from(*y))));
         if let Some(quad) = box_of_blob(&pairs, chances, width, height, rules) {
-            boxes.push(quad);
+            boxes.quads.push(quad);
         }
     });
     boxes
@@ -115,9 +129,9 @@ fn grow(quad: &Quad, rules: &BoxRules) -> Option<Quad> {
     ]))
 }
 
-/// Finds the boxes of all lines in the picture, in the picture's pixels, upper left corner first.
+/// Finds the boxes of all lines in the picture, in the picture's pixels, from top to bottom.
 /// The detector is loaded when a tile needs it and gone again when this returns.
-pub fn detect(raster: &Raster, tuning: &Tuning) -> Result<Vec<Quad>, OcrError> {
+pub fn detect(raster: &Raster, tuning: &Tuning) -> Result<Boxes, OcrError> {
     let (width, height) = (raster.width(), raster.height());
     let plan = tiles::plan(
         width,
@@ -138,11 +152,9 @@ pub fn detect(raster: &Raster, tuning: &Tuning) -> Result<Vec<Quad>, OcrError> {
     };
     let mut network: Option<Network> = None;
     let mut found: Vec<Found> = Vec::new();
+    let mut is_partial = false;
     let (mut attempted, mut failed) = (0usize, 0usize);
     for (tile, &(left, top)) in plan.origins.iter().enumerate() {
-        if found.len() >= MAX_CANDIDATES {
-            break;
-        }
         let window = Window {
             left,
             top,
@@ -153,6 +165,10 @@ pub fn detect(raster: &Raster, tuning: &Tuning) -> Result<Vec<Quad>, OcrError> {
         };
         if raster.is_flat(window.source_area(), FLAT_TOLERANCE) {
             continue;
+        }
+        if found.len() >= MAX_CANDIDATES {
+            is_partial = true;
+            break;
         }
         if network.is_none() {
             network = Some(Network::load(
@@ -171,13 +187,21 @@ pub fn detect(raster: &Raster, tuning: &Tuning) -> Result<Vec<Quad>, OcrError> {
         attempted += 1;
         // A tile that fails is skipped. The others may still hold the text.
         match run_tile(loaded, raster, &window, &rules) {
-            Ok(quads) => found.extend(quads.into_iter().map(|quad| Found { quad, tile })),
+            Ok(boxes) => {
+                is_partial |= boxes.is_partial;
+                found.extend(boxes.quads.into_iter().map(|quad| Found {
+                    quad,
+                    tile,
+                    clearance: plan.clearance(tile, &quad.bounds()),
+                }));
+            }
             Err(_) => failed += 1,
         }
     }
     if attempted > 0 && failed == attempted {
         return Err(OcrError::Run);
     }
+    is_partial |= failed > 0 || found.len() > MAX_CANDIDATES;
     found.truncate(MAX_CANDIDATES);
     drop(network);
     let last_x = (width - 1) as f32;
@@ -195,8 +219,14 @@ pub fn detect(raster: &Raster, tuning: &Tuning) -> Result<Vec<Quad>, OcrError> {
             bounds.width() >= 2.0 && bounds.height() >= 2.0
         })
         .collect();
+    // When there are too many, the upper ones are kept.
+    lines.sort_by(|a, b| a.centre().y.total_cmp(&b.centre().y));
+    is_partial |= lines.len() > MAX_BOXES;
     lines.truncate(MAX_BOXES);
-    Ok(lines)
+    Ok(Boxes {
+        quads: lines,
+        is_partial,
+    })
 }
 
 /// Thai marks stand above and below the letters, so a box grows in height. The two top corners
@@ -220,7 +250,7 @@ fn run_tile(
     raster: &Raster,
     window: &Window,
     rules: &BoxRules,
-) -> Result<Vec<Quad>, OcrError> {
+) -> Result<Boxes, OcrError> {
     let (width, height) = (window.width, window.height);
     let mut input = blank_input(&[1, 3, height, width])?;
     fill_input(&mut input, |values| {
@@ -237,10 +267,11 @@ fn run_tile(
                 as f32,
         )
     };
-    Ok(boxes_from_chances(chances, width, height, rules, MAX_BOXES)
-        .into_iter()
-        .map(|quad| quad.map(to_picture))
-        .collect())
+    let mut boxes = boxes_from_chances(chances, width, height, rules, MAX_BOXES);
+    for quad in &mut boxes.quads {
+        *quad = quad.map(to_picture);
+    }
+    Ok(boxes)
 }
 
 #[cfg(test)]
@@ -273,10 +304,15 @@ mod tests {
             .collect()
     }
 
+    /// The boxes in a map 100 by 60.
+    fn quads(chances: &[f32]) -> Vec<Quad> {
+        boxes_from_chances(chances, 100, 60, &RULES, 10).quads
+    }
+
     #[test]
     fn a_blob_becomes_a_box_grown_by_area_over_perimeter() {
         let chances = map_with(100, 60, (20, 20, 61, 31), 0.9);
-        let boxes = boxes_from_chances(&chances, 100, 60, &RULES, 10);
+        let boxes = quads(&chances);
         assert_eq!(boxes.len(), 1);
         // The blob's pixel centres span 40 by 10. Area 400, perimeter 100, so it grows by 5.6.
         let bounds = boxes[0].bounds();
@@ -289,7 +325,7 @@ mod tests {
     #[test]
     fn the_corners_come_out_top_left_first() {
         let chances = map_with(100, 60, (20, 20, 61, 31), 0.9);
-        let quad = boxes_from_chances(&chances, 100, 60, &RULES, 10)[0];
+        let quad = quads(&chances)[0];
         assert!(quad.corners[0].x < quad.corners[1].x && quad.corners[0].y < quad.corners[3].y);
         assert!(quad.corners[2].x > quad.corners[3].x && quad.corners[2].y > quad.corners[1].y);
     }
@@ -298,33 +334,34 @@ mod tests {
     fn weak_and_tiny_blobs_are_thrown_away() {
         // Above the pixel threshold but below the box threshold.
         let weak = map_with(100, 60, (20, 20, 61, 31), 0.3);
-        assert!(boxes_from_chances(&weak, 100, 60, &RULES, 10).is_empty());
+        assert!(quads(&weak).is_empty());
         // A speck whose short side is below three pixels.
         let speck = map_with(100, 60, (20, 20, 40, 22), 0.9);
-        assert!(boxes_from_chances(&speck, 100, 60, &RULES, 10).is_empty());
+        assert!(quads(&speck).is_empty());
         // Below the pixel threshold nothing is seen at all.
         let faint = map_with(100, 60, (20, 20, 61, 31), 0.1);
-        assert!(boxes_from_chances(&faint, 100, 60, &RULES, 10).is_empty());
+        assert!(quads(&faint).is_empty());
     }
 
     #[test]
     fn answers_that_are_not_numbers_make_no_boxes_and_no_trouble() {
         let mut chances = map_with(100, 60, (20, 20, 61, 31), f32::NAN);
-        assert!(boxes_from_chances(&chances, 100, 60, &RULES, 10).is_empty());
+        assert!(quads(&chances).is_empty());
         chances.iter_mut().for_each(|c| *c = f32::INFINITY);
         // Everything is text: one blob that is the whole map. It must not hang or panic.
-        assert!(boxes_from_chances(&chances, 100, 60, &RULES, 10).len() <= 1);
+        assert!(quads(&chances).len() <= 1);
         chances.iter_mut().for_each(|c| *c = f32::NEG_INFINITY);
-        assert!(boxes_from_chances(&chances, 100, 60, &RULES, 10).is_empty());
+        assert!(quads(&chances).is_empty());
     }
 
     #[test]
     fn a_map_of_the_wrong_length_makes_no_boxes() {
-        assert!(boxes_from_chances(&[0.9; 10], 4, 4, &RULES, 10).is_empty());
+        let boxes = boxes_from_chances(&[0.9; 10], 4, 4, &RULES, 10);
+        assert_eq!(boxes, Boxes::default());
     }
 
     #[test]
-    fn at_most_the_limit_of_blobs_are_looked_at() {
+    fn at_most_the_limit_of_blobs_are_looked_at_and_the_answer_says_so() {
         let mut chances = vec![0.0f32; 100 * 20];
         for n in 0..8 {
             for y in 5..15 {
@@ -333,8 +370,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(boxes_from_chances(&chances, 100, 20, &RULES, 100).len(), 8);
-        assert_eq!(boxes_from_chances(&chances, 100, 20, &RULES, 3).len(), 3);
+        for (limit, count, is_partial) in [(100, 8, false), (8, 8, false), (3, 3, true)] {
+            let boxes = boxes_from_chances(&chances, 100, 20, &RULES, limit);
+            assert_eq!((boxes.quads.len(), boxes.is_partial), (count, is_partial));
+        }
     }
 
     #[test]

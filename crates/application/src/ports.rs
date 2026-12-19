@@ -75,10 +75,20 @@ impl std::fmt::Debug for TextLine {
     }
 }
 
+/// What a reader made of one picture.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextReading {
+    /// In reading order. Each is one visual row, so cells that sit side by side are joined by
+    /// one space.
+    pub lines: Vec<TextLine>,
+    /// True when the reader knows that text is missing: the picture held more than it reads in
+    /// one go, or some part of it could not be read.
+    pub is_partial: bool,
+}
+
 pub trait TextReader {
-    /// Reads the Thai and English text in a picture. Lines come in reading order, and each is
-    /// one visual row, so cells that sit side by side are joined by one space.
-    fn read(&self, picture: &Picture) -> Result<Vec<TextLine>, PortError>;
+    /// Reads the Thai and English text in a picture. A picture without text gives no lines.
+    fn read(&self, picture: &Picture) -> Result<TextReading, PortError>;
 }
 
 /// One way of putting a picture, or a set of them, on the clipboard.
@@ -230,6 +240,13 @@ mod tests {
         };
         let shown = format!("{line:?}");
         assert!(shown.contains("10 characters"), "{shown}");
+        assert!(!shown.contains("secret") && !shown.contains("ลับ"));
+        let reading = TextReading {
+            lines: vec![line],
+            is_partial: true,
+        };
+        let shown = format!("{reading:?}");
+        assert!(shown.contains("is_partial: true"), "{shown}");
         assert!(!shown.contains("secret") && !shown.contains("ลับ"));
     }
 }
