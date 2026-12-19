@@ -16,7 +16,7 @@ use application::{
     ports::PortError,
 };
 use domain::{
-    document::{Document, Fit, Handle, MarkId, Swatch, TEXT_SIZE},
+    document::{Document, Fit, Handle, Mark, MarkId, PicRect, Swatch, TEXT_SIZE},
     geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
     motion::{self, Motion, mix},
     picture::Picture,
@@ -37,6 +37,34 @@ use plan::Plan;
 pub const MOST_TYPED: usize = 200;
 /// How far off a mark the pointer may be, in design units.
 const REACH: f32 = 8.0;
+/// What looks different after people did something.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Nothing,
+    /// Only these places of the window.
+    Parts(Vec<PxRect>),
+    Anything,
+}
+
+impl Change {
+    pub fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Nothing, only) | (only, Self::Nothing) => only,
+            (Self::Parts(mut parts), Self::Parts(more)) => {
+                parts.extend(more);
+                Self::Parts(parts)
+            }
+            _ => Self::Anything,
+        }
+    }
+}
+
+/// What a movement of the hand changes, as it is at one moment.
+enum InHand {
+    Mark(Mark),
+    Crop(PicRect),
+}
+
 /// Drawing may begin this far beside the picture, because people aim at its edge.
 const BESIDE: f32 = 24.0;
 /// Text that people type is never smaller than this on the screen, however small the picture.
@@ -466,13 +494,17 @@ impl Editor {
 
     /// What the pointer does between the bars, in pixels of the window. Answers whether anything looks
     /// different now.
-    pub fn hand(&mut self, what: Hand, at: PxPoint, constrain: bool, studio: &Studio) -> bool {
+    pub fn hand(&mut self, what: Hand, at: PxPoint, constrain: bool, studio: &Studio) -> Change {
         let held = self.held_mark();
         match what {
             Hand::Away => self.under = None,
             Hand::Over => self.under = self.look_under(at),
             Hand::Down => self.press(at, constrain, studio),
-            Hand::Drag => self.drag(at, constrain, studio),
+            Hand::Drag => {
+                let before = self.in_hand();
+                self.drag(at, constrain, studio);
+                return self.change_since(before);
+            }
             Hand::Up => {
                 self.let_go(studio);
                 self.under = self.look_under(at);
@@ -485,7 +517,33 @@ impl Editor {
             }
         }
         // The pointer passes over the picture all the time, so this has to cost nothing.
-        !matches!(what, Hand::Over | Hand::Away) || self.held_mark() != held
+        if matches!(what, Hand::Over | Hand::Away) && self.held_mark() == held {
+            Change::Nothing
+        } else {
+            Change::Anything
+        }
+    }
+
+    fn in_hand(&self) -> Option<InHand> {
+        let crop = self.editing.cropping().map(InHand::Crop);
+        crop.or_else(|| self.editing.in_hand().cloned().map(InHand::Mark))
+    }
+
+    /// What one step of a drag changed. The first one also changes buttons and hints.
+    fn change_since(&self, before: Option<InHand>) -> Change {
+        let density = self.document().density();
+        let (place, also) = match (before, self.in_hand()) {
+            (Some(InHand::Mark(old)), Some(InHand::Mark(new))) if old.id == new.id => {
+                (new.shape.change_since(&old.shape, density), None)
+            }
+            (Some(InHand::Crop(old)), Some(InHand::Crop(new))) => {
+                (old.union(new), Some(self.plan.measure()))
+            }
+            _ => return Change::Anything,
+        };
+        let place = self.box_on_window(place).inset(-look::GRIP);
+        let parts = [Some(place), also].into_iter().flatten();
+        Change::Parts(parts.map(|r| self.scale.rect_px(r)).collect())
     }
 
     fn look_under(&self, at: PxPoint) -> Option<Under> {

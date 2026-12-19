@@ -6,8 +6,8 @@
 
 use domain::{
     document::{
-        Document, DocumentError, Handle, History, MAX_RAW_STROKE_POINTS, MarkId, PicPoint, PicRect,
-        Shape, Stroke, Swatch, Text,
+        Document, DocumentError, Handle, History, MAX_RAW_STROKE_POINTS, Mark, MarkId, PicPoint,
+        PicRect, Shape, Stroke, Swatch, Text,
     },
     picture::Picture,
 };
@@ -126,6 +126,22 @@ impl Editing {
     /// Between a press and letting go.
     pub fn is_busy(&self) -> bool {
         self.grip.is_some()
+    }
+
+    /// The mark that people are drawing or moving, once it looks different from before.
+    pub fn in_hand(&self) -> Option<&Mark> {
+        let document = self.document();
+        match self.grip.as_ref()? {
+            Grip::Drawing { before, .. } => {
+                let drawn = document.marks().get(before.marks().len());
+                drawn.map(AsRef::as_ref)
+            }
+            Grip::Holding {
+                mark, moved: true, ..
+            } => document.mark(*mark),
+            Grip::Holding { moved: false, .. } => None,
+            Grip::Cropping { .. } => None,
+        }
     }
 
     pub fn can_undo(&self) -> bool {

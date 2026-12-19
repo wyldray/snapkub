@@ -1,8 +1,11 @@
 //! The points of a hand-drawn line, cleaned of noise and kept small.
 
-use std::sync::Arc;
+use std::{
+    f32::consts::{PI, TAU},
+    sync::Arc,
+};
 
-use super::geom::{PicPoint, PicRect, distance_to_segment};
+use super::geom::{PicPoint, PicRect};
 
 /// A mouse reports a point every millisecond or so; a stroke this long is a scribble, and one more point adds nothing.
 pub const MAX_RAW_STROKE_POINTS: usize = 5_000;
@@ -97,48 +100,124 @@ fn thin(points: Vec<PicPoint>) -> Vec<PicPoint> {
     points
 }
 
-/// Ramer-Douglas-Peucker with a stack instead of recursion, so a long stroke cannot overflow the call stack.
+/// Follows the line and keeps a point only where a straight line from the last kept one would miss
+/// something in between. What is kept of a line stays the same while the line grows, so it does not
+/// tremble while people draw, and every point costs the same.
 fn simplify(points: &[PicPoint], tolerance: f32) -> Vec<PicPoint> {
-    let mut keep = vec![false; points.len()];
-    if let Some(first) = keep.first_mut() {
-        *first = true;
-    }
-    if let Some(last) = keep.last_mut() {
-        *last = true;
-    }
-    let mut spans = vec![(0, points.len().saturating_sub(1))];
-    while let Some((first, last)) = spans.pop() {
-        let Some((far, distance)) = farthest(points, first, last) else {
-            continue;
-        };
-        if distance > tolerance {
-            if let Some(flag) = keep.get_mut(far) {
-                *flag = true;
-            }
-            spans.push((first, far));
-            spans.push((far, last));
+    let Some((first, rest)) = points.split_first() else {
+        return Vec::new();
+    };
+    let mut kept = vec![*first];
+    let mut last = *first;
+    let mut sight = Sight::from(last, tolerance);
+    for p in rest {
+        if !sight.holds(*p) {
+            kept.push(last);
+            sight = Sight::from(last, tolerance);
         }
+        sight.pass(*p);
+        last = *p;
     }
-    points
-        .iter()
-        .zip(&keep)
-        .filter_map(|(p, kept)| kept.then_some(*p))
-        .collect()
+    if !rest.is_empty() {
+        kept.push(last);
+    }
+    kept
 }
 
-/// The point between `first` and `last` that strays furthest from the straight line joining them.
-fn farthest(points: &[PicPoint], first: usize, last: usize) -> Option<(usize, f32)> {
-    let span = points.get(first..=last)?;
-    let (a, b) = (span.first()?, span.last()?);
-    span.iter()
-        .enumerate()
-        .map(|(i, p)| (first + i, distance_to_segment(*p, *a, *b)))
-        .max_by(|x, y| x.1.total_cmp(&y.1))
+/// Which way the line may go on from a kept point and still pass everything since then closely.
+struct Sight {
+    from: PicPoint,
+    tolerance: f32,
+    /// How far away the line has been.
+    reach: f32,
+    cone: Option<Cone>,
+}
+
+/// Angles in radians. The two sides are measured from the middle, so that they never jump at half a
+/// turn.
+struct Cone {
+    middle: f32,
+    left: f32,
+    right: f32,
+}
+
+impl Sight {
+    fn from(from: PicPoint, tolerance: f32) -> Self {
+        Self {
+            from,
+            tolerance,
+            reach: 0.0,
+            cone: None,
+        }
+    }
+
+    /// Whether a straight line to `p` misses nothing. A line that comes back has to keep the place
+    /// where it turned.
+    fn holds(&self, p: PicPoint) -> bool {
+        let away = self.from.distance(p);
+        if away + self.tolerance < self.reach {
+            return false;
+        }
+        self.cone.as_ref().is_none_or(|cone| {
+            let turn = cone.turn_to(self.heading(p));
+            away <= self.tolerance || (cone.left..=cone.right).contains(&turn)
+        })
+    }
+
+    fn pass(&mut self, p: PicPoint) {
+        let away = self.from.distance(p);
+        self.reach = self.reach.max(away);
+        // This close to the beginning every direction is right.
+        if away <= self.tolerance {
+            return;
+        }
+        let heading = self.heading(p);
+        let half = (self.tolerance / away).asin();
+        let cone = self.cone.get_or_insert(Cone {
+            middle: heading,
+            left: -half,
+            right: half,
+        });
+        let turn = cone.turn_to(heading);
+        cone.left = cone.left.max(turn - half);
+        cone.right = cone.right.min(turn + half);
+    }
+
+    fn heading(&self, p: PicPoint) -> f32 {
+        (p.y - self.from.y).atan2(p.x - self.from.x)
+    }
+}
+
+impl Cone {
+    /// From the middle to `heading`, the short way round.
+    fn turn_to(&self, heading: f32) -> f32 {
+        let turn = heading - self.middle;
+        if turn > PI {
+            turn - TAU
+        } else if turn < -PI {
+            turn + TAU
+        } else {
+            turn
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::geom::distance_to_segment, *};
+
+    /// A hand that draws loops, with the small steps and the shaking of a real one.
+    fn loops(count: usize) -> Vec<PicPoint> {
+        (0..count)
+            .map(|i| {
+                let (t, shake) = (i as f32 * 0.04, (i * 7 % 5) as f32 * 0.2);
+                pt(
+                    400.0 + 90.0 * t.cos() + 3.0 * t + shake,
+                    300.0 + 70.0 * (1.3 * t).sin(),
+                )
+            })
+            .collect()
+    }
 
     fn pt(x: f32, y: f32) -> PicPoint {
         PicPoint::new(x, y)
@@ -183,6 +262,33 @@ mod tests {
         let s = Stroke::new(&scribble).unwrap();
         assert!(s.points().len() <= MAX_STROKE_POINTS);
         assert!(s.points().len() >= 2);
+    }
+
+    #[test]
+    fn the_thinned_line_passes_everything_closely() {
+        let mut there_and_back: Vec<PicPoint> = (0..60).map(|i| pt(i as f32 * 3.0, 5.0)).collect();
+        there_and_back.extend((0..40).map(|i| pt(177.0 - i as f32 * 3.0, 5.2)));
+        for raw in [loops(900), there_and_back] {
+            let s = Stroke::new(&raw).unwrap();
+            assert!(s.points().len() < raw.len() / 2);
+            for p in &raw {
+                let near = |pair: &[PicPoint]| distance_to_segment(*p, pair[0], pair[1]);
+                let off = s.points().windows(2).map(near).fold(f32::MAX, f32::min);
+                assert!(off <= 2.0 * TOLERANCE, "{p:?} is {off} off");
+            }
+        }
+    }
+
+    #[test]
+    fn a_growing_line_keeps_what_it_had_but_its_end() {
+        let raw = loops(400);
+        let mut before = Stroke::new(&raw[..9]).unwrap();
+        for n in 10..=raw.len() {
+            let after = Stroke::new(&raw[..n]).unwrap();
+            let (_, had) = before.points().split_last().unwrap();
+            assert!(after.points().starts_with(had), "at {n}");
+            before = after;
+        }
     }
 
     #[test]

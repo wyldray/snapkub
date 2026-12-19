@@ -15,7 +15,7 @@ use platform::{
     screens::{pointer, work_area},
 };
 use ui::{
-    editor::{Done, Editor, EditorCommand, Home, MOST_TYPED, Want},
+    editor::{Change, Done, Editor, EditorCommand, Home, MOST_TYPED, Want},
     painter::Studio,
     panel::{Kit, Panel, PanelEvent, Stand, View},
 };
@@ -182,48 +182,52 @@ impl EditorWindow {
             return Vec::new();
         };
         let was_asking = self.is_asking();
-        let mut looks_new = false;
+        let mut change = Change::Nothing;
         let mut wants = Vec::new();
         for event in events {
-            let (is_new, want) = self.follow(event, &studio);
-            looks_new |= is_new;
+            let (more, want) = self.follow(event, &studio);
+            change = change.and(more);
             wants.extend(want.and_then(|want| self.help(want, &studio)));
         }
-        if looks_new {
-            self.show(was_asking);
+        match change {
+            Change::Nothing => {}
+            Change::Parts(parts) if !self.panel.view.needs_dress() => {
+                self.panel.refresh_parts(&parts);
+            }
+            _ => self.show(was_asking),
         }
         wants
     }
 
-    /// Answers whether anything looks different, and what is left to do.
+    /// Answers what looks different, and what is left to do.
     fn follow(
         &mut self,
         event: PanelEvent<EditorCommand>,
         studio: &Studio,
-    ) -> (bool, Option<Want>) {
+    ) -> (Change, Option<Want>) {
         let editor = &mut self.panel.view;
         match event {
-            PanelEvent::Chosen(command) => (true, editor.choose(command, studio)),
-            PanelEvent::Dismissed => (true, editor.escape()),
-            PanelEvent::Key(key) => (true, editor.key(key, studio)),
+            PanelEvent::Chosen(command) => (Change::Anything, editor.choose(command, studio)),
+            PanelEvent::Dismissed => (Change::Anything, editor.escape()),
+            PanelEvent::Key(key) => (Change::Anything, editor.key(key, studio)),
             PanelEvent::Typed(letter) => {
                 editor.type_words(letter.encode_utf8(&mut [0; 4]), studio);
-                (true, None)
+                (Change::Anything, None)
             }
             PanelEvent::Hand { what, at, shift } => {
-                let is_new = editor.hand(what, at, shift, studio);
+                let change = editor.hand(what, at, shift, studio);
                 self.pointer = at;
                 let cursor = self.panel.view.cursor(at);
                 self.panel.set_cursor(cursor);
-                (is_new, None)
+                (change, None)
             }
             PanelEvent::Moved => {
                 if !self.panel.is_carried() {
                     self.settle(false);
                 }
-                (false, None)
+                (Change::Nothing, None)
             }
-            _ => (false, None),
+            _ => (Change::Nothing, None),
         }
     }
 

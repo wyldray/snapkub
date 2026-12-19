@@ -38,7 +38,7 @@ const FAINT: f32 = 0.4;
 const ICON: f32 = 22.0;
 const TOOL_ICON: f32 = 24.0;
 const SWATCH: f32 = 28.0;
-const GRIP: f32 = 10.0;
+pub(super) const GRIP: f32 = 10.0;
 const CROP_LINE: f32 = 2.5;
 const CROP_DASH: [f32; 2] = [8.0, 6.0];
 
@@ -410,7 +410,7 @@ impl Editor {
         }
     }
 
-    fn box_on_window(&self, r: PicRect) -> DipRect {
+    pub(super) fn box_on_window(&self, r: PicRect) -> DipRect {
         let a = self.on_window(PicPoint::new(r.left, r.top));
         let b = self.on_window(PicPoint::new(r.right, r.bottom));
         DipRect::new(a.x, a.y, b.x - a.x, b.y - a.y)

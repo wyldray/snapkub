@@ -4,7 +4,7 @@
 use std::{cell::RefCell, mem::ManuallyDrop, rc::Rc};
 
 use application::ports::PortError;
-use domain::geometry::{DipPoint, DipRect, PxPoint, Scale};
+use domain::geometry::{DipPoint, DipRect, PxPoint, PxRect, Scale};
 use platform::dib::Dib;
 use windows::{
     Win32::{
@@ -204,32 +204,45 @@ impl Studio {
     /// Draws on `dib` with the design's zero point at `origin`.
     pub fn paint(
         &self,
-        // Nobody may read the pixels while they are being drawn.
         dib: &mut Dib,
         scale: Scale,
         origin: PxPoint,
         draw: impl FnOnce(&Painter),
     ) -> Result<(), PortError> {
         let size = dib.size();
-        let all = RECT {
-            left: 0,
-            top: 0,
-            right: size.w,
-            bottom: size.h,
+        let all = PxRect::new(0, 0, size.w, size.h);
+        self.paint_part(dib, all, scale, origin, draw)
+    }
+
+    /// As `paint`, but only `part` of the bitmap changes, and only its size costs time.
+    pub fn paint_part(
+        &self,
+        // Nobody may read the pixels while they are being drawn.
+        dib: &mut Dib,
+        part: PxRect,
+        scale: Scale,
+        origin: PxPoint,
+        draw: impl FnOnce(&Painter),
+    ) -> Result<(), PortError> {
+        let place = RECT {
+            left: part.x,
+            top: part.y,
+            right: part.right(),
+            bottom: part.bottom(),
         };
         let dpi = 96.0 * scale.factor();
         // SAFETY: the bitmap outlives the drawing, which ends before this returns.
         let drawn = unsafe {
             self.target
-                .BindDC(dib.dc(), &all)
+                .BindDC(dib.dc(), &place)
                 .map_err(failed("bind bitmap"))?;
             self.target.SetDpi(dpi, dpi);
             self.target
                 .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             self.target.BeginDraw();
             self.target.SetTransform(&Matrix3x2::translation(
-                scale.dip(origin.x),
-                scale.dip(origin.y),
+                scale.dip(origin.x - part.x),
+                scale.dip(origin.y - part.y),
             ));
             draw(&Painter { studio: self });
             self.target.EndDraw(None, None)

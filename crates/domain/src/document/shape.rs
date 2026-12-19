@@ -117,6 +117,33 @@ impl Shape {
         }
     }
 
+    /// Where the mark can look different from a moment ago, when it was `before`. Repaint only this.
+    /// Of a line that grew, this is the end and not the whole line.
+    pub fn change_since(&self, before: &Self, density: f32) -> PicRect {
+        let whole = self
+            .outer_bounds(density)
+            .union(before.outer_bounds(density));
+        if self.colour() != before.colour() {
+            return whole;
+        }
+        let (old, new) = match (before, self) {
+            (Self::Pen { stroke: old, .. }, Self::Pen { stroke: new, .. })
+            | (Self::Highlighter { stroke: old, .. }, Self::Highlighter { stroke: new, .. }) => {
+                (old.points(), new.points())
+            }
+            _ => return whole,
+        };
+        let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        // Where the lines part, the last point they share changes from an end to a corner.
+        let parting = same.saturating_sub(1);
+        let ends = old.iter().skip(parting).chain(new.iter().skip(parting));
+        ends.map(|p| PicRect::between(*p, *p))
+            .reduce(PicRect::union)
+            .map_or(whole, |end| {
+                end.grow(self.half_width(density) + ANTIALIAS_MARGIN)
+            })
+    }
+
     /// Whether a point, give or take `tolerance`, is on the mark. Open spaces inside frames are not.
     pub fn is_under(&self, p: PicPoint, tolerance: f32, density: f32) -> bool {
         match self {

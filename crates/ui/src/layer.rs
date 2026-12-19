@@ -11,14 +11,14 @@ use platform::{
 };
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION},
         UI::WindowsAndMessaging::{
             HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
             SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-            ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
-            WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-            WS_EX_TRANSPARENT, WS_POPUP,
+            ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect,
+            WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::w,
@@ -139,7 +139,7 @@ impl Layer {
     /// Shows `picture`, stretched to fill `place`. Windows keeps its own copy of it.
     pub fn show(&self, picture: &Dib, place: PxRect, opacity: f32) -> Result<(), PortError> {
         if place.size() == picture.size() {
-            return self.put(picture, place.origin(), opacity);
+            return self.put(picture, place.origin(), opacity, None);
         }
         self.show_pixels(picture.argb(), picture.size(), place, opacity)
     }
@@ -154,10 +154,22 @@ impl Layer {
     ) -> Result<(), PortError> {
         let mut dib = Dib::new(place.size())?;
         stretch(pixels, size, dib.argb_mut(), place.size());
-        self.put(&dib, place.origin(), opacity)
+        self.put(&dib, place.origin(), opacity, None)
     }
 
-    fn put(&self, picture: &Dib, corner: PxPoint, opacity: f32) -> Result<(), PortError> {
+    /// Shows a picture that differs from the last one only in `part`. It has the same size and stays
+    /// where it is.
+    pub fn show_part(&self, picture: &Dib, corner: PxPoint, part: PxRect) -> Result<(), PortError> {
+        self.put(picture, corner, 1.0, Some(part))
+    }
+
+    fn put(
+        &self,
+        picture: &Dib,
+        corner: PxPoint,
+        opacity: f32,
+        part: Option<PxRect>,
+    ) -> Result<(), PortError> {
         let size = picture.size();
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -165,30 +177,41 @@ impl Layer {
             AlphaFormat: AC_SRC_ALPHA as u8,
             ..Default::default()
         };
+        let (corner, from) = (
+            POINT {
+                x: corner.x,
+                y: corner.y,
+            },
+            POINT::default(),
+        );
+        let size = SIZE {
+            cx: size.w,
+            cy: size.h,
+        };
+        let part = part.map(|r| RECT {
+            left: r.x,
+            top: r.y,
+            right: r.right(),
+            bottom: r.bottom(),
+        });
+        let update = UPDATELAYEREDWINDOWINFO {
+            cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            pptDst: &corner,
+            psize: &size,
+            hdcSrc: picture.dc(),
+            pptSrc: &from,
+            pblend: &blend,
+            dwFlags: ULW_ALPHA,
+            prcDirty: part.as_ref().map_or(std::ptr::null(), |r| r),
+            ..Default::default()
+        };
         // SAFETY: every pointer is to a local, and the bitmap lives until the call returns.
-        unsafe {
-            UpdateLayeredWindow(
-                self.handle(),
-                None,
-                Some(&POINT {
-                    x: corner.x,
-                    y: corner.y,
-                }),
-                Some(&SIZE {
-                    cx: size.w,
-                    cy: size.h,
-                }),
-                Some(picture.dc()),
-                Some(&POINT::default()),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            )
-        }
-        .map_err(|e| PortError::System {
-            what: "show window",
-            code: e.code().0,
-        })
+        unsafe { UpdateLayeredWindowIndirect(self.handle(), &update) }
+            .ok()
+            .map_err(|e| PortError::System {
+                what: "show window",
+                code: e.code().0,
+            })
     }
 }
 

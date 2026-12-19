@@ -24,6 +24,16 @@ impl Surface<'_> {
             .unwrap_or(&mut [])
     }
 
+    /// Takes away everything inside `part`.
+    pub fn clear(&mut self, part: PxRect) {
+        let Some(part) = part.intersect(self.bounds()) else {
+            return;
+        };
+        for y in part.y..part.bottom() {
+            self.span(part.x, y, part.w).fill(0);
+        }
+    }
+
     /// Lays `top` at `at`, seen at `opacity`, and only inside `clip`.
     pub fn lay(&mut self, top: &[u32], size: PxSize, at: PxPoint, clip: PxRect, opacity: f32) {
         let share = (opacity.clamp(0.0, 1.0) * 256.0) as u32;

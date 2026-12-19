@@ -20,6 +20,8 @@ use crate::{
 pub struct Stage<'a> {
     studio: &'a Studio,
     dib: &'a mut Dib,
+    /// Nothing changes outside this.
+    part: PxRect,
     scale: Scale,
     theme: Theme,
 }
@@ -55,6 +57,7 @@ impl Stage<'_> {
         let mut dib = Dib::new(self.scale.size_px(size))?;
         draw(&mut Stage {
             studio: self.studio,
+            part: whole(&dib),
             dib: &mut dib,
             scale: self.scale,
             theme: self.theme,
@@ -64,12 +67,13 @@ impl Stage<'_> {
 
     pub fn paint(&mut self, draw: impl FnOnce(&Painter)) -> Result<(), PortError> {
         self.studio
-            .paint(self.dib, self.scale, PxPoint::default(), draw)
+            .paint_part(self.dib, self.part, self.scale, PxPoint::default(), draw)
     }
 
     /// Takes away everything that was drawn before.
     pub fn clear(&mut self) {
-        self.dib.argb_mut().fill(0);
+        let part = self.part;
+        self.surface().clear(part);
     }
 
     /// Pours a pane over what is already there. Nothing changes outside `clip`.
@@ -105,7 +109,9 @@ impl Stage<'_> {
 
     /// As `picture`, with round corners.
     pub fn round_picture(&mut self, picture: &Picture, at: PxPoint, clip: DipRect, radius: f32) {
-        let clip = self.px(clip);
+        let Some(clip) = self.px(clip).intersect(self.part) else {
+            return;
+        };
         let radius = radius * self.scale.factor();
         self.surface()
             .lay_round(picture.argb(), picture.size(), at, clip, radius);
@@ -114,9 +120,10 @@ impl Stage<'_> {
     fn gloss(&mut self, r: DipRect, radius: f32) {
         let place = self.px(r);
         let gloss = Gloss::new(radius, self.scale, place.size());
-        let size = self.dib.size();
-        let all = PxRect::new(0, 0, size.w, size.h);
-        self.lay(&gloss.render(), gloss.outer().offset(place.x, place.y), all);
+        let outer = gloss.outer().offset(place.x, place.y);
+        if outer.intersect(self.part).is_some() {
+            self.lay(&gloss.render(), outer, self.part);
+        }
     }
 
     fn surface(&mut self) -> Surface<'_> {
@@ -128,13 +135,20 @@ impl Stage<'_> {
     }
 
     fn lay(&mut self, top: &[u32], place: PxRect, clip: PxRect) {
-        self.surface()
-            .lay(top, place.size(), place.origin(), clip, 1.0);
+        if let Some(clip) = clip.intersect(self.part) {
+            self.surface()
+                .lay(top, place.size(), place.origin(), clip, 1.0);
+        }
     }
 
     pub fn px(&self, r: DipRect) -> PxRect {
         self.scale.rect_px(r)
     }
+}
+
+fn whole(dib: &Dib) -> PxRect {
+    let size = dib.size();
+    PxRect::new(0, 0, size.w, size.h)
 }
 
 /// How the buttons look at this moment.
@@ -211,6 +225,7 @@ impl Face {
         if let Some(base) = &mut self.base {
             view.dress(&mut Stage {
                 studio,
+                part: whole(base),
                 dib: base,
                 scale: self.scale,
                 theme: self.theme,
@@ -251,15 +266,32 @@ impl Face {
         view: &V,
         touch: Touch,
     ) -> Result<(), PortError> {
+        let all = PxRect::new(0, 0, self.size.w, self.size.h);
+        self.draw_part(studio, view, touch, all)
+    }
+
+    /// As `draw`, when nothing outside `part` looks different from the last time.
+    pub fn draw_part<V: View>(
+        &mut self,
+        studio: &Studio,
+        view: &V,
+        touch: Touch,
+        part: PxRect,
+    ) -> Result<(), PortError> {
         let controls = view.controls();
         let Some(base) = self.base.as_ref().filter(|_| !view.is_finished()) else {
             return Ok(());
         };
-        let mut frame = match self.frame.take() {
-            Some(frame) => frame,
-            None => Dib::new(self.size)?,
+        let all = whole(base);
+        let (mut frame, part) = match self.frame.take() {
+            Some(frame) => (frame, part.intersect(all)),
+            None => (Dib::new(self.size)?, Some(all)),
         };
-        frame.argb_mut().copy_from_slice(base.argb());
+        let Some(part) = part else {
+            self.frame = Some(frame);
+            return Ok(());
+        };
+        copy_part(base, &mut frame, part);
         let size = |i: usize| {
             let down = if touch.pressed == Some(i) {
                 touch.down
@@ -272,6 +304,7 @@ impl Face {
         let mut stage = Stage {
             studio,
             dib: &mut frame,
+            part,
             scale: self.scale,
             theme,
         };
@@ -312,6 +345,17 @@ impl Face {
         });
         self.frame = Some(frame);
         done
+    }
+}
+
+/// Both bitmaps have the same size, and `part` lies within it.
+fn copy_part(from: &Dib, to: &mut Dib, part: PxRect) {
+    let width = from.size().w as usize;
+    let rows = part.y as usize * width..part.bottom() as usize * width;
+    let span = part.x as usize..part.right() as usize;
+    let to = to.argb_mut()[rows.clone()].chunks_exact_mut(width);
+    for (to, from) in to.zip(from.argb()[rows].chunks_exact(width)) {
+        to[span.clone()].copy_from_slice(&from[span.clone()]);
     }
 }
 

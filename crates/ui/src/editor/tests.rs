@@ -3,7 +3,11 @@ use std::time::Duration;
 use domain::{document::Shape, picture::Picture};
 
 use super::*;
-use crate::panel::View;
+use crate::{
+    face::{Face, Touch},
+    panel::View,
+    theme::Theme,
+};
 
 const DPI: u32 = 144;
 const FREE: PxSize = PxSize::new(2560, 1368);
@@ -292,7 +296,111 @@ fn the_pointer_tells_what_a_press_would_do() {
         (desk.editor.cursor(at), changed)
     };
     assert_eq!(over(500, 50).0, Cursor::Cross);
-    assert_eq!(over(501, 50), (Cursor::Cross, false));
+    assert_eq!(over(501, 50), (Cursor::Cross, Change::Nothing));
     assert_eq!(over(200, 150).0, Cursor::Move);
     assert_eq!(over(-300, 50).0, Cursor::Arrow);
+}
+
+/// Drags over many steps and draws only what the editor says has changed. After each step the window
+/// has to look as if all of it had been drawn again.
+fn follow_a_drag(desk: &mut Desk, face: &mut Face, stops: &[(i32, i32)]) {
+    let sheet = desk.editor.sheet_place();
+    let at = |(x, y): (i32, i32)| PxPoint::new(sheet.x + x, sheet.y + y);
+    let touch = Touch::default();
+    let (first, rest) = stops.split_first().unwrap();
+    desk.editor
+        .hand(Hand::Over, at(*first), false, &desk.studio);
+    desk.editor
+        .hand(Hand::Down, at(*first), false, &desk.studio);
+    if desk.editor.needs_dress() {
+        face.dress(&desk.studio, &desk.editor);
+    }
+    face.draw(&desk.studio, &desk.editor, touch).unwrap();
+    let mut steps_in_parts = 0;
+    for stop in rest {
+        let change = desk.editor.hand(Hand::Drag, at(*stop), false, &desk.studio);
+        if desk.editor.needs_dress() {
+            face.dress(&desk.studio, &desk.editor);
+        }
+        match change {
+            Change::Parts(parts) => {
+                steps_in_parts += 1;
+                for part in parts {
+                    face.draw_part(&desk.studio, &desk.editor, touch, part)
+                        .unwrap();
+                }
+            }
+            _ => face.draw(&desk.studio, &desk.editor, touch).unwrap(),
+        }
+        let in_parts = face.front().unwrap().argb().to_vec();
+        face.draw(&desk.studio, &desk.editor, touch).unwrap();
+        let whole = face.front().unwrap().argb();
+        // The renderer rounds soft edges a little differently when its canvas begins elsewhere.
+        let far = |(a, b): (&u32, &u32)| {
+            let apart = a.to_le_bytes().into_iter().zip(b.to_le_bytes());
+            apart.map(|(a, b)| a.abs_diff(b)).max() > Some(32)
+        };
+        let tool = desk.editor.editing.tool();
+        assert!(!in_parts.iter().zip(whole).any(far), "{stop:?} {tool:?}");
+    }
+    // The first step may change buttons too, and then it takes everything.
+    assert!(steps_in_parts + 1 >= rest.len());
+    desk.editor
+        .hand(Hand::Up, at(*rest.last().unwrap()), false, &desk.studio);
+    face.draw(&desk.studio, &desk.editor, touch).unwrap();
+}
+
+#[test]
+fn drawing_only_what_changed_looks_like_drawing_everything() {
+    let mut desk = Desk::new(Home::Clipboard);
+    let scale = Scale::from_dpi(DPI);
+    let mut face = Face::new(&desk.studio, &desk.editor, Theme::LIGHT, scale, &[]).unwrap();
+    let there = [
+        (60, 60),
+        (200, 90),
+        (330, 250),
+        (300, 70),
+        (120, 180),
+        (90, 301),
+    ];
+    for backdrop in [false, true] {
+        if backdrop {
+            desk.choose(EditorCommand::Backdrop);
+        }
+        for tool in [
+            Tool::Pen,
+            Tool::Highlighter,
+            Tool::Arrow,
+            Tool::Frame,
+            Tool::Cover,
+        ] {
+            desk.tool(tool);
+            follow_a_drag(&mut desk, &mut face, &there);
+        }
+        // Carry the cover, then draw one that flips over to the other side.
+        follow_a_drag(&mut desk, &mut face, &[(80, 200), (140, 190), (210, 160)]);
+        follow_a_drag(&mut desk, &mut face, &[(450, 90), (490, 160), (400, 60)]);
+        desk.tool(Tool::Crop);
+        follow_a_drag(&mut desk, &mut face, &there);
+        // What is left is too narrow for the next round.
+        desk.choose(EditorCommand::Undo);
+    }
+}
+
+#[test]
+fn a_growing_line_is_redrawn_only_at_its_end() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Pen);
+    let sheet = desk.editor.sheet_place();
+    let mut last = Change::Nothing;
+    for (what, x) in [(Hand::Down, 10), (Hand::Drag, 300), (Hand::Drag, 310)] {
+        // Not straight on, or the line would be one longer piece.
+        let at = PxPoint::new(sheet.x + x, sheet.y + 100 + x % 100);
+        last = desk.editor.hand(what, at, false, &desk.studio);
+    }
+    let is_small = |r: &PxRect| r.w < 100 && r.h < 100;
+    assert!(
+        matches!(&last, Change::Parts(parts) if parts.iter().all(is_small)),
+        "{last:?}"
+    );
 }

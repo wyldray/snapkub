@@ -295,6 +295,16 @@ pub struct Panel<V: View> {
     pouring: Duration,
     grip: Option<Grip<V::Command>>,
     stale: bool,
+    /// What looks different while not everything is stale. These never overlap.
+    stale_parts: Vec<PxRect>,
+}
+
+/// Adds a place. Places that overlap become one, so that nothing is drawn twice.
+fn join(places: &mut Vec<PxRect>, mut place: PxRect) {
+    while let Some(i) = places.iter().position(|p| p.intersect(place).is_some()) {
+        place = place.union(places.swap_remove(i));
+    }
+    places.push(place);
 }
 
 impl<V: View> Panel<V> {
@@ -368,6 +378,7 @@ impl<V: View> Panel<V> {
             pouring: Duration::ZERO,
             grip: None,
             stale: true,
+            stale_parts: Vec::new(),
         };
         panel.tick(Instant::now())?;
         panel.shade.reveal();
@@ -439,6 +450,7 @@ impl<V: View> Panel<V> {
     pub fn is_still(&self) -> bool {
         self.phase == Phase::Open
             && !self.stale
+            && self.stale_parts.is_empty()
             && !self.is_pointed()
             && self.press.is_none()
             && self.tip.is_none()
@@ -483,6 +495,13 @@ impl<V: View> Panel<V> {
             .focus
             .unwrap_or(self.focus)
             .min(controls.len().saturating_sub(1));
+    }
+
+    /// As `refresh`, when only `parts` look different and no button does.
+    pub fn refresh_parts(&mut self, parts: &[PxRect]) {
+        for part in parts {
+            join(&mut self.stale_parts, *part);
+        }
     }
 
     /// As `refresh`, after a change to what `dress` draws.
@@ -901,6 +920,10 @@ impl<V: View> Panel<V> {
         if self.phase == Phase::Closed {
             return Ok(Next::Wait);
         }
+        let parts = std::mem::take(&mut self.stale_parts);
+        if !parts.is_empty() && (moving || self.face.is_resting()) {
+            self.stale = true;
+        }
         if self.stale || pressing {
             if self.face.is_resting() {
                 self.pour_again();
@@ -911,12 +934,29 @@ impl<V: View> Panel<V> {
         if self.stale || pressing || moving {
             self.present(pose, moving)?;
             self.stale = false;
+        } else {
+            self.present_parts(&parts)?;
         }
         Ok(if pressing || moving {
             Next::Frame
         } else {
             self.step_tip(now)
         })
+    }
+
+    fn present_parts(&mut self, parts: &[PxRect]) -> Result<(), PortError> {
+        let Some(all) = parts.iter().copied().reduce(PxRect::union) else {
+            return Ok(());
+        };
+        let studio = self.kit.studio()?;
+        for part in parts {
+            self.face
+                .draw_part(&studio, &self.view, self.touch, *part)?;
+        }
+        match self.face.front() {
+            Some(front) => self.layer.show_part(front, self.shown.origin(), all),
+            None => Ok(()),
+        }
     }
 
     fn step_press(&mut self, now: Instant, calm: bool) -> bool {
