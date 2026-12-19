@@ -67,6 +67,19 @@ pub fn up_from(spot: PxPoint, size: DipSize) -> Option<Stand> {
     })
 }
 
+/// The most height, in design units, that a window may have on the screen where `spot` is, which
+/// is the lower right corner of what stands there. Without a spot it is the screen people look at.
+pub fn height_room(spot: Option<PxPoint>) -> Option<f32> {
+    let near = spot.map_or_else(pointer, |spot| PxPoint::new(spot.x - 1, spot.y - 1));
+    let (free, scale) = work_area(near)?;
+    Some(room_in(free, scale))
+}
+
+/// What the taskbar leaves, less the free space at both edges.
+fn room_in(free: PxRect, scale: Scale) -> f32 {
+    (scale.dip(free.h) - 2.0 * CORNER_ROOM).max(0.0)
+}
+
 fn menu_corner(icon: PxRect, size: DipSize, free: PxRect, scale: Scale) -> PxPoint {
     let size = scale.size_px(size);
     let margin = scale.px(MARGIN);
@@ -83,9 +96,40 @@ fn menu_corner(icon: PxRect, size: DipSize, free: PxRect, scale: Scale) -> PxPoi
 
 #[cfg(test)]
 mod tests {
+    use domain::{
+        geometry::PxSize,
+        picture_set::{MAX_PICTURES, PictureSet},
+    };
+    use ui::{panel::View, set_board::SetBoard};
+
     use super::*;
 
     const SIZE: DipSize = DipSize { w: 288.0, h: 222.0 };
+
+    #[test]
+    fn a_full_board_fits_on_small_screens_with_its_main_button() {
+        // 1080p at 200%, 768 lines at 125% and at 100%, each with the taskbar below.
+        let cases = [
+            (PxRect::new(0, 0, 1920, 1000), Scale::from_dpi(192)),
+            (PxRect::new(0, 0, 1366, 718), Scale::from_dpi(120)),
+            (PxRect::new(0, 0, 1024, 728), Scale::from_dpi(96)),
+        ];
+        let mut set = PictureSet::new();
+        for _ in 0..MAX_PICTURES {
+            set.add(PxSize::new(10, 10)).unwrap();
+        }
+        for (free, scale) in cases {
+            let mut board = SetBoard::new("PrtScn".into());
+            board.show(set.items().iter().map(|item| (item.id, None)));
+            board.set_room(room_in(free, scale));
+            let size = scale.size_px(board.size());
+            // Standing with its lower right corner at the corner of the screen, as `up_from` does.
+            let corner = PxPoint::new(free.right(), free.bottom());
+            let place = PxRect::new(corner.x - size.w, corner.y - size.h, size.w, size.h);
+            let place = place.kept_in(free);
+            assert_eq!(place.intersect(free), Some(place), "{free:?}");
+        }
+    }
 
     #[test]
     fn the_menu_stays_on_the_free_part_of_its_screen() {

@@ -227,6 +227,20 @@ fn sets(studio: &Studio, dir: &Path) {
         let name = name.replace("board", "bar");
         shot(studio, dir, &name, &bar, dark, dpi, Touch::default());
     }
+    // A low screen: the pictures give way and the main button stays on it.
+    let mut board = SetBoard::new("PrtScn".into());
+    board.show(pictures.iter().cloned());
+    board.is_copied = true;
+    board.set_room(460.0);
+    shot(
+        studio,
+        dir,
+        "set-board-low",
+        &board,
+        false,
+        144,
+        Touch::default(),
+    );
     let mut board = SetBoard::new("Ctrl + Shift + S".into());
     board.show(pictures.iter().cloned());
     board.is_copied = true;

@@ -87,8 +87,9 @@ impl SetCorner {
             board.raise();
             return Ok(());
         }
-        let view = board_of(pictures, &self.hotkey);
+        let mut view = board_of(pictures, &self.hotkey);
         let near = self.bar.as_ref().map(Panel::place);
+        view.set_room(self.room(near));
         let stand = Stand {
             keyboard: Keyboard::AtOnce,
             ..self.stand(view.size(), near)?
@@ -111,10 +112,19 @@ impl SetCorner {
         Panel::open(view, self.kit.clone(), stand)
     }
 
+    /// Where people moved it to, or else where the other one is.
+    fn spot(&self, near: Option<PxRect>) -> Option<PxPoint> {
+        self.spot.or(near.map(lower_right))
+    }
+
+    /// The height that the screen leaves for the board where it will stand.
+    fn room(&self, near: Option<PxRect>) -> f32 {
+        placing::height_room(self.spot(near)).unwrap_or(f32::INFINITY)
+    }
+
     /// Where people moved it to, or else where the other one is, or else in the corner.
     fn stand(&self, size: DipSize, near: Option<PxRect>) -> Result<Stand, PortError> {
-        let spot = self.spot.or(near.map(lower_right));
-        let stand = match spot {
+        let stand = match self.spot(near) {
             Some(spot) => placing::up_from(spot, size),
             None => placing::in_the_corner(size),
         };
@@ -202,7 +212,10 @@ impl SetCorner {
             return;
         };
         if board.events(pictures, asks) {
-            self.spot = Some(lower_right(board.place()));
+            let spot = lower_right(board.place());
+            self.spot = Some(spot);
+            // Another screen may leave another height.
+            board.fit_to(placing::height_room(Some(spot)));
         }
         if !board.is_closing() {
             board.look_at(pictures);
