@@ -156,6 +156,17 @@ impl Bench {
         self.card = opened.ok();
     }
 
+    /// The picture left its set, so its card looks like the card of a picture that was alone.
+    fn show_card_alone(&mut self) {
+        let copied = self.pictures.copied();
+        let picture = self.pictures.latest().and_then(|l| l.picture().ok());
+        match (&mut self.card, picture) {
+            (Some(card), Some(picture)) => card.leave_set(&picture, copied),
+            (Some(card), None) => card.show_copied(copied),
+            (None, _) => {}
+        }
+    }
+
     pub fn clipboard_taken(&mut self) {
         let copied = self.pictures.copied();
         if let Some(card) = &mut self.card {
@@ -248,7 +259,7 @@ impl Bench {
             },
             CardCommand::Alone => {
                 self.pictures.leave_out_latest();
-                self.clipboard_taken();
+                self.show_card_alone();
             }
             CardCommand::CopyAgain => {
                 self.pictures.copy_latest();

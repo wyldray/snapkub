@@ -98,6 +98,19 @@ impl CardWindow {
         }
     }
 
+    /// The picture left its set. The card is drawn again as the card of a picture that stood
+    /// alone, in the same place and at the same size.
+    pub fn leave_set(&mut self, picture: &Picture, copied: Copied) {
+        let scale = self.panel.scale();
+        if self.panel.view.leave_set(picture, scale).is_err() {
+            // The card keeps its old look, but its status is still true.
+            return self.show_copied(copied);
+        }
+        self.panel.view.copied = copied;
+        // A failed redraw leaves the last picture standing; the next change tries again.
+        let _ = self.panel.redress();
+    }
+
     /// The picture was saved. Nothing is left to do here, so the card soon goes.
     pub fn show_saved(&mut self) {
         self.saved = Some(Instant::now());
