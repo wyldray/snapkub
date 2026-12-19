@@ -1,37 +1,58 @@
-//! Pastes a picture for real, but on a window station of our own: that has its own clipboard, so the
-//! one people are using stays as it is.
+//! Pastes for real, but on a window station of our own: that has its own clipboard, so the one
+//! people are using stays as it is. The station belongs to the whole process, so everything that
+//! needs it is one test, run on one thread, with other programs played by short-lived threads.
 #![allow(clippy::unwrap_used, clippy::undocumented_unsafe_blocks)]
 
-use std::{rc::Rc, slice, sync::mpsc, thread, time::Duration};
+use std::{
+    cell::RefCell,
+    fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+    slice,
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 use application::{
-    ports::{ClipboardWriter, PictureCodec},
+    collect::Collect,
+    ports::{Badge, ClipboardWriter, Format, Offered, PictureCodec, PortError, Rendered},
+    set_offer::SetOffer,
     shelf::Shelf,
 };
-use domain::{geometry::PxSize, picture::Picture};
+use domain::{
+    geometry::{PxPoint, PxSize},
+    picture::Picture,
+    stack::{self, GROUND, LINE, Metrics},
+};
 use platform::{
     codec::PngCodec,
     event_loop::{self, Next},
-    host::Host,
+    host::{Host, HostEvent},
+    set_store::SetFolder,
 };
 use windows::{
     Win32::{
-        Foundation::{GENERIC_ALL, HGLOBAL},
+        Foundation::{GENERIC_ALL, HANDLE, HGLOBAL},
         System::{
             DataExchange::{
-                CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-                RegisterClipboardFormatW,
+                CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+                IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+                SetClipboardData,
             },
-            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
-            Ole::CF_DIB,
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
+            Ole::{CF_DIB, CF_HDROP, CF_TEXT},
             StationsAndDesktops::{
                 CreateDesktopW, CreateWindowStationW, DESKTOP_CONTROL_FLAGS, HDESK,
                 SetProcessWindowStation, SetThreadDesktop,
             },
         },
+        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP},
     },
     core::{PCWSTR, w},
 };
+
+const DPI: u32 = 96;
 
 fn own_station() -> HDESK {
     unsafe {
@@ -51,9 +72,16 @@ fn own_station() -> HDESK {
     }
 }
 
-fn picture() -> Picture {
-    let argb = (0..7 * 5).map(|i| 0xff00_0000 | (i * 7_654_321)).collect();
-    Picture::new(PxSize::new(7, 5), argb).unwrap()
+/// A picture whose pixels tell its number and its place: no two of them are the same.
+fn picture(n: u32, w: i32, h: i32) -> Picture {
+    let argb = (0..(w * h) as u32)
+        .map(|i| 0xff00_0000 | ((n * 0x30_0000 + i * 0x1_0305) & 0x00ff_ffff))
+        .collect();
+    Picture::new(PxSize::new(w, h), argb).unwrap()
+}
+
+fn pictures() -> Vec<Picture> {
+    vec![picture(1, 7, 5), picture(2, 6, 4), picture(3, 5, 3)]
 }
 
 fn format(name: PCWSTR) -> u32 {
@@ -76,8 +104,84 @@ fn paste(format: u32) -> Option<Vec<u8>> {
     }
 }
 
-fn check(png: Option<Vec<u8>>, bitmap: Option<Vec<u8>>) {
-    let wanted = picture();
+/// Every format on the clipboard, in the order they were put there.
+fn listed() -> Vec<u32> {
+    unsafe {
+        OpenClipboard(None).unwrap();
+        let (mut all, mut at) = (Vec::new(), 0);
+        loop {
+            at = EnumClipboardFormats(at);
+            if at == 0 {
+                break;
+            }
+            all.push(at);
+        }
+        CloseClipboard().unwrap();
+        all
+    }
+}
+
+fn is_there(format: u32) -> bool {
+    unsafe { IsClipboardFormatAvailable(format) }.is_ok()
+}
+
+/// Plays another program on its own thread while this one answers Windows' requests for data.
+fn as_another_program<T: Send + 'static>(
+    desktop: isize,
+    host: &Host,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (send, receive) = mpsc::channel();
+    let waker = host.waker();
+    thread::spawn(move || {
+        unsafe { SetThreadDesktop(HDESK(desktop as *mut _)).unwrap() };
+        send.send(work()).unwrap();
+        waker.wake();
+    });
+    let mut got = None;
+    let mut turns = 0;
+    event_loop::run(|| {
+        got = receive.try_recv().ok();
+        turns += 1;
+        if got.is_some() || turns > 400 {
+            Next::Quit
+        } else {
+            Next::WaitFor(Duration::from_millis(20))
+        }
+    });
+    got.unwrap()
+}
+
+/// What was pasted, format by format.
+struct Pasted {
+    rich: Option<Vec<u8>>,
+    html: Option<Vec<u8>>,
+    files: Option<Vec<u8>>,
+    png: Option<Vec<u8>>,
+    bitmap: Option<Vec<u8>>,
+    drop_effect: Option<Vec<u8>>,
+}
+
+fn paste_everything() -> Pasted {
+    Pasted {
+        rich: paste(format(w!("Rich Text Format"))),
+        html: paste(format(w!("HTML Format"))),
+        files: paste(u32::from(CF_HDROP.0)),
+        png: paste(format(w!("PNG"))),
+        bitmap: paste(u32::from(CF_DIB.0)),
+        drop_effect: paste(format(w!("Preferred DropEffect"))),
+    }
+}
+
+// ---- one picture, as before -----------------------------------------------------------------
+
+fn single_picture() -> Picture {
+    let argb = (0..7 * 5).map(|i| 0xff00_0000 | (i * 7_654_321)).collect();
+    Picture::new(PxSize::new(7, 5), argb).unwrap()
+}
+
+fn check_single(png: Option<Vec<u8>>, bitmap: Option<Vec<u8>>) {
+    let wanted = single_picture();
     // A clipboard block may be longer than what was put in it; PNG and bitmap know their own end.
     assert_eq!(
         PngCodec.decode(&png.unwrap()).unwrap().argb(),
@@ -94,13 +198,10 @@ fn check(png: Option<Vec<u8>>, bitmap: Option<Vec<u8>>) {
     }
 }
 
-#[test]
-fn another_program_gets_every_pixel_while_we_run_and_after_we_end() {
-    let desktop = own_station().0 as isize;
-    let host = Host::new().unwrap();
-    let shelf = Shelf::new(Rc::new(PngCodec), picture());
-    host.clipboard().unwrap().offer(shelf.clone()).unwrap();
-
+fn one_picture_on_the_shelf(desktop: isize, host: &Host) {
+    let shelf = Shelf::new(Rc::new(PngCodec), single_picture());
+    let clipboard = host.clipboard().unwrap();
+    clipboard.offer(shelf.clone()).unwrap();
     // Win+V and the cloud are told to stay out.
     for flag in [
         w!("CanIncludeInClipboardHistory"),
@@ -108,39 +209,393 @@ fn another_program_gets_every_pixel_while_we_run_and_after_we_end() {
     ] {
         assert_eq!(paste(format(flag)).unwrap()[..4], [0; 4]);
     }
-
     for packed in [false, true] {
         if packed {
             shelf.pack().unwrap();
-            host.clipboard().unwrap().offer(shelf.clone()).unwrap();
+            clipboard.offer(shelf.clone()).unwrap();
         }
-        let (send, receive) = mpsc::channel();
-        let waker = host.waker();
-        thread::spawn(move || {
-            unsafe { SetThreadDesktop(HDESK(desktop as *mut _)).unwrap() };
-            let png = paste(format(w!("PNG")));
-            send.send((png, paste(u32::from(CF_DIB.0)))).unwrap();
-            waker.wake();
+        let (png, bitmap) = as_another_program(desktop, host, || {
+            (paste(format(w!("PNG"))), paste(u32::from(CF_DIB.0)))
         });
-        let mut got = None;
-        let mut turns = 0;
-        event_loop::run(|| {
-            got = receive.try_recv().ok();
-            turns += 1;
-            if got.is_some() || turns > 200 {
-                Next::Quit
-            } else {
-                Next::WaitFor(Duration::from_millis(20))
+        check_single(png, bitmap);
+    }
+    // Only the picture's own two formats were offered, and no files.
+    assert!(!is_there(u32::from(CF_HDROP.0)));
+    assert!(clipboard.is_ours());
+}
+
+// ---- a set of three pictures ----------------------------------------------------------------
+
+/// A badge that is a solid orange square with one see-through corner.
+struct Disc;
+
+const ORANGE: u32 = 0xffff_6413;
+
+impl Badge for Disc {
+    fn badge(&self, _step: usize, side: i32) -> Result<Picture, PortError> {
+        let mut argb = vec![ORANGE; (side * side) as usize];
+        argb[0] = 0;
+        Ok(Picture::new(PxSize::new(side, side), argb)?)
+    }
+}
+
+/// A folder of our own in the temp folder that is gone when the test ends, whatever happens.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn hex_bytes(text: &str) -> Vec<u8> {
+    let digit = |b: u8| (b as char).to_digit(16).unwrap() as u8;
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| digit(pair[0]) << 4 | digit(pair[1]))
+        .collect()
+}
+
+fn base64_bytes(text: &str) -> Vec<u8> {
+    const DIGITS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let (mut bits, mut have) = (0u32, 0);
+    for c in text.trim_end_matches('=').chars() {
+        bits = bits << 6 | DIGITS.find(c).unwrap() as u32;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+            bits &= (1 << have) - 1;
+        }
+    }
+    out
+}
+
+/// The text up to the zero that ends it. Text formats must end that way.
+fn text_of(block: &[u8]) -> &str {
+    let end = block.iter().position(|b| *b == 0).unwrap();
+    std::str::from_utf8(&block[..end]).unwrap()
+}
+
+/// The PNG of every picture in the rich text, in order.
+fn rich_pictures(rtf: &str) -> Vec<Vec<u8>> {
+    rtf.split("\\pict")
+        .skip(1)
+        .map(|part| {
+            let from = part.find("\\pichgoal").unwrap();
+            let start = from + part[from..].find(' ').unwrap() + 1;
+            let hex: String = part[start..]
+                .chars()
+                .take_while(char::is_ascii_hexdigit)
+                .collect();
+            hex_bytes(&hex)
+        })
+        .collect()
+}
+
+/// The PNG of every picture in the web page, in order.
+fn html_pictures(html: &str) -> Vec<Vec<u8>> {
+    const OPEN: &str = "data:image/png;base64,";
+    html.split(OPEN)
+        .skip(1)
+        .map(|part| base64_bytes(&part[..part.find('"').unwrap()]))
+        .collect()
+}
+
+/// The names in a list of files: a header, then wide names, each ended by a zero, then a zero more.
+fn dropped_files(block: &[u8]) -> Vec<PathBuf> {
+    let start = u32::from_le_bytes(block[0..4].try_into().unwrap()) as usize;
+    let wide = u32::from_le_bytes(block[16..20].try_into().unwrap());
+    assert_eq!((start, wide), (20, 1));
+    let units: Vec<u16> = block[start..]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let last = units.iter().rposition(|u| *u != 0).unwrap();
+    // The last name ends with a zero, and one more zero ends the list.
+    assert_eq!(units[last + 1..last + 3], [0, 0]);
+    units[..=last]
+        .split(|u| *u == 0)
+        .map(|name| PathBuf::from(String::from_utf16(name).unwrap()))
+        .collect()
+}
+
+fn check_the_pictures(found: &[Vec<u8>], wanted: &[Picture], what: &str) {
+    assert_eq!(found.len(), wanted.len(), "{what}");
+    for (png, wanted) in found.iter().zip(wanted) {
+        let got = PngCodec.decode(png).unwrap();
+        assert_eq!(got.size(), wanted.size(), "{what}");
+        assert_eq!(got.argb(), wanted.argb(), "{what}");
+    }
+}
+
+/// The joined picture holds every picture at its place, in order, with its line and its badge.
+fn check_the_joined_picture(joined: &Picture, wanted: &[Picture]) {
+    let sizes: Vec<_> = wanted.iter().map(Picture::size).collect();
+    let layout = stack::plan(&sizes, Metrics::new(DPI, true).unwrap()).unwrap();
+    assert_eq!(joined.size(), layout.size());
+    let at = |x, y| joined.pixel(PxPoint::new(x, y)).unwrap();
+    assert_eq!(at(0, 0), GROUND);
+    for (place, picture) in layout.places().iter().zip(wanted) {
+        for y in 0..picture.size().h {
+            for x in 0..picture.size().w {
+                assert_eq!(
+                    at(place.picture.x + x, place.picture.y + y),
+                    picture.pixel(PxPoint::new(x, y)).unwrap()
+                );
             }
-        });
-        let (png, bitmap) = got.unwrap();
-        check(png, bitmap);
+        }
+        assert_eq!(at(place.frame.x, place.frame.y), LINE);
+        let badge = place.badge.unwrap();
+        assert_eq!(at(badge.x + 1, badge.y + 1), ORANGE);
+        assert_eq!(at(badge.x, badge.y), GROUND);
+    }
+}
+
+/// The bitmap, read back into a picture. It starts with the bottom row and has no see-through.
+fn bitmap_picture(block: &[u8]) -> Picture {
+    let header = |from: usize| i32::from_le_bytes(block[from..from + 4].try_into().unwrap());
+    assert_eq!((header(0), block[14]), (40, 24));
+    let (w, h) = (header(4), header(8));
+    let stride = (w as usize * 3).next_multiple_of(4);
+    let mut argb = Vec::new();
+    for y in 0..h as usize {
+        let row = &block[40 + (h as usize - 1 - y) * stride..];
+        argb.extend(
+            (0..w as usize)
+                .map(|x| u32::from_le_bytes([row[x * 3], row[x * 3 + 1], row[x * 3 + 2], 0xff])),
+        );
+    }
+    Picture::new(PxSize::new(w, h), argb).unwrap()
+}
+
+/// Everything but the files, which stay only as long as the app does.
+fn check_the_set_without_files(pasted: &Pasted, wanted: &[Picture]) {
+    let rich = text_of(pasted.rich.as_ref().unwrap());
+    check_the_pictures(&rich_pictures(rich), wanted, "rich text");
+    let steps: Vec<_> = (1..=3)
+        .map(|n| rich.find(&format!("Step {n}")).unwrap())
+        .collect();
+    assert!(steps.is_sorted());
+
+    let page = pasted.html.as_ref().unwrap();
+    let html = text_of(page);
+    check_the_pictures(&html_pictures(html), wanted, "html");
+    let steps: Vec<_> = (1..=3)
+        .map(|n| html.find(&format!("Step {n}")).unwrap())
+        .collect();
+    assert!(steps.is_sorted());
+    // The page says where it ends, and that is where the zero is.
+    let end = html.split("EndHTML:").nth(1).unwrap();
+    assert_eq!(end[..10].parse::<usize>().unwrap(), html.len());
+
+    let joined = PngCodec.decode(pasted.png.as_ref().unwrap()).unwrap();
+    check_the_joined_picture(&joined, wanted);
+    let bitmap = bitmap_picture(pasted.bitmap.as_ref().unwrap());
+    assert_eq!(bitmap.size(), joined.size());
+    assert_eq!(bitmap.argb(), joined.argb());
+}
+
+fn check_the_files(block: &[u8], wanted: &[Picture]) -> Vec<PathBuf> {
+    let files = dropped_files(block);
+    let names: Vec<_> = files
+        .iter()
+        .map(|f| f.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["SnapKub 1.png", "SnapKub 2.png", "SnapKub 3.png"]);
+    for (file, wanted) in files.iter().zip(wanted) {
+        assert!(file.is_absolute());
+        let got = PngCodec.decode(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(got.argb(), wanted.argb());
+    }
+    files
+}
+
+/// An offer of which one format cannot be built, and which writes down what it was asked for.
+struct Flaky {
+    asked: RefCell<Vec<Format>>,
+}
+
+impl Offered for Flaky {
+    fn formats(&self) -> &[Format] {
+        &[Format::Rich, Format::Html, Format::Files, Format::Png]
     }
 
-    // Nothing was asked for this time, so the app has to leave the picture behind as it goes.
-    host.clipboard().unwrap().offer(shelf).unwrap();
+    fn render(&self, format: Format) -> Result<Rendered, PortError> {
+        self.asked.borrow_mut().push(format);
+        match format {
+            Format::Html => Ok(Rendered::Built(b"<p>hi</p>".to_vec())),
+            Format::Png => Ok(Rendered::Bytes(b"not really a png".as_slice().into())),
+            _ => Err(PortError::BadPicture),
+        }
+    }
+}
+
+/// When the app ends, a format that cannot be built is left out and the others still stay. The
+/// files are not even asked for, and no promise of them is left.
+fn a_failing_format_does_not_stop_the_others() {
+    let host = Host::new().unwrap();
+    let flaky = Rc::new(Flaky {
+        asked: RefCell::default(),
+    });
+    host.clipboard().unwrap().offer(flaky.clone()).unwrap();
     drop(host);
-    let png = format(w!("PNG"));
-    assert!(unsafe { IsClipboardFormatAvailable(png) }.is_ok());
-    check(paste(png), paste(u32::from(CF_DIB.0)));
+    assert_eq!(
+        *flaky.asked.borrow(),
+        [Format::Rich, Format::Html, Format::Png]
+    );
+    assert!(!is_there(format(w!("Rich Text Format"))));
+    assert!(!is_there(u32::from(CF_HDROP.0)));
+    assert!(!is_there(format(w!("Preferred DropEffect"))));
+    let html = paste(format(w!("HTML Format"))).unwrap();
+    assert_eq!(text_of(&html), "<p>hi</p>");
+    assert_eq!(
+        paste(format(w!("PNG"))).unwrap()[..16],
+        *b"not really a png"
+    );
+}
+
+fn no_clipboard_was_taken(host: &Host) -> bool {
+    let mut taken = false;
+    while let Some(event) = host.next_event() {
+        taken |= event == HostEvent::ClipboardTaken;
+    }
+    !taken
+}
+
+fn copy_something_else() {
+    unsafe {
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        OpenClipboard(Some(window)).unwrap();
+        EmptyClipboard().unwrap();
+        let block = GlobalAlloc(GMEM_MOVEABLE, 4).unwrap();
+        let at = GlobalLock(block).cast::<u8>();
+        at.copy_from_nonoverlapping([b'h', b'i', 0, 0].as_ptr(), 4);
+        let _ = GlobalUnlock(block);
+        SetClipboardData(u32::from(CF_TEXT.0), Some(HANDLE(block.0))).unwrap();
+        CloseClipboard().unwrap();
+        DestroyWindow(window).unwrap();
+    }
+}
+
+#[test]
+fn another_program_gets_every_format_while_we_run_and_what_can_stay_after_we_end() {
+    let desktop = own_station().0 as isize;
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("snapkub-clipboard-test-{}", std::process::id())),
+    );
+    let host = Host::new().unwrap();
+
+    one_picture_on_the_shelf(desktop, &host);
+
+    // A set of three pictures, kept the way the app keeps them.
+    let wanted = pictures();
+    let store = Rc::new(SetFolder::under(scratch.0.join("SnapKub")));
+    let mut collect = Collect::new(Rc::new(PngCodec), store.clone());
+    for picture in &wanted {
+        collect.add(picture).unwrap();
+    }
+    let offer = SetOffer::new(
+        collect.set().clone(),
+        store.clone(),
+        Rc::new(PngCodec),
+        Rc::new(Disc),
+        DPI,
+        |step| format!("Step {step}"),
+    );
+    let clipboard = host.clipboard().unwrap();
+
+    // Putting an offer on, even over our own, is not another program taking the clipboard.
+    clipboard.offer(offer.clone()).unwrap();
+    clipboard.offer(offer.clone()).unwrap();
+    assert!(clipboard.is_ours());
+    assert!(no_clipboard_was_taken(&host));
+
+    // The formats come in the order a program should take them, after the two flags.
+    let ours = [
+        format(w!("Rich Text Format")),
+        format(w!("HTML Format")),
+        u32::from(CF_HDROP.0),
+        format(w!("PNG")),
+        u32::from(CF_DIB.0),
+    ];
+    let order = as_another_program(desktop, &host, listed);
+    let in_ours: Vec<_> = order.iter().copied().filter(|f| ours.contains(f)).collect();
+    assert_eq!(in_ours, ours);
+    let position = |f: u32| order.iter().position(|o| *o == f).unwrap();
+    for flag in [
+        w!("CanIncludeInClipboardHistory"),
+        w!("CanUploadToCloudClipboard"),
+    ] {
+        assert!(position(format(flag)) < position(ours[0]));
+    }
+
+    // Another program pastes every format at once.
+    let pasted = as_another_program(desktop, &host, paste_everything);
+    check_the_set_without_files(&pasted, &wanted);
+    assert_eq!(pasted.drop_effect.unwrap()[..4], 1u32.to_le_bytes());
+    let files = check_the_files(&pasted.files.unwrap(), &wanted);
+    assert!(offer.left_out().is_empty());
+    assert!(clipboard.is_ours());
+
+    // Another program copies something: the offer is gone, and we are told once.
+    as_another_program(desktop, &host, copy_something_else);
+    assert!(!clipboard.is_ours());
+    assert!(!is_there(format(w!("PNG"))));
+    let mut told = 0;
+    while let Some(event) = host.next_event() {
+        told += usize::from(event == HostEvent::ClipboardTaken);
+    }
+    assert_eq!(told, 1);
+
+    a_failing_format_does_not_stop_the_others();
+
+    // Nobody has pasted this time, so as the app ends it has to leave what it can behind.
+    clipboard.offer(offer.clone()).unwrap();
+    assert!(no_clipboard_was_taken(&host));
+    drop(clipboard);
+    drop(host);
+    for format in &ours[..2] {
+        assert!(is_there(*format));
+    }
+    assert!(is_there(ours[3]) && is_there(ours[4]));
+    // The files go with the app, and so does the promise of them.
+    assert!(!is_there(u32::from(CF_HDROP.0)));
+    assert!(!is_there(format(w!("Preferred DropEffect"))));
+    let left = Pasted {
+        rich: paste(ours[0]),
+        html: paste(ours[1]),
+        files: None,
+        png: paste(ours[3]),
+        bitmap: paste(ours[4]),
+        drop_effect: None,
+    };
+    check_the_set_without_files(&left, &wanted);
+    for flag in [
+        w!("CanIncludeInClipboardHistory"),
+        w!("CanUploadToCloudClipboard"),
+    ] {
+        assert_eq!(paste(format(flag)).unwrap()[..4], [0; 4]);
+    }
+
+    // Once the set is let go, the files that were pasted are gone from the disk.
+    assert!(files.iter().all(|f| f.exists()));
+    drop((offer, collect, store));
+    assert!(files.iter().all(|f| !f.exists()));
+    assert!(!Path::new(&scratch.0).join("SnapKub").exists());
 }
