@@ -73,6 +73,8 @@ enum Grip {
         /// None moves all of it.
         handle: Option<Handle>,
         from: PicPoint,
+        /// Moves that are shorter than this are a hand that shakes during a click.
+        slack: f32,
         moved: bool,
     },
     Cropping {
@@ -80,6 +82,9 @@ enum Grip {
         to: PicPoint,
     },
 }
+
+/// The part of the pointer's reach that a held mark stays where it is.
+const SLACK: f32 = 0.4;
 
 pub struct Editing {
     history: History,
@@ -247,6 +252,7 @@ impl Editing {
             mark,
             handle,
             from: at,
+            slack: reach * SLACK,
             moved: false,
         });
         None
@@ -287,9 +293,13 @@ impl Editing {
                 mark,
                 handle,
                 from,
+                slack,
                 moved,
             }) => {
-                *moved = true;
+                *moved |= at.distance(*from) > *slack;
+                if !*moved {
+                    return;
+                }
                 match handle {
                     Some(handle) => before.with_reshaped(*mark, *handle, at, constrain),
                     None => before.with_moved(*mark, at.x - from.x, at.y - from.y),
@@ -679,8 +689,9 @@ mod tests {
         assert_eq!(e.document().marks().len(), 1);
         // A drag moves it.
         drag(&mut e, pt(60.0, 95.0), pt(80.0, 135.0));
-        // A click opens it again where it is now.
+        // A click opens it again where it is now, even if the hand shakes a little.
         e.press(pt(80.0, 135.0), REACH);
+        e.drag(pt(81.0, 136.0), false);
         let id = e.document().marks()[0].id;
         let spot = Spot {
             at: pt(70.0, 140.0),

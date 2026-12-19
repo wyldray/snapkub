@@ -72,6 +72,22 @@ pub fn halved(picture: &Picture) -> Result<Picture, PictureError> {
     in_blocks(picture, 2)
 }
 
+/// Every pixel as a block of `times` by `times`, for a close look at something small.
+pub fn magnified(picture: &Picture, times: i32) -> Result<Picture, PictureError> {
+    let times = times.max(1);
+    let from = picture.size();
+    let side = |v: i32| v.checked_mul(times).ok_or(PictureError::TooLarge);
+    let size = PxSize::new(side(from.w)?, side(from.h)?);
+    let mut out = vec![0; checked_area(size)?];
+    each_row(&mut out, size.w as usize, |y, out| {
+        let blocks = out.chunks_exact_mut(times as usize);
+        for (block, p) in blocks.zip(picture.row(y as i32 / times)) {
+            block.fill(*p);
+        }
+    });
+    Picture::new(size, out)
+}
+
 /// For each target pixel: which source pixels it is made of, and how much of each.
 struct Shares {
     firsts: Vec<usize>,

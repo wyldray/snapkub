@@ -1,0 +1,662 @@
+//! The window in which people draw on a picture. What the tools do is in `application::edit`; this
+//! turns the pointer, the keys and the buttons into that, and shows the result.
+
+mod look;
+mod plan;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    cell::{Cell, RefCell},
+    time::Instant,
+};
+
+use application::{
+    edit::{Editing, Picked, Released, Spot, Tool, Under},
+    ports::PortError,
+};
+use domain::{
+    document::{Document, Fit, Handle, MarkId, Swatch, TEXT_SIZE},
+    geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
+    motion::{self, Motion, mix},
+    picture::Picture,
+};
+use platform::event_loop::Next;
+
+use crate::{
+    inbox::{Cursor, KeyPress},
+    painter::{Studio, Type},
+    panel::Hand,
+    sheet,
+    strings::editor as words,
+    text_field::{self, TextField, Wish},
+};
+use plan::Plan;
+
+/// Most characters of one text. More belongs into a document.
+const MOST_TYPED: usize = 200;
+/// How far off a mark the pointer may be, in design units.
+const REACH: f32 = 8.0;
+/// Drawing may begin this far beside the picture, because people aim at its edge.
+const BESIDE: f32 = 24.0;
+/// Text that people type is never smaller than this on the screen, however small the picture.
+const LEAST_TYPED: f32 = 16.0;
+/// The field stays at least this wide, also over a tiny picture.
+const LEAST_FIELD: f32 = 240.0;
+
+/// Where the picture goes when people are done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Home {
+    Clipboard,
+    Set,
+    Pin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorCommand {
+    Undo,
+    Redo,
+    Read,
+    Pin,
+    Save,
+    /// Copies, or puts the picture back where it came from.
+    Main,
+    Close,
+    Tool(Tool),
+    Backdrop,
+    Colour(Swatch),
+    /// Answers to the question before closing.
+    Lose,
+    Keep,
+}
+
+/// What the editor needs somebody else for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Want {
+    /// Put the finished picture on the clipboard.
+    Copy,
+    Save,
+    Pin,
+    Read,
+    /// Put the finished picture where it belongs, then close.
+    Finish,
+    Close,
+    /// Put these words on the clipboard.
+    CopyWords(String),
+    /// Type the words that are on the clipboard.
+    PasteWords,
+    /// Say that the picture is too large for a backdrop.
+    TooLarge,
+}
+
+/// What worked just now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Done {
+    Copied,
+    Saved,
+}
+
+/// Text that people are typing on the picture.
+struct Writing {
+    spot: Spot,
+    /// What was there before.
+    before: String,
+    field: TextField,
+    place: DipRect,
+    baseline: f32,
+    /// Whether the caret was there when it was drawn last.
+    caret: bool,
+}
+
+/// The picture settles into a new shape.
+struct Pop {
+    motion: Motion,
+    from: f32,
+    since: Instant,
+    /// The picture without marks, as it is shown when nothing moves.
+    sheet: RefCell<Option<Picture>>,
+}
+
+/// What `dress` drew. When this changes it has to draw again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Dressed {
+    fit: Fit,
+    background: Option<Swatch>,
+    settles: bool,
+    bar: Bar,
+}
+
+/// What is below the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bar {
+    Nothing,
+    Colours,
+    Question,
+}
+
+pub struct Editor {
+    editing: Editing,
+    home: Home,
+    plan: Plan,
+    scale: Scale,
+    writing: Option<Writing>,
+    /// What the pointer is at. Nothing where a press would do nothing.
+    under: Option<Under>,
+    is_asking: bool,
+    done: Option<(Done, Instant)>,
+    pop: Option<Pop>,
+    /// How large the picture is drawn while it settles.
+    grown: f32,
+    /// When the last step back or forward was.
+    stepped: Option<Instant>,
+    /// How much of the marks shows after it.
+    fresh: f32,
+    dressed: Cell<Option<Dressed>>,
+}
+
+impl Editor {
+    /// `free` is the part of the screen that windows can use.
+    pub fn new(editing: Editing, home: Home, scale: Scale, free: PxSize) -> Self {
+        Self {
+            plan: Plan::new(editing.document(), scale, free),
+            editing,
+            home,
+            scale,
+            writing: None,
+            under: None,
+            is_asking: false,
+            done: None,
+            pop: None,
+            grown: 1.0,
+            stepped: None,
+            fresh: 1.0,
+            dressed: Cell::new(None),
+        }
+    }
+
+    pub fn home(&self) -> Home {
+        self.home
+    }
+
+    /// The picture as it is now.
+    pub fn document(&self) -> &Document {
+        self.editing.document()
+    }
+
+    /// A number that only this state of the picture has.
+    pub fn revision(&self) -> u64 {
+        self.editing.revision()
+    }
+
+    /// The finished picture, without what people are still typing.
+    pub fn finished(&self, studio: &Studio) -> Result<Picture, PortError> {
+        sheet::finished(studio, self.document())
+    }
+
+    /// Where the picture is on the window.
+    pub fn sheet_place(&self) -> PxRect {
+        self.fit().sheet()
+    }
+
+    pub fn is_asking(&self) -> bool {
+        self.is_asking
+    }
+
+    pub fn is_writing(&self) -> bool {
+        self.writing.is_some()
+    }
+
+    /// Closing now would lose something.
+    pub fn is_dirty(&self) -> bool {
+        self.editing.is_dirty() || self.has_typed()
+    }
+
+    fn has_typed(&self) -> bool {
+        self.writing
+            .as_ref()
+            .is_some_and(|w| w.field.text().trim() != w.before.trim())
+    }
+
+    /// Something worked. `revision` is the state of the picture that it worked for.
+    pub fn show_done(&mut self, done: Done, revision: u64) {
+        self.editing.mark_safe_as(revision);
+        self.done = Some((done, Instant::now()));
+        self.is_asking &= self.is_dirty();
+    }
+
+    fn fit(&self) -> Fit {
+        Fit::new(self.document(), self.scale.rect_px(self.plan.room()))
+    }
+
+    fn bar(&self) -> Bar {
+        // A colour would change nothing that people can see.
+        let is_colourless = matches!(self.editing.tool(), Tool::Cover | Tool::Crop)
+            && self.editing.picked() != Picked::Backdrop;
+        match (self.is_asking, is_colourless) {
+            (true, _) => Bar::Question,
+            (false, true) => Bar::Nothing,
+            (false, false) => Bar::Colours,
+        }
+    }
+
+    fn look_of_dress(&self) -> Dressed {
+        Dressed {
+            fit: self.fit(),
+            background: self.document().background(),
+            settles: self.pop.is_some(),
+            bar: self.bar(),
+        }
+    }
+
+    /// Something changed that `dress` draws.
+    pub fn needs_dress(&self) -> bool {
+        self.dressed.get() != Some(self.look_of_dress())
+    }
+
+    // Buttons and keys
+
+    pub fn choose(&mut self, command: EditorCommand, studio: &Studio) -> Option<Want> {
+        // A colour is for the words that people are typing, too.
+        if !matches!(command, EditorCommand::Colour(_)) {
+            self.finish_writing(studio);
+        }
+        let was_asking = std::mem::take(&mut self.is_asking);
+        match command {
+            EditorCommand::Undo => self.step_back(Editing::undo),
+            EditorCommand::Redo => self.step_back(Editing::redo),
+            EditorCommand::Read => return Some(Want::Read),
+            EditorCommand::Pin => return Some(Want::Pin),
+            EditorCommand::Save => return Some(Want::Save),
+            EditorCommand::Main => {
+                return Some(match self.home {
+                    Home::Clipboard => Want::Copy,
+                    Home::Set | Home::Pin => Want::Finish,
+                });
+            }
+            EditorCommand::Close => {
+                self.is_asking = was_asking;
+                return self.leave();
+            }
+            EditorCommand::Tool(tool) => self.editing.take(tool),
+            EditorCommand::Backdrop => {
+                if self.editing.toggle_backdrop().is_err() {
+                    return Some(Want::TooLarge);
+                }
+                self.pop(motion::BACKDROP, motion::BACKDROP_FROM_SCALE);
+            }
+            EditorCommand::Colour(colour) => self.editing.choose(colour),
+            EditorCommand::Lose => return Some(Want::Close),
+            EditorCommand::Keep => return Some(Want::Finish),
+        }
+        None
+    }
+
+    /// People want to close the window. With work that would be lost it asks first.
+    pub fn leave(&mut self) -> Option<Want> {
+        self.is_asking = self.is_dirty();
+        (!self.is_asking).then_some(Want::Close)
+    }
+
+    /// The Esc key: takes back the smallest thing that is going on.
+    pub fn escape(&mut self) -> Option<Want> {
+        if self.editing.call_off() || std::mem::take(&mut self.is_asking) {
+            return None;
+        }
+        self.leave()
+    }
+
+    /// A key that no button took.
+    pub fn key(&mut self, key: KeyPress, studio: &Studio) -> Option<Want> {
+        if self.is_writing() {
+            return self.type_key(key, studio);
+        }
+        if key.alt {
+            return None;
+        }
+        let command = match (key.ctrl, key.shift, key.code) {
+            (true, false, Z) => EditorCommand::Undo,
+            (true, false, Y) | (true, true, Z) => EditorCommand::Redo,
+            _ if key.repeat => return None,
+            // Copies this one picture, wherever it belongs.
+            (true, false, C | INSERT) => {
+                self.is_asking = false;
+                return Some(Want::Copy);
+            }
+            (true, false, S) => EditorCommand::Save,
+            (false, _, DELETE | BACKSPACE) => {
+                self.editing.delete();
+                return None;
+            }
+            (false, false, code) => TOOL_KEYS.iter().find(|(key, _)| *key == code)?.1,
+            _ => return None,
+        };
+        self.choose(command, studio)
+    }
+
+    fn step_back(&mut self, step: fn(&mut Editing) -> bool) {
+        if step(&mut self.editing) {
+            self.stepped = Some(Instant::now());
+            // The mark under the pointer may be gone.
+            self.under = None;
+        }
+    }
+
+    // Typing
+
+    fn type_key(&mut self, key: KeyPress, studio: &Studio) -> Option<Want> {
+        let wish = self.writing.as_mut()?.field.key(studio, key);
+        let want = match wish {
+            Wish::Nothing => None,
+            Wish::Finish => {
+                self.finish_writing(studio);
+                None
+            }
+            Wish::GiveUp => {
+                self.writing = None;
+                None
+            }
+            Wish::Copy(words) => Some(Want::CopyWords(words)),
+            Wish::Paste => Some(Want::PasteWords),
+        };
+        self.lay_field(studio);
+        want
+    }
+
+    /// Letters from the keyboard, or words from the clipboard.
+    pub fn type_words(&mut self, words: &str, studio: &Studio) {
+        if let Some(writing) = &mut self.writing {
+            writing.field.insert(studio, words);
+        }
+        self.lay_field(studio);
+    }
+
+    fn start_writing(&mut self, spot: Spot, studio: &Studio) {
+        let words = spot.mark.and_then(|id| self.editing.words(id));
+        // Where its lines end is worked out again afterwards.
+        let before = words.unwrap_or_default().replace('\n', "");
+        let field = TextField::new(
+            studio,
+            &before,
+            words::TYPE_HERE,
+            MOST_TYPED,
+            self.typed_style(),
+        );
+        self.under = None;
+        self.writing = field.ok().map(|field| Writing {
+            spot,
+            before,
+            field,
+            place: DipRect::default(),
+            baseline: 0.0,
+            caret: true,
+        });
+        self.lay_field(studio);
+    }
+
+    /// As large as the text will be on the picture.
+    fn typed_style(&self) -> Type {
+        let px = TEXT_SIZE * self.document().density() * self.fit().zoom();
+        Type::medium((px / self.scale.factor()).max(LEAST_TYPED))
+    }
+
+    /// Puts the field where the text will be, and keeps all of it in sight.
+    fn lay_field(&mut self, studio: &Studio) {
+        let (style, fit) = (self.typed_style(), self.fit());
+        let (scale, canvas) = (self.scale, self.plan.canvas());
+        let Some(writing) = &mut self.writing else {
+            return;
+        };
+        let field = &mut writing.field;
+        field.set_style(studio, style);
+        let image = scale.rect_dip(fit.image());
+        let at = fit.to_screen(writing.spot.at);
+        let (x, y) = (at.x / scale.factor(), at.y / scale.factor());
+        let kept = |v: f32, least: f32, most: f32| v.min(most).max(least);
+        let room = canvas.w - 2.0 * plan::EDGE;
+        let w = field
+            .wanted_width(studio)
+            .min(image.w.max(LEAST_FIELD))
+            .min(room);
+        let (above, h) = (style.size * 1.25, style.size * 1.9);
+        // First on the picture, as the text itself, then inside the window.
+        let x = kept(
+            x - text_field::PAD,
+            image.x - text_field::PAD,
+            image.right() + text_field::PAD - w,
+        );
+        writing.place = DipRect::new(
+            kept(x, canvas.x + plan::EDGE, canvas.right() - plan::EDGE - w),
+            kept(y - above, canvas.y, canvas.bottom() - plan::EDGE - h),
+            w,
+            h,
+        );
+        writing.baseline = writing.place.y + above;
+        field.fit_in(w);
+    }
+
+    /// Puts what people typed on the picture.
+    pub fn finish_writing(&mut self, studio: &Studio) {
+        let has_typed = self.has_typed();
+        let Some(writing) = self.writing.take().filter(|_| has_typed) else {
+            return;
+        };
+        let words = writing.field.text().trim_end();
+        let (at, words) = sheet::seat(studio, self.document(), writing.spot.at, words);
+        let mark = writing.spot.mark;
+        self.editing.write(&Spot { at, mark }, &words);
+    }
+
+    // The pointer
+
+    /// What the pointer does between the bars, in pixels of the window. Answers whether anything looks
+    /// different now.
+    pub fn hand(&mut self, what: Hand, at: PxPoint, constrain: bool, studio: &Studio) -> bool {
+        let held = self.held_mark();
+        match what {
+            Hand::Away => self.under = None,
+            Hand::Over => self.under = self.look_under(at),
+            Hand::Down => self.press(at, constrain, studio),
+            Hand::Drag => self.drag(at, constrain, studio),
+            Hand::Up => {
+                self.let_go(studio);
+                self.under = self.look_under(at);
+            }
+            Hand::Lost => {
+                self.editing.call_off();
+                if let Some(writing) = &mut self.writing {
+                    writing.field.let_go();
+                }
+            }
+        }
+        // The pointer passes over the picture all the time, so this has to cost nothing.
+        !matches!(what, Hand::Over | Hand::Away) || self.held_mark() != held
+    }
+
+    fn look_under(&self, at: PxPoint) -> Option<Under> {
+        let is_free = self.writing.is_none() && !self.is_on_bar(at) && self.begins_at(at);
+        is_free.then(|| {
+            let spot = self.fit().to_picture(at);
+            self.editing.under(spot, self.reach())
+        })
+    }
+
+    /// `REACH` in pixels of the picture.
+    fn reach(&self) -> f32 {
+        REACH * self.scale.factor() / self.fit().zoom()
+    }
+
+    fn is_on_bar(&self, at: PxPoint) -> bool {
+        let at = self.scale.point_dip(at);
+        match self.bar() {
+            Bar::Nothing => false,
+            Bar::Colours => self.plan.colours().contains(at),
+            Bar::Question => self.plan.question().contains(at),
+        }
+    }
+
+    /// Whether the tool in the hand can begin here.
+    fn begins_at(&self, at: PxPoint) -> bool {
+        let beside = match self.editing.tool() {
+            // People often begin a crop far outside, to get all of one side.
+            Tool::Crop => return true,
+            // Something would appear where nobody pointed.
+            Tool::Text | Tool::Step => 0,
+            _ => self.scale.px(BESIDE),
+        };
+        self.fit().image().grow(beside).contains(at)
+    }
+
+    fn press(&mut self, at: PxPoint, shift: bool, studio: &Studio) {
+        if let Some(writing) = &mut self.writing {
+            let p = self.scale.point_dip(at);
+            if writing.place.contains(p) {
+                writing.field.press(p.x - writing.place.x, shift);
+            } else {
+                // A click beside the field ends the typing. It starts nothing new.
+                self.finish_writing(studio);
+            }
+            return;
+        }
+        if self.is_on_bar(at) || !self.begins_at(at) {
+            return;
+        }
+        self.is_asking = false;
+        let spot = self.fit().to_picture(at);
+        if let Some(spot) = self.editing.press(spot, self.reach()) {
+            // People point at the middle of a line, not at its foot.
+            let down = 0.35 * TEXT_SIZE * self.document().density();
+            let at = spot.at.offset(0.0, down);
+            self.start_writing(Spot { at, ..spot }, studio);
+        }
+    }
+
+    fn drag(&mut self, at: PxPoint, constrain: bool, studio: &Studio) {
+        if let Some(writing) = &mut self.writing {
+            writing.field.drag(self.scale.dip(at.x) - writing.place.x);
+            self.lay_field(studio);
+            return;
+        }
+        let spot = self.fit().to_picture(at);
+        self.editing.drag(spot, constrain);
+    }
+
+    fn let_go(&mut self, studio: &Studio) {
+        if let Some(writing) = &mut self.writing {
+            writing.field.let_go();
+            return;
+        }
+        match self.editing.release() {
+            Released::Nothing => {}
+            Released::Cropped => self.pop(motion::CROPPED, motion::CROPPED_FROM_SCALE),
+            Released::Write(spot) => self.start_writing(spot, studio),
+        }
+    }
+
+    /// What a press would do, as the pointer tells it.
+    pub fn cursor(&self, at: PxPoint) -> Cursor {
+        if let Some(writing) = &self.writing {
+            let is_on = writing.place.contains(self.scale.point_dip(at));
+            return if is_on { Cursor::Text } else { Cursor::Arrow };
+        }
+        match self.under {
+            None => Cursor::Arrow,
+            Some(Under::Ground) if self.editing.tool() == Tool::Text => Cursor::Text,
+            Some(Under::Ground) => Cursor::Cross,
+            Some(Under::Mark(_)) => Cursor::Move,
+            Some(Under::Grip(_, handle)) => match handle {
+                Handle::TopLeft | Handle::BottomRight => Cursor::Falling,
+                Handle::TopRight | Handle::BottomLeft => Cursor::Rising,
+                Handle::Top | Handle::Bottom => Cursor::Tall,
+                Handle::Left | Handle::Right => Cursor::Wide,
+                Handle::Start | Handle::End => Cursor::Move,
+            },
+        }
+    }
+
+    /// The mark whose grips are shown: the one under the pointer, or else the one that is picked.
+    fn held_mark(&self) -> Option<MarkId> {
+        if self.writing.is_some() {
+            return None;
+        }
+        match (self.under, self.editing.picked()) {
+            (Some(Under::Mark(id) | Under::Grip(id, _)), _) | (_, Picked::Mark(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    // Motion
+
+    fn pop(&mut self, motion: Motion, from: f32) {
+        self.pop = Some(Pop {
+            motion,
+            from,
+            since: Instant::now(),
+            sheet: RefCell::default(),
+        });
+        self.grown = from;
+    }
+
+    /// Moves the animations on. Answers whether anything looks different, and when to come back.
+    pub fn step(&mut self, now: Instant, calm: bool) -> (bool, Next) {
+        let mut changed = false;
+        let mut next = Next::Wait;
+        let since = |start: Instant| now.saturating_duration_since(start);
+        if let Some(pop) = &self.pop {
+            let elapsed = since(pop.since);
+            self.grown = mix(pop.from, 1.0, pop.motion.progress(elapsed, calm));
+            if pop.motion.is_over(elapsed, calm) {
+                self.pop = None;
+                self.grown = 1.0;
+            }
+            (changed, next) = (true, Next::Frame);
+        }
+        if let Some(stepped) = self.stepped {
+            let elapsed = since(stepped);
+            let t = motion::STEP_BACK.progress(elapsed, calm);
+            self.fresh = mix(motion::STEP_BACK_FROM, 1.0, t);
+            if motion::STEP_BACK.is_over(elapsed, calm) {
+                self.stepped = None;
+                self.fresh = 1.0;
+            }
+            (changed, next) = (true, Next::Frame);
+        }
+        if let Some((_, start)) = self.done {
+            match motion::DONE_STAYS.checked_sub(since(start)) {
+                Some(left) if !left.is_zero() => next = next.sooner(Next::WaitFor(left)),
+                _ => {
+                    self.done = None;
+                    changed = true;
+                }
+            }
+        }
+        if let Some(writing) = &mut self.writing {
+            let (shows, left) = writing.field.blink(now);
+            changed |= shows != writing.caret;
+            writing.caret = shows;
+            next = next.sooner(Next::WaitFor(left));
+        }
+        (changed, next)
+    }
+}
+
+const BACKSPACE: u16 = 0x08;
+const INSERT: u16 = 0x2D;
+const DELETE: u16 = 0x2E;
+const C: u16 = 0x43;
+const S: u16 = 0x53;
+const Y: u16 = 0x59;
+const Z: u16 = 0x5A;
+
+/// The key of every tool, in the order of their buttons. These are places on the keyboard, so they
+/// work while the keyboard is set to Thai.
+const TOOL_KEYS: [(u16, EditorCommand); plan::TOOLS] = [
+    (0x50, EditorCommand::Tool(Tool::Pen)),
+    (0x48, EditorCommand::Tool(Tool::Highlighter)),
+    (0x41, EditorCommand::Tool(Tool::Arrow)),
+    (0x52, EditorCommand::Tool(Tool::Frame)),
+    (0x54, EditorCommand::Tool(Tool::Text)),
+    (0x4E, EditorCommand::Tool(Tool::Step)),
+    (0x42, EditorCommand::Tool(Tool::Cover)),
+    (C, EditorCommand::Tool(Tool::Crop)),
+    (0x47, EditorCommand::Backdrop),
+];

@@ -2,6 +2,8 @@
 //! `cargo run --release -p ui --example shots -- <folder>`
 #![allow(clippy::unwrap_used)]
 
+mod editors;
+
 use std::{
     fs,
     path::Path,
@@ -388,6 +390,7 @@ fn main() {
     cards(&studio, dir);
     pins(&studio, dir);
     sets(&studio, dir);
+    editors::editors(&studio, dir);
     shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
     shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
 }

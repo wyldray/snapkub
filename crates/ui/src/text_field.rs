@@ -58,12 +58,12 @@ pub enum Wish {
 pub struct Look {
     pub ground: Colour,
     pub ink: Colour,
-    /// Shown while nothing is typed.
-    pub hint: &'static str,
 }
 
 pub struct TextField {
     line: Line,
+    /// Shown while nothing is typed.
+    hint: &'static str,
     style: Type,
     letters: Letters,
     /// How much of the start is out of sight.
@@ -74,11 +74,18 @@ pub struct TextField {
 }
 
 impl TextField {
-    pub fn new(studio: &Studio, words: &str, most: usize, style: Type) -> Result<Self, PortError> {
+    pub fn new(
+        studio: &Studio,
+        words: &str,
+        hint: &'static str,
+        most: usize,
+        style: Type,
+    ) -> Result<Self, PortError> {
         let line = Line::new(words, most);
         Ok(Self {
             letters: studio.letters(line.text(), style)?,
             line,
+            hint,
             style,
             scroll: 0.0,
             touched: Instant::now(),
@@ -90,9 +97,14 @@ impl TextField {
         self.line.text()
     }
 
-    /// The text and its caret, however long.
-    pub fn natural_width(&self) -> f32 {
-        self.letters.width() + CARET_WIDTH
+    /// How wide the field should be to show all there is, its edges included.
+    pub fn wanted_width(&self, studio: &Studio) -> f32 {
+        let inner = if self.text().is_empty() {
+            studio.measure(self.hint, self.style)
+        } else {
+            self.letters.width()
+        };
+        inner + CARET_WIDTH + 2.0 * PAD
     }
 
     /// Another size of letters, because the picture is shown larger or smaller now.
@@ -260,7 +272,7 @@ impl TextField {
                     y: baseline,
                 };
                 if self.line.text().is_empty() {
-                    p.words(look.hint, at, self.style, Align::Left, look.ink.alpha(0.6));
+                    p.words(self.hint, at, self.style, Align::Left, look.ink.alpha(0.6));
                 } else {
                     p.words(self.line.text(), at, self.style, Align::Left, look.ink);
                 }
@@ -299,7 +311,7 @@ mod tests {
     #[test]
     fn keys_do_what_people_expect_in_thai_too() {
         let studio = Studio::new().unwrap();
-        let mut f = TextField::new(&studio, "กดปุ่มบันทึก", 80, STYLE).unwrap();
+        let mut f = TextField::new(&studio, "กดปุ่มบันทึก", "", 80, STYLE).unwrap();
         assert_eq!(f.key(&studio, ctrl(keys::LEFT)), Wish::Nothing);
         f.insert(&studio, "นี้ ");
         assert_eq!(f.text(), "กดปุ่มนี้ บันทึก");
@@ -322,7 +334,7 @@ mod tests {
     #[test]
     fn the_mouse_puts_the_caret_down_and_selects() {
         let studio = Studio::new().unwrap();
-        let mut f = TextField::new(&studio, "one two", 80, STYLE).unwrap();
+        let mut f = TextField::new(&studio, "one two", "", 80, STYLE).unwrap();
         f.press(PAD, false);
         f.drag(PAD + f.letters.x_of(3) + 0.5);
         f.let_go();
@@ -333,7 +345,7 @@ mod tests {
     #[test]
     fn the_caret_stays_in_sight_in_a_field_that_is_too_short() {
         let studio = Studio::new().unwrap();
-        let mut f = TextField::new(&studio, &"ยาว ".repeat(20), 80, STYLE).unwrap();
+        let mut f = TextField::new(&studio, &"ยาว ".repeat(20), "", 80, STYLE).unwrap();
         f.fit_in(200.0);
         let caret = |f: &TextField| f.letters.x_of(f.line.caret()) - f.scroll;
         assert!(f.scroll > 0.0);
@@ -346,7 +358,7 @@ mod tests {
     #[test]
     fn the_caret_blinks_but_not_while_people_type() {
         let studio = Studio::new().unwrap();
-        let f = TextField::new(&studio, "", 80, STYLE).unwrap();
+        let f = TextField::new(&studio, "", "", 80, STYLE).unwrap();
         assert!(f.blink(f.touched).0);
         assert!(!f.blink(f.touched + motion::CARET).0);
         let (shows, left) = f.blink(f.touched + motion::CARET * 2);

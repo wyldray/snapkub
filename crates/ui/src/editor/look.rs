@@ -1,0 +1,575 @@
+//! What the editor looks like.
+
+use application::{
+    edit::{Picked, Tool},
+    ports::PortError,
+};
+use domain::{
+    document::{BACKGROUND_CORNER, PicPoint, PicRect, Swatch},
+    geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
+    picture::{Picture, cut},
+    scaling::{magnified, scaled},
+};
+
+use super::{Bar, Done, Editor, EditorCommand, Home, plan};
+use crate::{
+    face::{Drop, Stage},
+    glass::Glass,
+    icons,
+    painter::{Align, Painter, Type},
+    panel::{Control, Kind, View},
+    sheet,
+    strings::{self, editor as words},
+    surface::Surface,
+    text_field::Look,
+    theme::{Colour, DARK_INK, DIM, SHADOW, SNAP, Theme, WHITE, corner},
+};
+
+const GRID: f32 = 20.0;
+/// Every so many lines one is stronger.
+const GRID_STRONG: usize = 5;
+const SHEET_SHADOW: Drop = Drop {
+    down: 12.0,
+    blur: 36.0,
+    colour: SHADOW.alpha(0.18),
+};
+/// What is there but of no use right now.
+const FAINT: f32 = 0.4;
+const ICON: f32 = 22.0;
+const TOOL_ICON: f32 = 24.0;
+const SWATCH: f32 = 28.0;
+const GRIP: f32 = 10.0;
+const CROP_LINE: f32 = 2.5;
+const CROP_DASH: [f32; 2] = [8.0, 6.0];
+
+/// The buttons of the tools, from top to bottom: what they do, what they are called and their icon.
+const TOOL_BUTTONS: [(EditorCommand, [&str; 2], &str); plan::TOOLS] = [
+    (EditorCommand::Tool(Tool::Pen), words::PEN, icons::EDIT),
+    (
+        EditorCommand::Tool(Tool::Highlighter),
+        words::HIGHLIGHTER,
+        icons::HIGHLIGHTER,
+    ),
+    (EditorCommand::Tool(Tool::Arrow), words::ARROW, icons::ARROW),
+    (EditorCommand::Tool(Tool::Frame), words::FRAME, icons::FRAME),
+    (EditorCommand::Tool(Tool::Text), words::TEXT, icons::TEXT),
+    (EditorCommand::Tool(Tool::Step), words::STEP, icons::STEP),
+    (EditorCommand::Tool(Tool::Cover), words::COVER, icons::COVER),
+    (EditorCommand::Tool(Tool::Crop), words::CROP, icons::CROP),
+    (EditorCommand::Backdrop, words::BACKDROP, icons::BACKDROP),
+];
+
+impl View for Editor {
+    type Command = EditorCommand;
+
+    fn size(&self) -> DipSize {
+        self.plan.size
+    }
+
+    fn controls(&self) -> Vec<Control<EditorCommand>> {
+        let mut all = self.header_controls();
+        all.extend(TOOL_BUTTONS.iter().enumerate().map(|(i, tool)| {
+            let (command, [name, _], _) = *tool;
+            let place = self.plan.tool(i);
+            let is_on = match command {
+                EditorCommand::Tool(tool) => self.editing.tool() == tool,
+                _ => self.document().background().is_some(),
+            };
+            if is_on {
+                Control::main(command, place).tip(name)
+            } else {
+                Control::plain(command, place).tip(name)
+            }
+        }));
+        match self.bar() {
+            Bar::Nothing => {}
+            Bar::Colours => {
+                let names = Swatch::ALL.into_iter().zip(words::COLOURS).enumerate();
+                all.extend(names.map(|(i, (colour, name))| {
+                    let command = EditorCommand::Colour(colour);
+                    Control::plain(command, self.plan.colour(i)).tip(name)
+                }));
+            }
+            Bar::Question => all.extend([
+                Control::plain(EditorCommand::Lose, self.plan.lose()),
+                Control::main(EditorCommand::Keep, self.plan.keep()),
+            ]),
+        }
+        all
+    }
+
+    fn can_drag(&self, at: DipPoint) -> bool {
+        self.plan.header().contains(at)
+    }
+
+    fn canvas(&self) -> Option<PxRect> {
+        Some(self.scale.rect_px(self.plan.canvas()))
+    }
+
+    fn is_typing(&self) -> bool {
+        self.is_writing()
+    }
+
+    fn covered(&self, scale: Scale) -> PxRect {
+        scale.rect_px(self.plan.all())
+    }
+
+    fn rescale(&mut self, scale: Scale) {
+        self.scale = scale;
+    }
+
+    fn dress(&self, stage: &mut Stage) {
+        self.dressed.set(Some(self.look_of_dress()));
+        stage.clear();
+        let theme = stage.theme();
+        // Whatever cannot be drawn is left out. The buttons still work.
+        let _ = stage.paint(|p| paper(p, self.plan.all(), &theme));
+        stage.shadow(self.fit().sheet(), SHEET_SHADOW, self.plan.canvas());
+        let _ = stage.paint(|p| self.paint_name(p, &theme));
+        let icons = self.out_icons();
+        let all = self.plan.all();
+        for pane in [
+            self.plan.steps_pane(icons),
+            self.plan.out_pane(icons),
+            self.plan.close_pane(),
+            self.plan.tools_pane(),
+        ] {
+            stage.glass(pane, Glass::CLEAR, theme.clear, all);
+        }
+        let below = match self.bar() {
+            Bar::Nothing => None,
+            Bar::Colours => Some(self.plan.colours()),
+            Bar::Question => Some(self.plan.question()),
+        };
+        if let Some(below) = below {
+            stage.glass(below, Glass::PANEL, theme.panel, all);
+        }
+        // After the panes, so that their shadows do not look like a part of the picture.
+        self.lay_sheet(stage);
+    }
+
+    fn set_out(&self, stage: &mut Stage) {
+        self.lay_settling_sheet(stage);
+    }
+
+    fn paint(&self, p: &Painter, theme: &Theme) {
+        self.paint_work(p, theme);
+        self.paint_hint(p, theme);
+        let size = self.size_shown();
+        let size = words::size(size.w, size.h);
+        let style = Type::regular(15.0);
+        let place = self.plan.measure();
+        // In a narrow window the question needs the room.
+        if !self.is_asking || place.x >= self.plan.question().right() {
+            p.text(&size, place, style, Align::Right, theme.muted);
+        }
+        if self.is_asking {
+            let bar = self.plan.question();
+            let room = self.plan.lose().x - bar.x - 22.0;
+            let text = DipRect::new(bar.x + 22.0, bar.y, room, bar.h);
+            let [question, ..] = self.question();
+            p.text(question, text, Type::regular(17.0), Align::Left, theme.ink);
+        }
+        self.paint_field(p);
+    }
+
+    fn paint_control(&self, c: &Control<EditorCommand>, _: bool, p: &Painter, theme: &Theme) {
+        let ink = match c.kind {
+            Kind::Main => WHITE,
+            Kind::Off => theme.ink.alpha(FAINT),
+            _ => theme.ink,
+        };
+        let icon = |path| {
+            let r = centred(c.place, ICON);
+            p.icon(path, icons::VIEW, r, icons::STROKE, ink);
+        };
+        let save = Type::regular(16.0);
+        let loud = Type::medium(18.0);
+        let [_, lose, keep] = self.question();
+        let done = self.done.map(|(done, _)| done);
+        match c.command {
+            EditorCommand::Undo => icon(icons::UNDO),
+            EditorCommand::Redo => icon(icons::REDO),
+            EditorCommand::Read => icon(icons::READ),
+            EditorCommand::Pin => icon(icons::PIN),
+            EditorCommand::Close => icon(icons::CLOSE),
+            EditorCommand::Save if done == Some(Done::Saved) => {
+                labelled(p, c.place, icons::TICK, words::SAVED, save, ink);
+            }
+            EditorCommand::Save => {
+                labelled(p, c.place, icons::SAVE, words::SAVE, save, ink);
+            }
+            EditorCommand::Main => {
+                let (icon, label) = match (self.home, done) {
+                    (Home::Clipboard, Some(Done::Copied)) => (icons::TICK, words::COPIED),
+                    (Home::Clipboard, _) => (icons::COPY, words::COPY),
+                    (Home::Set | Home::Pin, _) => (icons::TICK, words::DONE),
+                };
+                labelled(p, c.place, icon, label, loud, ink);
+            }
+            EditorCommand::Tool(_) | EditorCommand::Backdrop => {
+                let Some((_, _, path)) = TOOL_BUTTONS.iter().find(|t| t.0 == c.command) else {
+                    return;
+                };
+                let r = centred(c.place, TOOL_ICON);
+                p.icon(path, icons::VIEW, r, icons::STROKE, ink);
+                if c.command == EditorCommand::Tool(Tool::Cover) {
+                    p.shape(icons::COVER_BAR, icons::VIEW, r, ink);
+                }
+            }
+            EditorCommand::Colour(colour) => {
+                self.paint_swatch(centred(c.place, SWATCH), colour, p, theme);
+            }
+            EditorCommand::Lose => p.text(lose, c.place, save, Align::Centre, ink),
+            EditorCommand::Keep => {
+                p.text(keep, c.place, Type::medium(17.0), Align::Centre, ink);
+            }
+        }
+    }
+}
+
+impl Editor {
+    /// Square buttons next to the one for saving. A pin that is being edited is a pin already.
+    fn out_icons(&self) -> usize {
+        match self.home {
+            Home::Clipboard | Home::Set => 2,
+            Home::Pin => 1,
+        }
+    }
+
+    fn header_controls(&self) -> Vec<Control<EditorCommand>> {
+        let icons = self.out_icons();
+        let steps = self.plan.steps_pane(icons);
+        let out = self.plan.out_pane(icons);
+        let or_off = |is_on: bool, c: Control<EditorCommand>| Control {
+            kind: if is_on { c.kind } else { Kind::Off },
+            ..c
+        };
+        let plain = Control::<EditorCommand>::plain;
+        let main = Control::main(EditorCommand::Main, self.plan.main());
+        let mut all = vec![
+            or_off(
+                self.editing.can_undo() || self.has_typed(),
+                plain(EditorCommand::Undo, plan::in_pane(steps, 0)).tip(words::UNDO),
+            ),
+            or_off(
+                self.editing.can_redo(),
+                plain(EditorCommand::Redo, plan::in_pane(steps, 1)).tip(words::REDO),
+            ),
+            // Comes with the text reader.
+            or_off(
+                false,
+                plain(EditorCommand::Read, plan::in_pane(out, 0)).tip(words::READ),
+            ),
+        ];
+        if icons > 1 {
+            all.push(plain(EditorCommand::Pin, plan::in_pane(out, 1)).tip(words::PIN));
+        }
+        all.extend([
+            plain(EditorCommand::Save, self.plan.save(icons)).tip(words::SAVE_TIP),
+            main.tip(match self.home {
+                Home::Clipboard => words::COPY_TIP,
+                Home::Set => words::DONE_SET,
+                Home::Pin => words::DONE_PIN,
+            }),
+            plain(
+                EditorCommand::Close,
+                plan::in_pane(self.plan.close_pane(), 0),
+            )
+            .tip(words::CLOSE),
+        ]);
+        all
+    }
+
+    /// The question before closing, and what its two buttons say.
+    fn question(&self) -> [&'static str; 3] {
+        match self.home {
+            Home::Clipboard => words::ASK_COPY,
+            Home::Set => words::ASK_SET,
+            Home::Pin => words::ASK_PIN,
+        }
+    }
+
+    /// How large the picture is now, or will be after the crop that people are drawing.
+    fn size_shown(&self) -> domain::geometry::PxSize {
+        let document = self.document();
+        let pad = 2 * document.padding();
+        let kept = match self.editing.cropping() {
+            Some(kept) => kept.pixels().size(),
+            None => document.crop().size(),
+        };
+        domain::geometry::PxSize::new(kept.w + pad, kept.h + pad)
+    }
+
+    // The picture
+
+    /// The picture as it is shown, on its backdrop but without marks.
+    fn sheet(&self) -> Result<Picture, PortError> {
+        let (document, fit) = (self.document(), self.fit());
+        let (picture, crop) = (document.picture(), document.crop());
+        let kept = if crop.size() == picture.size() {
+            picture.clone()
+        } else {
+            let whole = PxRect::new(0, 0, picture.size().w, picture.size().h);
+            cut(crop, &[(whole, picture.clone())])?
+        };
+        let image = fit.image();
+        let shown = if fit.zoom() > 1.0 {
+            magnified(&kept, fit.zoom() as i32)?
+        } else {
+            scaled(&kept, image.size())?
+        };
+        drop(kept);
+        let Some(swatch) = document.background() else {
+            return Ok(shown);
+        };
+        let sheet = fit.sheet();
+        let mut pixels = vec![swatch.argb(); sheet.size().area().unwrap_or(0)];
+        let at = PxPoint::new(image.x - sheet.x, image.y - sheet.y);
+        Surface {
+            pixels: &mut pixels,
+            size: sheet.size(),
+        }
+        .lay_round(
+            shown.argb(),
+            shown.size(),
+            at,
+            PxRect::new(0, 0, sheet.w, sheet.h),
+            BACKGROUND_CORNER * document.density() * fit.zoom(),
+        );
+        Ok(Picture::new(sheet.size(), pixels)?)
+    }
+
+    fn lay_sheet(&self, stage: &mut Stage) {
+        let place = self.fit().sheet();
+        let room = self.plan.canvas();
+        let edge = stage.theme().panel.edge;
+        let line = self.scale.rect_dip(place).inset(-0.5);
+        let _ = stage.paint(|p| p.outline(line, 0.0, 1.0, edge));
+        // While it settles, `set_out` draws it.
+        if self.pop.is_none()
+            && let Ok(sheet) = self.sheet()
+        {
+            stage.picture(&sheet, place.origin(), room);
+        }
+    }
+
+    fn lay_settling_sheet(&self, stage: &mut Stage) {
+        let Some(pop) = &self.pop else {
+            return;
+        };
+        let mut kept = pop.sheet.borrow_mut();
+        if kept.is_none() {
+            *kept = self.sheet().ok();
+        }
+        let place = self.fit().sheet();
+        let grown = place.scaled_about(place.middle(), self.grown);
+        if let Some(sheet) = &*kept
+            && let Ok(sheet) = scaled(sheet, grown.size())
+        {
+            stage.picture(&sheet, grown.origin(), self.plan.canvas());
+        }
+    }
+
+    /// Everything on the picture that changes while people work.
+    fn paint_work(&self, p: &Painter, theme: &Theme) {
+        self.paint_marks(p);
+        if self.fresh < 1.0 {
+            let sheet = self.scale.rect_dip(self.fit().sheet());
+            p.fill(sheet, 0.0, theme.mat.alpha(1.0 - self.fresh));
+        }
+        match self.editing.cropping() {
+            Some(kept) => self.paint_crop(kept, p),
+            None => self.paint_grips(p),
+        }
+    }
+
+    fn paint_marks(&self, p: &Painter) {
+        let (document, fit) = (self.document(), self.fit());
+        if document.marks().is_empty() {
+            return;
+        }
+        let image = self.scale.rect_dip(fit.image());
+        let middle = self.scale.rect_dip(fit.sheet()).centre();
+        let zoom = fit.zoom() / self.scale.factor();
+        let but = self.writing.as_ref().and_then(|w| w.spot.mark);
+        p.turned(middle, self.grown, 0.0, || {
+            sheet::within(p, document, image, zoom, || {
+                let zero = self.on_window(PicPoint::new(0.0, 0.0));
+                p.placed(zero, zoom, || sheet::draw_marks(p, document, but));
+            });
+        });
+    }
+
+    /// Where a spot of the picture is on the window.
+    fn on_window(&self, p: PicPoint) -> DipPoint {
+        let at = self.fit().to_screen(p);
+        DipPoint {
+            x: at.x / self.scale.factor(),
+            y: at.y / self.scale.factor(),
+        }
+    }
+
+    fn box_on_window(&self, r: PicRect) -> DipRect {
+        let a = self.on_window(PicPoint::new(r.left, r.top));
+        let b = self.on_window(PicPoint::new(r.right, r.bottom));
+        DipRect::new(a.x, a.y, b.x - a.x, b.y - a.y)
+    }
+
+    /// What goes gets dark, as when people capture.
+    fn paint_crop(&self, kept: PicRect, p: &Painter) {
+        let all = self.scale.rect_dip(self.fit().sheet());
+        // On whole pixels, or a thin light line stays between the dark parts.
+        let kept = self
+            .scale
+            .rect_dip(self.scale.rect_px(self.box_on_window(kept)));
+        let dark = Colour::rgb(0).alpha(DIM);
+        for r in [
+            DipRect::new(all.x, all.y, all.w, kept.y - all.y),
+            DipRect::new(all.x, kept.bottom(), all.w, all.bottom() - kept.bottom()),
+            DipRect::new(all.x, kept.y, kept.x - all.x, kept.h),
+            DipRect::new(kept.right(), kept.y, all.right() - kept.right(), kept.h),
+        ] {
+            p.fill(r, 0.0, dark);
+        }
+        p.dashes(kept, CROP_LINE, CROP_DASH, SNAP);
+    }
+
+    /// Shows what can be taken hold of on a mark.
+    fn paint_grips(&self, p: &Painter) {
+        let document = self.document();
+        let Some(id) = self.held_mark() else {
+            return;
+        };
+        let grips = document.handles(id);
+        if grips.is_empty()
+            && let Some(mark) = document.mark(id)
+        {
+            let around = mark.shape.outer_bounds(document.density());
+            let around = self.box_on_window(around).inset(-4.0);
+            p.outline(around, corner::SMALL, 3.0, WHITE);
+            p.outline(around, corner::SMALL, 1.5, SNAP);
+        }
+        for (_, at) in grips {
+            let at = self.on_window(at);
+            let half = GRIP / 2.0;
+            let r = DipRect::new(at.x - half, at.y - half, GRIP, GRIP);
+            p.fill(r.inset(-2.0), 4.0, SNAP);
+            p.fill(r, 2.0, WHITE);
+        }
+    }
+
+    // Words
+
+    fn paint_name(&self, p: &Painter, theme: &Theme) {
+        icons::mark(p, self.plan.mark());
+        if let Some(r) = self.plan.name() {
+            let style = Type::medium(20.0);
+            p.text(strings::APP, r, style, Align::Left, theme.ink);
+        }
+    }
+
+    /// The name of the tool in the hand and what to do with it.
+    fn hint(&self) -> [&'static str; 2] {
+        let tool = EditorCommand::Tool(self.editing.tool());
+        let wanted = match self.editing.picked() {
+            Picked::Backdrop => EditorCommand::Backdrop,
+            Picked::Nothing | Picked::Mark(_) => tool,
+        };
+        let known = TOOL_BUTTONS.iter().find(|(command, ..)| *command == wanted);
+        let [name, hint] = known.map_or(["", ""], |(_, words, _)| *words);
+        match self.editing.picked() {
+            _ if self.is_writing() => [name, words::WRITING],
+            Picked::Mark(_) => [name, words::PICKED],
+            _ => [name, hint],
+        }
+    }
+
+    fn paint_hint(&self, p: &Painter, theme: &Theme) {
+        let [first, second] = self.plan.hint();
+        let [name, hint] = self.hint();
+        if self.is_asking {
+            return;
+        }
+        let (loud, quiet) = (Type::medium(15.0), Type::regular(15.0));
+        // Half a sentence helps nobody, so in a narrow window the name has to do.
+        let has_room = p.measure(hint, quiet) <= second.w;
+        let row = if has_room { first } else { second };
+        p.text(name, row, loud, Align::Left, theme.ink);
+        if has_room {
+            p.text(hint, second, quiet, Align::Left, theme.muted);
+        }
+    }
+
+    fn paint_swatch(&self, r: DipRect, swatch: Swatch, p: &Painter, theme: &Theme) {
+        p.fill(r, corner::BUTTON, sheet::colour(swatch));
+        // Without a line, white and black would be lost on glass of their own colour.
+        let edge = r.inset(0.5);
+        p.outline(edge, corner::BUTTON - 0.5, 1.0, theme.muted.alpha(0.5));
+        if self.editing.colour() == swatch {
+            let ring = r.inset(-3.25);
+            p.outline(ring, corner::BUTTON + 3.25, 2.5, theme.ink);
+        }
+    }
+
+    fn paint_field(&self, p: &Painter) {
+        let Some(writing) = &self.writing else {
+            return;
+        };
+        let colour = self.editing.colour();
+        // The words have the colour they will have, so the ground has to let them be read.
+        let ground = match colour {
+            Swatch::White | Swatch::Yellow => DARK_INK,
+            _ => WHITE,
+        };
+        let look = Look {
+            ground,
+            ink: sheet::colour(colour),
+        };
+        let field = &writing.field;
+        field.paint(p, writing.place, writing.baseline, &look);
+    }
+}
+
+/// The window's ground: paper with a grid, as in the capture's other places, but with finer lines.
+fn paper(p: &Painter, all: DipRect, theme: &Theme) {
+    p.fill(all, corner::WINDOW, theme.mat);
+    p.inside(all, corner::WINDOW, || {
+        for is_strong in [false, true] {
+            let colour = if is_strong {
+                theme.grid
+            } else {
+                theme.fine_grid
+            };
+            let lines = |length: f32| {
+                (0..(length / GRID).ceil() as usize)
+                    .filter(move |i| i.is_multiple_of(GRID_STRONG) == is_strong)
+                    .map(|i| i as f32 * GRID)
+            };
+            for x in lines(all.w) {
+                p.fill(DipRect::new(x, 0.0, 1.0, all.h), 0.0, colour);
+            }
+            for y in lines(all.h) {
+                p.fill(DipRect::new(0.0, y, all.w, 1.0), 0.0, colour);
+            }
+        }
+    });
+    let edge = all.inset(0.5);
+    p.outline(edge, corner::WINDOW - 0.5, 1.0, theme.sheet_edge);
+}
+
+fn centred(r: DipRect, side: f32) -> DipRect {
+    let c = r.centre();
+    DipRect::new(c.x - side / 2.0, c.y - side / 2.0, side, side)
+}
+
+/// An icon with its words, together in the middle of `r`.
+fn labelled(p: &Painter, r: DipRect, icon: &str, label: &str, style: Type, ink: Colour) {
+    const BETWEEN: f32 = 8.0;
+    let w = ICON + BETWEEN + p.measure(label, style);
+    let x = r.centre().x - w / 2.0;
+    let square = DipRect::new(x, r.centre().y - ICON / 2.0, ICON, ICON);
+    p.icon(icon, icons::VIEW, square, icons::STROKE, ink);
+    let text = DipRect::new(square.right() + BETWEEN, r.y, w, r.h);
+    p.text(label, text, style, Align::Left, ink);
+}

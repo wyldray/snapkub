@@ -67,6 +67,11 @@ impl Stage<'_> {
             .paint(self.dib, self.scale, PxPoint::default(), draw)
     }
 
+    /// Takes away everything that was drawn before.
+    pub fn clear(&mut self) {
+        self.dib.argb_mut().fill(0);
+    }
+
     /// Pours a pane over what is already there. Nothing changes outside `clip`.
     pub fn glass(&mut self, r: DipRect, glass: Glass, skin: Skin, clip: DipRect) {
         let place = self.px(r);

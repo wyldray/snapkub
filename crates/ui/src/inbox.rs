@@ -30,7 +30,7 @@ use windows::{
     core::PCWSTR,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyPress {
     /// Windows' number for the key.
     pub code: u16,
