@@ -1,0 +1,183 @@
+//! What a person can put on a picture, and the look the design gives each kind.
+
+use std::sync::Arc;
+
+use super::geom::PicPoint;
+use super::geom::PicRect;
+use super::stroke::Stroke;
+
+/// The pen, 4 px wide as the design draws it.
+pub const PEN_WIDTH: f32 = 4.0;
+/// The highlighter is a wide flat stroke, 24 px, that lets the picture show through at this strength.
+pub const HIGHLIGHTER_WIDTH: f32 = 24.0;
+pub const HIGHLIGHTER_ALPHA: f32 = 0.38;
+pub const ARROW_WIDTH: f32 = 4.5;
+pub const FRAME_WIDTH: f32 = 4.0;
+/// Each side of an arrow head is this long and leans this many radians off the shaft.
+pub const ARROW_HEAD_LENGTH: f32 = 18.0;
+pub const ARROW_HEAD_ANGLE: f32 = 0.5;
+/// A step number sits in a disc of this size with a label of this size.
+pub const BADGE_RADIUS: f32 = 17.0;
+pub const BADGE_FONT_SIZE: f32 = 19.0;
+pub const TEXT_SIZE: f32 = 24.0;
+
+/// Longest text in one mark, counted in characters. A paragraph fits; a pasted page does not.
+pub const MAX_TEXT_CHARS: usize = 3_000;
+
+/// The six colours the design offers, in its order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Swatch {
+    #[default]
+    Orange,
+    White,
+    Yellow,
+    Green,
+    Blue,
+    Black,
+}
+
+/// Names a mark for as long as it lives in a document and its undo line. A number is never reused inside one document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MarkId(pub(super) u32);
+
+/// Plain text as people typed it, minus anything that is not meant to be seen.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Text(Arc<str>);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Pen {
+        stroke: Stroke,
+        colour: Swatch,
+    },
+    Highlighter {
+        stroke: Stroke,
+        colour: Swatch,
+    },
+    Arrow {
+        from: PicPoint,
+        to: PicPoint,
+        colour: Swatch,
+    },
+    Frame {
+        rect: PicRect,
+        colour: Swatch,
+    },
+    /// `at` is where the first line's baseline starts, as the design places it.
+    Text {
+        at: PicPoint,
+        text: Text,
+        colour: Swatch,
+    },
+    /// The number is not stored: it is the place among the step numbers, so deleting one closes the gap.
+    Step {
+        at: PicPoint,
+        colour: Swatch,
+    },
+    /// Solid bar over private data. Its colour is not a choice: it must always hide.
+    Cover {
+        rect: PicRect,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub id: MarkId,
+    pub shape: Shape,
+}
+
+impl Swatch {
+    pub const ALL: [Self; 6] = [
+        Self::Orange,
+        Self::White,
+        Self::Yellow,
+        Self::Green,
+        Self::Blue,
+        Self::Black,
+    ];
+
+    /// Ink colour of the design, which text and covers also use.
+    pub const INK_ARGB: u32 = 0xFF23_1F1D;
+
+    pub const fn argb(self) -> u32 {
+        match self {
+            Self::Orange => 0xFFFF_6413,
+            Self::White => 0xFFFF_FFFF,
+            Self::Yellow => 0xFFFF_C700,
+            Self::Green => 0xFF12_805C,
+            Self::Blue => 0xFF24_60D8,
+            Self::Black => Self::INK_ARGB,
+        }
+    }
+
+    /// White on white or yellow cannot be read, so those two get dark digits.
+    pub const fn badge_label_argb(self) -> u32 {
+        match self {
+            Self::White | Self::Yellow => Self::INK_ARGB,
+            _ => 0xFFFF_FFFF,
+        }
+    }
+}
+
+impl Text {
+    /// Removes control characters other than newline and cuts to `MAX_TEXT_CHARS`.
+    /// `None` when nothing but blanks is left, because an empty mark cannot be seen or picked.
+    pub fn new(raw: &str) -> Option<Self> {
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| *c == '\n' || !c.is_control())
+            .take(MAX_TEXT_CHARS)
+            .collect();
+        let trimmed = cleaned.trim();
+        (!trimmed.is_empty()).then(|| Self(Arc::from(trimmed)))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Text {
+    /// Never prints the words: a note on a picture can be private.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Text({} chars)", self.0.chars().count())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_loses_control_characters_but_keeps_lines_and_thai() {
+        let t = Text::new("  สวัสดี\r\n\tworld\u{7}\u{0} ").unwrap();
+        assert_eq!(t.as_str(), "สวัสดี\nworld");
+    }
+
+    #[test]
+    fn text_is_cut_by_characters_not_bytes() {
+        let long = "ก".repeat(MAX_TEXT_CHARS + 50);
+        let t = Text::new(&long).unwrap();
+        assert_eq!(t.as_str().chars().count(), MAX_TEXT_CHARS);
+    }
+
+    #[test]
+    fn blank_text_is_nothing() {
+        assert!(Text::new(" \n\t\u{1} ").is_none());
+        assert!(Text::new("").is_none());
+    }
+
+    #[test]
+    fn debug_never_shows_the_words() {
+        let shown = format!("{:?}", Text::new("secret plan").unwrap());
+        assert!(!shown.contains("secret"));
+    }
+
+    #[test]
+    fn the_design_palette_and_label_colours() {
+        assert_eq!(Swatch::default().argb(), 0xFFFF_6413);
+        assert_eq!(Swatch::ALL.len(), 6);
+        assert_eq!(Swatch::Yellow.badge_label_argb(), Swatch::INK_ARGB);
+        assert_eq!(Swatch::Green.badge_label_argb(), 0xFFFF_FFFF);
+    }
+}
