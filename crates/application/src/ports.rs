@@ -31,6 +31,8 @@ pub enum PortError {
     BadPicture,
     #[error("this format is not offered")]
     NotOffered,
+    #[error("another program has copied something since")]
+    ClipboardTaken,
     #[error(transparent)]
     Paste(#[from] PasteError),
     #[error(transparent)]
@@ -141,10 +143,15 @@ pub trait Badge {
 }
 
 pub trait ClipboardWriter {
+    /// Puts `what` on the clipboard, whatever is there now. This is for when people copy.
     fn offer(&self, what: Rc<dyn Offered>) -> Result<(), PortError>;
+    /// Puts `what` in the place of our last offer, which has changed. What another program copied
+    /// since stays, and then the answer is `ClipboardTaken`.
+    fn replace(&self, what: Rc<dyn Offered>) -> Result<(), PortError>;
     /// Whether what we offered last is still what people would paste.
     fn is_ours(&self) -> bool;
-    /// Takes our offer back. What another program put there stays.
+    /// Takes our offer back. What another program copied since stays, and then the answer is
+    /// `ClipboardTaken`.
     fn withdraw(&self) -> Result<(), PortError>;
 }
 

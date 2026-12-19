@@ -465,6 +465,11 @@ fn no_clipboard_was_taken(host: &Host) -> bool {
 }
 
 fn copy_something_else() {
+    copy_slowly(|| {});
+}
+
+/// Copies a little text, and calls `opened` while it has the clipboard open but nothing is changed.
+fn copy_slowly(opened: impl FnOnce()) {
     unsafe {
         let window = CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -482,6 +487,7 @@ fn copy_something_else() {
         )
         .unwrap();
         OpenClipboard(Some(window)).unwrap();
+        opened();
         EmptyClipboard().unwrap();
         let block = GlobalAlloc(GMEM_MOVEABLE, 4).unwrap();
         let at = GlobalLock(block).cast::<u8>();
@@ -491,6 +497,55 @@ fn copy_something_else() {
         CloseClipboard().unwrap();
         DestroyWindow(window).unwrap();
     }
+}
+
+/// Another program copies something while we put a changed set on the clipboard or take it off.
+/// What it copied stays, and we find out.
+fn what_is_copied_during_a_change_stays(desktop: isize, host: &Host, offer: &Rc<SetOffer>) {
+    let clipboard = host.clipboard().unwrap();
+    type Change = fn(&dyn ClipboardWriter, Rc<SetOffer>) -> Result<(), PortError>;
+    let changes: [Change; 2] = [
+        |clipboard, offer| clipboard.replace(offer),
+        |clipboard, _| clipboard.withdraw(),
+    ];
+    for change in changes {
+        clipboard.offer(offer.clone()).unwrap();
+        let (opened, wait_for_open) = mpsc::channel();
+        let (done, wait_for_done) = mpsc::channel();
+        let waker = host.waker();
+        thread::spawn(move || {
+            unsafe { SetThreadDesktop(HDESK(desktop as *mut _)).unwrap() };
+            copy_slowly(|| {
+                opened.send(()).unwrap();
+                thread::sleep(Duration::from_millis(30));
+            });
+            done.send(()).unwrap();
+            waker.wake();
+        });
+        wait_for_open.recv().unwrap();
+        assert!(clipboard.is_ours());
+        // The other program waits for us to hear that the clipboard is being emptied, so either we
+        // give up first or it is done before we get in.
+        assert!(change(&*clipboard, offer.clone()).is_err());
+        let mut turns = 0;
+        event_loop::run(|| {
+            turns += 1;
+            if wait_for_done.try_recv().is_ok() || turns > 400 {
+                Next::Quit
+            } else {
+                Next::WaitFor(Duration::from_millis(20))
+            }
+        });
+        assert!(!clipboard.is_ours());
+        assert_eq!(paste(u32::from(CF_TEXT.0)).unwrap()[..2], *b"hi");
+        // There is nothing of ours to change any more, and asking again does no harm.
+        assert_eq!(
+            change(&*clipboard, offer.clone()),
+            Err(PortError::ClipboardTaken)
+        );
+        assert_eq!(paste(u32::from(CF_TEXT.0)).unwrap()[..2], *b"hi");
+    }
+    while host.next_event().is_some() {}
 }
 
 #[test]
@@ -562,6 +617,8 @@ fn another_program_gets_every_format_while_we_run_and_what_can_stay_after_we_end
         told += usize::from(event == HostEvent::ClipboardTaken);
     }
     assert_eq!(told, 1);
+
+    what_is_copied_during_a_change_stays(desktop, &host, &offer);
 
     a_failing_format_does_not_stop_the_others();
 
