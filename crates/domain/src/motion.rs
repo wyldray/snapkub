@@ -23,6 +23,8 @@ impl Easing {
     pub const OUT: Self = Self::new(0.2, 0.8, 0.2, 1.0);
     /// Slow start, quick end. For things that leave.
     pub const IN: Self = Self::new(0.4, 0.0, 1.0, 1.0);
+    /// Soft at both ends. For things that go back and forth.
+    pub const IN_OUT: Self = Self::new(0.42, 0.0, 0.58, 1.0);
     /// Strong start, soft landing. For the picture on its way to the card.
     pub const FLY: Self = Self::new(0.3, 0.0, 0.1, 1.0);
     /// Goes a touch too far and settles. For a cut.
@@ -220,6 +222,16 @@ pub const TILE_LIFT: f32 = 1.04;
 /// How long a picture that was taken out can come back.
 pub const UNDO_STAYS: Duration = Duration::from_secs(6);
 pub const TIP_FADE: Motion = Motion::new(120, Easing::OUT);
+/// The line that passes over a picture while its text is read: one way. It goes back and forth.
+pub const SCAN: Motion = Motion::new(700, Easing::IN_OUT);
+/// A line of text that was found, from a little below its place.
+pub const LINE_ARRIVES: Motion = Motion::new(120, Easing::OUT);
+/// In design units.
+pub const LINE_RISES: f32 = 6.0;
+/// How long each line waits after the one above it.
+pub const LINES_APART: Duration = Duration::from_millis(25);
+/// All lines are there after this, however many there are.
+pub const LINES_ARRIVE: Duration = Duration::from_millis(300);
 
 #[cfg(test)]
 mod tests {
@@ -231,6 +243,7 @@ mod tests {
         let expected = [
             (Easing::OUT, [0.3967, 0.7673, 0.9461, 0.9911]),
             (Easing::IN, [0.0184, 0.0986, 0.3248, 0.6301]),
+            (Easing::IN_OUT, [0.0197, 0.1292, 0.5, 0.8708]),
             (Easing::FLY, [0.0521, 0.4336, 0.8385, 0.969]),
             (Easing::SNUG, [0.4414, 0.8702, 1.0794, 1.0357]),
         ];
@@ -244,7 +257,13 @@ mod tests {
 
     #[test]
     fn every_curve_starts_and_ends_exactly() {
-        for e in [Easing::OUT, Easing::IN, Easing::FLY, Easing::SNUG] {
+        for e in [
+            Easing::OUT,
+            Easing::IN,
+            Easing::IN_OUT,
+            Easing::FLY,
+            Easing::SNUG,
+        ] {
             assert_eq!((e.at(0.0), e.at(1.0)), (0.0, 1.0));
             assert_eq!((e.at(-1.0), e.at(2.0)), (0.0, 1.0));
         }

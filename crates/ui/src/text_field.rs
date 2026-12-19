@@ -40,7 +40,7 @@ mod keys {
 }
 
 /// What a key asks for that the field cannot do alone.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Wish {
     Nothing,
     /// People are done.
@@ -55,6 +55,22 @@ pub enum Wish {
     },
     /// Insert what is on the clipboard.
     Paste,
+}
+
+impl std::fmt::Debug for Wish {
+    /// Never prints the words: they may come from a picture that shows private things.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Nothing => f.write_str("Nothing"),
+            Self::Finish => f.write_str("Finish"),
+            Self::GiveUp => f.write_str("GiveUp"),
+            Self::Copy { words, cut } => {
+                let count = words.chars().count();
+                write!(f, "Copy({count} characters, cut: {cut})")
+            }
+            Self::Paste => f.write_str("Paste"),
+        }
+    }
 }
 
 /// How a field looks.
@@ -220,6 +236,11 @@ impl TextField {
         self.letters.place_at(x - PAD + self.scroll)
     }
 
+    /// How far the caret is from the left edge of the field.
+    pub fn caret_x(&self) -> f32 {
+        PAD + self.letters.x_of(self.line.caret()) - self.scroll
+    }
+
     /// Scrolls so that the caret is inside a field of this width.
     pub fn fit_in(&mut self, width: f32) {
         let room = (width - 2.0 * PAD - CARET_WIDTH).max(1.0);
@@ -255,6 +276,12 @@ impl TextField {
 
     /// `baseline` is where the letters stand.
     pub fn paint(&self, p: &Painter, r: DipRect, baseline: f32, look: &Look) {
+        self.paint_with(p, r, baseline, look, self.blink(Instant::now()).0);
+    }
+
+    /// As `paint`, for somebody who knows whether the caret shows. In a window without the keyboard
+    /// it does not.
+    pub fn paint_with(&self, p: &Painter, r: DipRect, baseline: f32, look: &Look, caret: bool) {
         p.fill(r, corner::BUTTON, look.ground);
         p.outline(
             r.inset(BORDER / 2.0),
@@ -281,7 +308,7 @@ impl TextField {
                 } else {
                     p.words(self.line.text(), at, self.style, Align::Left, look.ink);
                 }
-                if self.blink(Instant::now()).0 {
+                if caret {
                     let x = from + self.letters.x_of(self.line.caret());
                     p.fill(DipRect::new(x, top, CARET_WIDTH, tall), 0.0, look.ink);
                 }

@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod editors;
+mod texts;
 
 use std::{
     fs,
@@ -405,6 +406,7 @@ fn main() {
     pins(&studio, dir);
     sets(&studio, dir);
     editors::editors(&studio, dir);
+    texts::texts(&studio, dir);
     shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
     shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
 }
