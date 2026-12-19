@@ -12,10 +12,12 @@ publish = false
 domain = { path = "crates/domain" }
 application = { path = "crates/application" }
 platform = { path = "crates/platform" }
+ocr = { path = "crates/ocr" }
 ui = { path = "crates/ui" }
 png = "0.18.1"
 serde_json = "1.0.157"
 thiserror = "2.0.21"
+tract-onnx = { version = "0.23.12", default-features = false }
 windows = "0.101.0"
 windows-numerics = "0.101.0"
 
