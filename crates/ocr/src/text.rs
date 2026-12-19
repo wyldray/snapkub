@@ -173,11 +173,6 @@ fn is_thai_digit(c: char) -> bool {
     ('\u{0E50}'..='\u{0E59}').contains(&c)
 }
 
-/// ASCII, Thai and Devanagari digits: the decimal digits the dictionary holds.
-fn is_digit(c: char) -> bool {
-    c.is_ascii_digit() || is_thai_digit(c) || ('\u{0966}'..='\u{096F}').contains(&c)
-}
-
 fn is_thai_consonant(c: char) -> bool {
     ('\u{0E01}'..='\u{0E2E}').contains(&c)
 }
@@ -222,55 +217,10 @@ fn starts_thai_word(chars: &[char], from: usize) -> bool {
         .is_some_and(|c| is_thai_consonant(*c) || is_leading_vowel(*c))
 }
 
-/// "1,234,56" is a price written with a decimal comma. It becomes "1,234.56". Only a whole run of
-/// digits, commas and full stops that has exactly that shape is changed.
-pub(crate) fn decimal_comma(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let run = chars.get(i..).map_or(0, |rest| {
-            rest.iter()
-                .take_while(|c| is_digit(**c) || matches!(**c, '.' | ','))
-                .count()
-        });
-        if run == 0 {
-            if let Some(c) = chars.get(i) {
-                out.push(*c);
-            }
-            i += 1;
-            continue;
-        }
-        let part = chars.get(i..i + run).unwrap_or(&[]);
-        let last_comma = part.iter().rposition(|c| *c == ',');
-        let shaped = is_decimal_comma_number(part);
-        for (at, c) in part.iter().enumerate() {
-            out.push(if shaped && Some(at) == last_comma {
-                '.'
-            } else {
-                *c
-            });
-        }
-        i += run;
-    }
-    out
-}
-
-/// One to three digits, then groups of a comma and three digits, then a comma and two digits.
-fn is_decimal_comma_number(part: &[char]) -> bool {
-    let groups: Vec<&[char]> = part.split(|c| *c == ',').collect();
-    let [first, middle @ .., last] = groups.as_slice() else {
-        return false;
-    };
-    let digits = |group: &[char], count: std::ops::RangeInclusive<usize>| {
-        count.contains(&group.len()) && group.iter().all(|c| is_digit(*c))
-    };
-    digits(first, 1..=3) && middle.iter().all(|group| digits(group, 3..=3)) && digits(last, 2..=2)
-}
-
-/// Full cleaning of one reading: canonical form, then the two script fixes, then decimal commas.
+/// Full cleaning of one reading: canonical form, then the two script fixes. Numbers stay as they
+/// were read: "10,20" may be a price or two numbers, and only the person can tell.
 pub(crate) fn clean(text: &str) -> String {
-    decimal_comma(&fix_scripts(&canonical(text)))
+    fix_scripts(&canonical(text))
 }
 
 /// How many Latin letters sit inside words that also hold Thai. Real text rarely does that, so a
@@ -386,28 +336,15 @@ mod tests {
     }
 
     #[test]
-    fn a_decimal_comma_price_gets_a_point() {
-        assert_eq!(decimal_comma("95,50"), "95.50");
-        assert_eq!(decimal_comma("฿1,234,56 และ 7,80"), "฿1,234.56 และ 7.80");
-        assert_eq!(decimal_comma("1,234,567,89"), "1,234,567.89");
-    }
-
-    #[test]
-    fn other_numbers_with_commas_are_left_alone() {
+    fn numbers_with_commas_stay_as_they_were_read() {
         for text in [
-            "1,234",
+            "10,20 and then 30,45",
+            "pages 12,13 and 7,11",
+            "rows 100,200,50",
+            "฿1,234,56",
             "1,234.50",
-            "12,345,678",
-            "1,2",
-            "1234,56",
-            "95,500",
-            "a,12",
-            "1,23,",
-            ",12",
-            "1.2,34",
-            "10,50.1",
         ] {
-            assert_eq!(decimal_comma(text), text, "{text}");
+            assert_eq!(clean(text), text);
         }
     }
 
@@ -433,7 +370,7 @@ mod tests {
 
     #[test]
     fn clean_applies_every_step() {
-        assert_eq!(clean("W.ก  95,50 ๑O"), "พ.ก 95.50 ๑๐");
+        assert_eq!(clean("W.ก  95,50 ๑O"), "พ.ก 95,50 ๑๐");
     }
 
     #[test]
