@@ -141,6 +141,16 @@ impl Editing {
         self.history.mark_saved();
     }
 
+    /// As `mark_safe`, for the state that had this `revision`.
+    pub fn mark_safe_as(&mut self, revision: u64) {
+        self.history.mark_saved_as(revision);
+    }
+
+    /// A number that only this very state of the picture has.
+    pub fn revision(&self) -> u64 {
+        self.history.revision()
+    }
+
     // Tools and colours
 
     pub fn take(&mut self, tool: Tool) {
@@ -671,11 +681,12 @@ mod tests {
         drag(&mut e, pt(60.0, 95.0), pt(80.0, 135.0));
         // A click opens it again where it is now.
         e.press(pt(80.0, 135.0), REACH);
-        let Released::Write(spot) = e.release() else {
-            panic!("a click on text should open it");
+        let id = e.document().marks()[0].id;
+        let spot = Spot {
+            at: pt(70.0, 140.0),
+            mark: Some(id),
         };
-        assert_eq!(spot.at, pt(70.0, 140.0));
-        let id = spot.mark.unwrap();
+        assert_eq!(e.release(), Released::Write(spot.clone()));
         assert_eq!(e.words(id), Some("สวัสดี"));
         let before = e.history.clone();
         e.write(&spot, "สวัสดี");
@@ -721,9 +732,10 @@ mod tests {
         e.press(pt(10.0, 50.0), REACH);
         e.drag(pt(100.0, 70.0), true);
         e.release();
-        let Shape::Highlighter { stroke, .. } = &shapes(&e)[0] else {
-            panic!("not a highlighter");
-        };
-        assert_eq!(stroke.points(), [pt(10.0, 50.0), pt(100.0, 50.0)]);
+        let level = [pt(10.0, 50.0), pt(100.0, 50.0)];
+        assert!(matches!(
+            &shapes(&e)[0],
+            Shape::Highlighter { stroke, .. } if stroke.points() == level
+        ));
     }
 }

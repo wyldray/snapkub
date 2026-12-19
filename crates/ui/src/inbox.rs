@@ -19,10 +19,11 @@ use windows::{
                 VK_SNAPSHOT,
             },
             WindowsAndMessaging::{
-                HTCLIENT, LoadCursorW, MA_NOACTIVATE, SetCursor, WA_INACTIVE, WHEEL_DELTA,
-                WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
-                WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-                WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
+                HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+                IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, MA_NOACTIVATE, SetCursor, WA_INACTIVE,
+                WHEEL_DELTA, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_ERASEBKGND,
+                WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
             },
         },
     },
@@ -52,6 +53,8 @@ pub enum Input {
     /// How many notches the wheel turned, away from people being more.
     Wheel(f32),
     Key(KeyPress),
+    /// A letter was typed, whatever keys it took.
+    Char(char),
     /// Another window took the mouse away in the middle of a press.
     Interrupted,
     /// Another window became the active one.
@@ -60,6 +63,42 @@ pub enum Input {
 }
 
 /// What happened, oldest first. Windows that share one keep the order of events between them.
+/// What the pointer looks like, so that people know what a press would do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Arrow,
+    Cross,
+    Text,
+    Move,
+    /// Up and down.
+    Tall,
+    Wide,
+    /// From top left to bottom right.
+    Falling,
+    Rising,
+}
+
+impl Cursor {
+    fn name(self) -> PCWSTR {
+        match self {
+            Self::Arrow => IDC_ARROW,
+            Self::Cross => IDC_CROSS,
+            Self::Text => IDC_IBEAM,
+            Self::Move => IDC_SIZEALL,
+            Self::Tall => IDC_SIZENS,
+            Self::Wide => IDC_SIZEWE,
+            Self::Falling => IDC_SIZENWSE,
+            Self::Rising => IDC_SIZENESW,
+        }
+    }
+
+    fn show(self) {
+        // SAFETY: the cursor is one of Windows' own, named by a constant.
+        unsafe { SetCursor(LoadCursorW(None, self.name()).ok()) };
+    }
+}
+
 #[derive(Default)]
 pub struct Queue(RefCell<VecDeque<Input>>);
 
@@ -67,12 +106,14 @@ pub struct Inbox {
     queue: Rc<Queue>,
     /// Added to every point.
     origin: PxPoint,
-    cursor: PCWSTR,
+    cursor: Cell<Cursor>,
     /// Clicking the window does not make it the active one.
     quiet: bool,
     /// The window asked for the mouse and did not let go of it yet.
     holding: Cell<bool>,
     uncovered: Cell<bool>,
+    /// The first half of a letter that Windows sends in two.
+    half: Cell<u16>,
 }
 
 impl Queue {
@@ -92,19 +133,20 @@ impl Queue {
 }
 
 impl Inbox {
-    pub fn new(cursor: PCWSTR, quiet: bool) -> Self {
+    pub fn new(cursor: Cursor, quiet: bool) -> Self {
         Self::sharing(Rc::default(), PxPoint::default(), cursor, quiet)
     }
 
     /// For one of several windows that act as one. `origin` is where the window stands.
-    pub fn sharing(queue: Rc<Queue>, origin: PxPoint, cursor: PCWSTR, quiet: bool) -> Self {
+    pub fn sharing(queue: Rc<Queue>, origin: PxPoint, cursor: Cursor, quiet: bool) -> Self {
         Self {
             queue,
             origin,
-            cursor,
+            cursor: Cell::new(cursor),
             quiet,
             holding: Cell::new(false),
             uncovered: Cell::new(false),
+            half: Cell::new(0),
         }
     }
 
@@ -127,6 +169,27 @@ impl Inbox {
                 let _ = ReleaseCapture();
             }
         }
+    }
+
+    /// Changes the pointer at once, not only when it moves again. It has to be on the window.
+    pub fn set_cursor(&self, cursor: Cursor) {
+        if self.cursor.replace(cursor) != cursor {
+            cursor.show();
+        }
+    }
+
+    /// Puts the two halves of a letter together. Keys such as Enter are no letters.
+    fn letter(&self, unit: u16) -> Option<char> {
+        let first = self.half.replace(0);
+        let letter = match unit {
+            0xD800..=0xDBFF => {
+                self.half.set(unit);
+                return None;
+            }
+            0xDC00..=0xDFFF => char::decode_utf16([first, unit]).next()?.ok()?,
+            _ => char::from_u32(unit.into())?,
+        };
+        (!letter.is_control()).then_some(letter)
     }
 
     /// Windows lost a part of the window's picture since the last call.
@@ -155,6 +218,10 @@ impl platform::window::Handler for Inbox {
                 Input::Wheel(f32::from((w.0 >> 16) as u16 as i16) / WHEEL_DELTA as f32)
             }
             WM_KEYDOWN => Input::Key(pressed(w, l)),
+            WM_CHAR => match self.letter(w.0 as u16) {
+                Some(c) => Input::Char(c),
+                None => return Some(LRESULT(0)),
+            },
             WM_SYSKEYDOWN => {
                 self.queue.put(Input::Key(pressed(w, l)));
                 // Windows still has to see these, or Alt+F4 would stop working.
@@ -176,8 +243,7 @@ impl platform::window::Handler for Inbox {
             WM_ERASEBKGND => return Some(LRESULT(1)),
             WM_MOUSEACTIVATE if self.quiet => return Some(LRESULT(MA_NOACTIVATE as isize)),
             WM_SETCURSOR if l.0 as u32 & 0xffff == HTCLIENT => {
-                // SAFETY: the cursor is one of Windows' own, named by a constant.
-                unsafe { SetCursor(LoadCursorW(None, self.cursor).ok()) };
+                self.cursor.get().show();
                 return Some(LRESULT(1));
             }
             _ => return None,
@@ -218,6 +284,11 @@ fn borrowed(l: LPARAM) -> KeyPress {
     }
 }
 
+pub fn is_shift_down() -> bool {
+    // SAFETY: only reads the keyboard state that belongs to the last message.
+    unsafe { GetKeyState(i32::from(VK_SHIFT.0)) < 0 }
+}
+
 fn tell_when_left(window: HWND) {
     let mut wish = TRACKMOUSEEVENT {
         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -234,7 +305,6 @@ fn tell_when_left(window: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::IDC_ARROW;
 
     #[test]
     fn positions_left_of_the_window_are_negative() {
@@ -244,7 +314,7 @@ mod tests {
 
     #[test]
     fn a_burst_of_moves_becomes_one_but_never_passes_a_press() {
-        let inbox = Inbox::new(IDC_ARROW, false);
+        let inbox = Inbox::new(Cursor::Arrow, false);
         let at = |x| PxPoint::new(x, 0);
         for i in [
             Input::Move(at(1)),
@@ -264,7 +334,7 @@ mod tests {
     #[test]
     fn windows_that_share_a_queue_keep_the_order_and_use_one_desk() {
         let queue = Rc::new(Queue::default());
-        let on = |x| Inbox::sharing(queue.clone(), PxPoint::new(x, 0), IDC_ARROW, true);
+        let on = |x| Inbox::sharing(queue.clone(), PxPoint::new(x, 0), Cursor::Arrow, true);
         let (left, right) = (on(-2560), on(0));
         let at = |x: i16| LPARAM(x as u16 as isize);
         left.queue.put(Input::Press(left.point(at(2500))));
@@ -280,6 +350,20 @@ mod tests {
                 Input::Leave
             ]
         );
+    }
+
+    #[test]
+    fn letters_in_two_halves_arrive_whole_and_keys_are_no_letters() {
+        let inbox = Inbox::new(Cursor::Text, false);
+        let typed =
+            |s: &str| -> String { s.encode_utf16().filter_map(|u| inbox.letter(u)).collect() };
+        assert_eq!(typed("ที่ ok👍!"), "ที่ ok👍!");
+        assert_eq!(typed("\r\u{8}\u{1b}\u{1}a"), "a");
+        // A half without its other one is dropped, and the next letter is not harmed.
+        assert_eq!(inbox.letter(0xD83D), None);
+        assert_eq!(typed("xy"), "xy");
+        assert_eq!(inbox.letter(0xDC4D), None);
+        assert_eq!(typed("z"), "z");
     }
 
     #[test]

@@ -193,14 +193,21 @@ impl Face {
         };
         let covered = view.covered(self.scale);
         self.pane.pour_bare(behind, base.argb_mut(), covered);
-        view.dress(&mut Stage {
-            studio,
-            dib: &mut base,
-            scale: self.scale,
-            theme: self.theme,
-        });
         self.base = Some(base);
+        self.dress(studio, view);
         Ok(())
+    }
+
+    /// Draws what lies under the buttons again, over the glass as it is. For views that cover it.
+    pub fn dress<V: View>(&mut self, studio: &Studio, view: &V) {
+        if let Some(base) = &mut self.base {
+            view.dress(&mut Stage {
+                studio,
+                dib: base,
+                scale: self.scale,
+                theme: self.theme,
+            });
+        }
     }
 
     /// What the panel looks like. Nothing while it rests.

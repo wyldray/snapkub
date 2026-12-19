@@ -72,7 +72,17 @@ impl History {
 
     /// Call after a copy or a save: closing after this needs no question.
     pub fn mark_saved(&mut self) {
-        self.saved = Some(self.present.revision);
+        self.mark_saved_as(self.present.revision);
+    }
+
+    /// For a save that took a while. `revision` is what was written; people may have gone on since.
+    pub fn mark_saved_as(&mut self, revision: u64) {
+        self.saved = Some(revision);
+    }
+
+    /// A number that only this very state of the picture has.
+    pub fn revision(&self) -> u64 {
+        self.present.revision
     }
 
     /// Makes `next` the current document. Redo is forgotten, since it belonged to a different future.

@@ -185,6 +185,24 @@ pub const STRIP_LEAVES: Farewell = Farewell {
     to_scale: 1.0,
     sink: 0.0,
 };
+/// The editor grows out of what people clicked. Its size at the start depends on that.
+pub const EDITOR_ARRIVES: Arrival = Arrival {
+    size: Motion::new(260, Easing::FLY),
+    ..GLASS_ARRIVES
+};
+/// The picture after it was cropped.
+pub const CROPPED: Motion = Motion::new(160, Easing::SNUG);
+pub const CROPPED_FROM_SCALE: f32 = 1.035;
+/// The picture when it gets a backdrop or loses it.
+pub const BACKDROP: Motion = Motion::new(180, Easing::SNUG);
+pub const BACKDROP_FROM_SCALE: f32 = 0.97;
+/// The marks after a step back or forward.
+pub const STEP_BACK: Motion = Motion::new(90, Easing::OUT);
+pub const STEP_BACK_FROM: f32 = 0.5;
+/// How long a button says that it worked.
+pub const DONE_STAYS: Duration = Duration::from_millis(1400);
+/// The caret is there this long, and gone as long.
+pub const CARET: Duration = Duration::from_millis(530);
 /// The tick after saving.
 pub const TICK: Motion = Motion::new(160, Easing::SNUG);
 pub const TICK_FROM_SCALE: f32 = 0.5;

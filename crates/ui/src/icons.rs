@@ -26,6 +26,21 @@ pub const MINUS: &str = "M5.5 12h13";
 pub const PLUS: &str = "M12 5.5v13M5.5 12h13";
 pub const COPY: &str = "M9 11a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2zM15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3";
 
+pub const UNDO: &str = "M9 14L5 10l4-4M5 10h10a4.5 4.5 0 0 1 0 9h-2";
+pub const REDO: &str = "M15 14l4-4-4-4M19 10H9a4.5 4.5 0 0 0 0 9h2";
+pub const HIGHLIGHTER: &str =
+    "M3 19h4L17.5 8.5a2.8 2.8 0 1 0-4-4L3 15v4M12.5 5.5l4 4M4.5 13.5l4 4M21 15v4h-8l4-4z";
+pub const ARROW: &str = "M17 7L6 18M8 7h9v9";
+pub const FRAME: &str = "M5 6a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z";
+pub const TEXT: &str = "M6 8V5h12v3M12 5v14M9 19h6";
+pub const STEP: &str = "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M10 10l2-2v8";
+pub const COVER: &str = "M4 5h10M4 10h16v4H4zM4 19h7";
+/// The part of `COVER` that is filled.
+pub const COVER_BAR: &str = "M4 10h16v4H4z";
+pub const CROP: &str = "M8 4v11a1 1 0 0 0 1 1h11M4 8h11a1 1 0 0 1 1 1v11";
+pub const BACKDROP: &str =
+    "M4 5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM8 8h8v8H8z";
+
 const UPPER_BLADE: &str = "M3.2 7a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0-5.6 0M8.2 8.9L19 19";
 const LOWER_BLADE: &str = "M3.2 17a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0-5.6 0M8.2 15.1L19 5";
 

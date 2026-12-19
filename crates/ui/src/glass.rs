@@ -48,6 +48,12 @@ impl Glass {
         ..Self::PANEL
     };
 
+    /// A pane for buttons on the app's own paper.
+    pub const CLEAR: Self = Self {
+        blur: 2.5,
+        ..Self::PANEL
+    };
+
     /// A small pane with a thinner rim.
     pub const STRIP: Self = Self {
         radius: crate::theme::corner::BUTTON,

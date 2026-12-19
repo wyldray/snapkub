@@ -53,9 +53,13 @@ pub struct Theme {
     /// What pictures lie on, and the grid on it.
     pub mat: Colour,
     pub grid: Colour,
+    /// Between the lines of the grid, where there is room for more.
+    pub fine_grid: Colour,
     /// The edge of a sheet of paper.
     pub sheet_edge: Colour,
     pub panel: Skin,
+    /// For small panes on the app's own paper, which shows through more.
+    pub clear: Skin,
     /// Windows is in high contrast: no glass.
     pub solid: bool,
 }
@@ -93,6 +97,16 @@ const DARK_SKIN: Skin = Skin {
     ..LIGHT_SKIN
 };
 
+const LIGHT_CLEAR: Skin = Skin {
+    fill: WHITE.alpha(0.5),
+    ..LIGHT_SKIN
+};
+
+const DARK_CLEAR: Skin = Skin {
+    fill: Colour::rgb(0x2C2420).alpha(0.6),
+    ..DARK_SKIN
+};
+
 /// The key cap in settings: clearer than a panel, and light in both themes.
 pub const KEY_SKIN: Skin = Skin {
     fill: WHITE.alpha(0.46),
@@ -118,8 +132,10 @@ impl Theme {
         line: SHADOW.alpha(0.16),
         mat: WHITE,
         grid: Colour::rgb(0xFFD3BB),
+        fine_grid: Colour::rgb(0xFFEDE3),
         sheet_edge: Colour::rgb(0xE6DFDA),
         panel: LIGHT_SKIN,
+        clear: LIGHT_CLEAR,
         solid: false,
     };
 
@@ -131,8 +147,10 @@ impl Theme {
         line: WHITE.alpha(0.2),
         mat: Colour::rgb(0x1A1715),
         grid: Colour::rgb(0x4B3123),
+        fine_grid: Colour::rgb(0x2A201B),
         sheet_edge: Colour::rgb(0x4A423D),
         panel: DARK_SKIN,
+        clear: DARK_CLEAR,
         solid: false,
     };
 
@@ -141,14 +159,16 @@ impl Theme {
         if !high_contrast {
             return base;
         }
+        let plain = Skin {
+            fill: base.surface,
+            veil: base.surface,
+            rim: base.ink,
+            ..base.panel
+        };
         Self {
             solid: true,
-            panel: Skin {
-                fill: base.surface,
-                veil: base.surface,
-                rim: base.ink,
-                ..base.panel
-            },
+            panel: plain,
+            clear: plain,
             ..base
         }
     }

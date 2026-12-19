@@ -15,7 +15,6 @@ use domain::{
     picture::Picture,
 };
 use platform::{dib::Dib, event_loop::Next, preferences::Preferences};
-use windows::Win32::UI::WindowsAndMessaging::IDC_ARROW;
 
 pub use crate::{
     face::{Face, Stage, Touch},
@@ -23,7 +22,7 @@ pub use crate::{
 };
 use crate::{
     glass::Glass,
-    inbox::{Inbox, Input, KeyPress},
+    inbox::{Cursor, Inbox, Input, KeyPress, is_shift_down},
     layer::{Deaf, Layer, Nature},
     painter::Painter,
     surface::Surface,
@@ -55,6 +54,14 @@ pub trait View {
     fn set_out(&self, _: &mut Stage) {}
     /// Where the panel can be held to move it.
     fn can_drag(&self, _: DipPoint) -> bool {
+        false
+    }
+    /// Where people draw by hand, in pixels. What the pointer does there is told as it happens.
+    fn canvas(&self) -> Option<PxRect> {
+        None
+    }
+    /// Somebody is typing on the panel, so every key and letter goes to it.
+    fn is_typing(&self) -> bool {
         false
     }
     /// The part of the glass that `dress` covers completely, so nobody has to pour it.
@@ -147,6 +154,14 @@ pub enum PanelEvent<C> {
         at: DipPoint,
     },
     Dropped(C),
+    /// What the pointer does on the canvas, in pixels of the panel.
+    Hand {
+        what: Hand,
+        at: PxPoint,
+        shift: bool,
+    },
+    /// A letter, while people type on the panel.
+    Typed(char),
     /// The wheel turned by so many notches, away from people being more.
     Wheel(f32),
     /// The panel was moved by hand.
@@ -157,6 +172,19 @@ pub enum PanelEvent<C> {
     Dismissed,
     /// Another window became active.
     Left,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hand {
+    /// Over the canvas with the button up.
+    Over,
+    /// Somewhere else.
+    Away,
+    Down,
+    Drag,
+    Up,
+    /// Another window took the mouse in the middle of a drag.
+    Lost,
 }
 
 /// When a panel gets the keyboard.
@@ -228,6 +256,8 @@ enum Grip<C> {
     Panel(PxPoint),
     /// A button that can be carried, and whether it has left its place.
     Button { what: C, from: PxPoint, left: bool },
+    /// A drag that began on the canvas. It goes on outside.
+    Canvas,
 }
 
 pub struct Panel<V: View> {
@@ -249,6 +279,8 @@ pub struct Panel<V: View> {
     /// When the press now showing began or ended.
     press: Option<(Instant, bool)>,
     focus: usize,
+    /// The button that has the keyboard. Its place in the row can change.
+    focused: Option<V::Command>,
     pointer: Option<PxPoint>,
     /// Since when the pointer rests on the same button.
     resting: Instant,
@@ -291,7 +323,7 @@ impl<V: View> Panel<V> {
         let place = place_of(&view, &stand);
         let studio = kit.studio()?;
         let face = Face::new(&studio, &view, kit.theme(), stand.scale, behind.argb())?;
-        let inbox = Rc::new(Inbox::new(IDC_ARROW, quiet));
+        let inbox = Rc::new(Inbox::new(Cursor::Arrow, quiet));
         let nature = Nature {
             on_top: stand.on_top,
             quiet,
@@ -319,6 +351,7 @@ impl<V: View> Panel<V> {
             touch: Touch::default(),
             press: None,
             focus: 0,
+            focused: None,
             pointer: None,
             resting: Instant::now(),
             pouring: Duration::ZERO,
@@ -392,10 +425,38 @@ impl<V: View> Panel<V> {
         if size != self.face.size() {
             self.rebuild()?;
         }
-        self.focus = self.focus.min(self.view.controls().len().saturating_sub(1));
+        self.find_focus();
         self.follow_pointer();
         self.stale = true;
         Ok(())
+    }
+
+    /// The focus stays with its button when others come and go. When the button itself is gone,
+    /// nothing has the focus, so that Enter cannot do something people did not mean.
+    fn find_focus(&mut self) {
+        let controls = self.view.controls();
+        let at = |command| controls.iter().position(|c| c.command == command);
+        self.touch.focus = match self.focused {
+            Some(command) if self.touch.focus.is_some() => at(command),
+            _ => None,
+        };
+        self.focus = self
+            .touch
+            .focus
+            .unwrap_or(self.focus)
+            .min(controls.len().saturating_sub(1));
+    }
+
+    /// As `refresh`, after a change to what `dress` draws.
+    pub fn redress(&mut self) -> Result<(), PortError> {
+        let studio = self.kit.studio()?;
+        self.face.dress(&studio, &self.view);
+        self.refresh()
+    }
+
+    /// What the pointer looks like while it is on the panel.
+    pub fn set_cursor(&self, cursor: Cursor) {
+        self.inbox.set_cursor(cursor);
     }
 
     pub fn set_preferences(&mut self, preferences: Preferences) -> Result<(), PortError> {
@@ -501,22 +562,29 @@ impl<V: View> Panel<V> {
             Input::Leave => {
                 self.pointer = None;
                 self.follow_pointer();
-                None
+                self.view
+                    .canvas()
+                    .map(|_| hand(Hand::Away, PxPoint::default()))
             }
             Input::Press(at) => {
                 self.touch.focus = None;
                 self.tip = None;
-                self.hold(self.unscaled(at));
-                None
+                self.hold(self.unscaled(at))
             }
             Input::Release(at) => self.let_go(self.unscaled(at)),
             Input::Interrupted => {
                 self.show_press(None);
+                if self.grip == Some(Grip::Canvas) {
+                    self.grip = None;
+                    return Some(hand(Hand::Lost, PxPoint::default()));
+                }
                 self.drop_grip()
             }
             Input::Deactivated => Some(PanelEvent::Left),
             Input::Close => Some(PanelEvent::Dismissed),
+            Input::Key(key) if self.view.is_typing() => Some(PanelEvent::Key(key)),
             Input::Key(key) => self.key(key),
+            Input::Char(letter) => self.view.is_typing().then_some(PanelEvent::Typed(letter)),
             Input::Wheel(notches) => Some(PanelEvent::Wheel(notches)),
             Input::RightClick => None,
         }
@@ -543,8 +611,11 @@ impl<V: View> Panel<V> {
         match self.grip {
             None => {
                 self.follow_pointer();
-                None
+                let canvas = self.view.canvas()?;
+                let is_on = self.touch.hover.is_none() && canvas.contains(at);
+                Some(hand(if is_on { Hand::Over } else { Hand::Away }, at))
             }
+            Some(Grip::Canvas) => Some(hand(Hand::Drag, at)),
             Some(Grip::Panel(from)) => {
                 let to = self.stand.corner;
                 self.carry_to(PxPoint::new(to.x + at.x - from.x, to.y + at.y - from.y));
@@ -584,12 +655,17 @@ impl<V: View> Panel<V> {
         }
     }
 
-    fn hold(&mut self, at: PxPoint) {
+    fn hold(&mut self, at: PxPoint) -> Option<PanelEvent<V::Command>> {
         let on = self.control_at(at);
-        if on.is_none() && !self.view.can_drag(self.dip(at)) {
-            return;
+        let is_canvas = on.is_none() && self.view.canvas().is_some_and(|c| c.contains(at));
+        if on.is_none() && !is_canvas && !self.view.can_drag(self.dip(at)) {
+            return None;
         }
         self.inbox.hold_mouse(self.layer.handle());
+        if is_canvas {
+            self.grip = Some(Grip::Canvas);
+            return Some(hand(Hand::Down, at));
+        }
         match on {
             Some(i) => {
                 self.grip = self
@@ -606,11 +682,16 @@ impl<V: View> Panel<V> {
             }
             None => self.grip = Some(Grip::Panel(at)),
         }
+        None
     }
 
     fn let_go(&mut self, at: PxPoint) -> Option<PanelEvent<V::Command>> {
         let held = self.touch.pressed.filter(|_| self.is_held());
         self.inbox.let_mouse_go();
+        if self.grip == Some(Grip::Canvas) {
+            self.grip = None;
+            return Some(hand(Hand::Up, at));
+        }
         self.show_press(None);
         if let Some(event) = self.drop_grip() {
             return Some(event);
@@ -629,7 +710,7 @@ impl<V: View> Panel<V> {
             Grip::Button {
                 what, left: true, ..
             } => Some(PanelEvent::Dropped(what)),
-            Grip::Button { .. } => None,
+            Grip::Button { .. } | Grip::Canvas => None,
         }
     }
 
@@ -703,6 +784,7 @@ impl<V: View> Panel<V> {
     fn focus_at(&mut self, i: usize) -> Option<PanelEvent<V::Command>> {
         let command = self.view.controls().get(i)?.command;
         self.focus = i;
+        self.focused = Some(command);
         self.touch.focus = Some(i);
         self.stale = true;
         Some(PanelEvent::Focused(command))
@@ -710,8 +792,7 @@ impl<V: View> Panel<V> {
 
     /// The button that has the keyboard, if people use the keyboard at all.
     pub fn focused(&self) -> Option<V::Command> {
-        let i = self.touch.focus?;
-        self.view.controls().get(i).map(|c| c.command)
+        self.touch.focus.and(self.focused)
     }
 
     fn is_held(&self) -> bool {
@@ -890,6 +971,14 @@ impl<V: View> Panel<V> {
             Some(front) => self.layer.show(front, self.shown, pose.opacity),
             None => Ok(()),
         }
+    }
+}
+
+fn hand<C>(what: Hand, at: PxPoint) -> PanelEvent<C> {
+    PanelEvent::Hand {
+        what,
+        at,
+        shift: is_shift_down(),
     }
 }
 

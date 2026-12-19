@@ -5,7 +5,7 @@ use application::ports::PortError;
 use domain::{
     document::{
         ARROW_WIDTH, BACKGROUND_CORNER, BADGE_FONT_SIZE, Document, FRAME_WIDTH, HIGHLIGHTER_ALPHA,
-        HIGHLIGHTER_WIDTH, Mark, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch,
+        HIGHLIGHTER_WIDTH, Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch,
         TEXT_LINE_HEIGHT, TEXT_SIZE, arrow_head, badge_circle,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
@@ -34,9 +34,10 @@ pub fn text_style(density: f32) -> Type {
     Type::medium(TEXT_SIZE * density)
 }
 
-/// Draws every mark, with one drawing unit for each pixel of the picture.
-pub fn draw_marks(p: &Painter, document: &Document) {
-    for mark in document.marks() {
+/// Draws every mark, with one drawing unit for each pixel of the picture. `but` is left out, because
+/// people are typing in its place.
+pub fn draw_marks(p: &Painter, document: &Document, but: Option<MarkId>) {
+    for mark in document.marks().iter().filter(|m| Some(m.id) != but) {
         draw_mark(p, document, mark);
     }
 }
@@ -123,6 +124,47 @@ fn px_rect(r: PxRect) -> DipRect {
     Scale::ONE.rect_dip(r)
 }
 
+/// How far a line of text reaches above and below where it stands, as shares of its size. Thai marks
+/// stack up high.
+const ABOVE: f32 = 1.1;
+const BELOW: f32 = 0.42;
+/// Between text and the edge of the picture.
+const TEXT_MARGIN: f32 = 4.0;
+
+/// Where words that people typed at `at` go so that all of them can be seen: what is too long for the
+/// right edge moves to the left, and what is too long for the picture goes on below.
+pub fn seat(studio: &Studio, document: &Document, at: PicPoint, words: &str) -> (PicPoint, String) {
+    let density = document.density();
+    let style = text_style(density);
+    let margin = TEXT_MARGIN * density;
+    let crop = document.crop();
+    let room = (crop.w as f32 - 2.0 * margin).max(style.size);
+    let words = if studio.measure(words, style) > room {
+        studio
+            .wrapped(words, style, room)
+            .unwrap_or_else(|_| words.to_owned())
+    } else {
+        words.to_owned()
+    };
+    let widest = words
+        .split('\n')
+        .map(|line| studio.measure(line.trim_end(), style))
+        .fold(0.0, f32::max);
+    let more = words.matches('\n').count() as f32 * TEXT_LINE_HEIGHT * density;
+    let kept = |v: f32, least: f32, most: f32| v.min(most).max(least);
+    let x = kept(
+        at.x,
+        crop.x as f32 + margin,
+        crop.right() as f32 - margin - widest,
+    );
+    let y = kept(
+        at.y,
+        crop.y as f32 + ABOVE * style.size,
+        crop.bottom() as f32 - BELOW * style.size - more,
+    );
+    (PicPoint::new(x, y), words)
+}
+
 /// What leaves the editor: one flat picture. Nothing under a cover is in it, because the covered
 /// pixels are gone before anything is drawn.
 pub fn finished(studio: &Studio, document: &Document) -> Result<Picture, PortError> {
@@ -200,7 +242,7 @@ fn mark_pieces(
                     x: dx as f32,
                     y: dy as f32,
                 };
-                p.placed(origin, 1.0, || draw_marks(p, document));
+                p.placed(origin, 1.0, || draw_marks(p, document, None));
             });
         })?;
         let all = PxRect::new(0, 0, sheet.size.w, sheet.size.h);
@@ -353,6 +395,29 @@ mod tests {
         assert_eq!(out.pixel(PxPoint::new(54, 54)), green);
         let middle = out.pixel(PxPoint::new(54 + 50, 54 + 40));
         assert_eq!(middle, document.picture().pixel(PxPoint::new(150, 90)));
+    }
+
+    #[test]
+    fn long_text_moves_and_wraps_until_all_of_it_is_seen() {
+        let studio = Studio::new().unwrap();
+        let document = Document::new(noise(400, 300));
+        let seat = |at, words| seat(&studio, &document, at, words);
+        assert_eq!(
+            seat(pt(20.0, 100.0), "สั้น"),
+            (pt(20.0, 100.0), "สั้น".to_owned())
+        );
+        // Too close to the right and the bottom.
+        let (at, words) = seat(pt(390.0, 299.0), "กดปุ่มนี้");
+        assert!(at.x < 350.0 && at.y < 295.0);
+        assert!(at.x + studio.measure(&words, text_style(1.0)) <= 396.5);
+        // Wider than the whole picture.
+        let long = "กดปุ่มนี้แล้วรอจนกว่าหน้าจอจะเปลี่ยนเป็นสีเขียวทั้งหมดก่อนไปขั้นต่อไป";
+        let (at, words) = seat(pt(200.0, 290.0), long);
+        assert!(words.contains('\n'));
+        assert_eq!(words.replace('\n', ""), long);
+        assert!((4.0..40.0).contains(&at.x));
+        let last = at.y + words.matches('\n').count() as f32 * TEXT_LINE_HEIGHT;
+        assert!(last < 292.0);
     }
 
     #[test]

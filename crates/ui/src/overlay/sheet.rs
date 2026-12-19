@@ -17,7 +17,7 @@ use windows::{
             SetDIBitsToDevice, ValidateRect,
         },
         UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, IDC_CROSS, LWA_ALPHA, SW_SHOWNOACTIVATE,
+            GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SW_SHOWNOACTIVATE,
             SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, WS_EX_LAYERED,
             WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
@@ -30,7 +30,7 @@ use super::{
     sprites::Sprite,
 };
 use crate::{
-    inbox::{Inbox, Queue},
+    inbox::{Cursor, Inbox, Queue},
     surface::Surface,
 };
 
@@ -54,7 +54,7 @@ impl Sheet {
     /// Starts invisible; `fade_in` brings it up.
     pub fn new(screen: Screen, picture: Picture, queue: Rc<Queue>) -> Result<Self, PortError> {
         let origin = screen.place.origin();
-        let inbox = Rc::new(Inbox::sharing(queue, origin, IDC_CROSS, true));
+        let inbox = Rc::new(Inbox::sharing(queue, origin, Cursor::Cross, true));
         let window = Window::new(
             w!("SnapKub"),
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,

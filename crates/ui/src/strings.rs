@@ -103,6 +103,50 @@ pub mod set {
     }
 }
 
+pub mod editor {
+    pub const UNDO: &str = "เลิกทำ (Ctrl+Z)";
+    pub const REDO: &str = "ทำซ้ำ (Ctrl+Y)";
+    pub const READ: &str = "ดึงข้อความ";
+    pub const PIN: &str = "ปักไว้บนจอ";
+    pub const SAVE: &str = "เซฟ";
+    pub const SAVE_TIP: &str = "เซฟ (Ctrl+S)";
+    pub const SAVED: &str = "เซฟแล้ว";
+    pub const COPY: &str = "คัดลอก";
+    pub const COPY_TIP: &str = "คัดลอก (Ctrl+C)";
+    pub const COPIED: &str = "คัดลอกแล้ว";
+    pub const DONE: &str = "เสร็จ";
+    pub const DONE_SET: &str = "เก็บเข้าชุด";
+    pub const DONE_PIN: &str = "เก็บลงภาพปัก";
+    pub const CLOSE: &str = "ปิด (Esc)";
+
+    /// Name with its key, and what to do with it.
+    pub const PEN: [&str; 2] = ["ปากกา (P)", "ลากเพื่อวาด"];
+    pub const HIGHLIGHTER: [&str; 2] = ["ไฮไลต์ (H)", "ลากทับส่วนที่อยากเน้น"];
+    pub const ARROW: [&str; 2] = ["ลูกศร (A)", "ลากไปหาจุดที่อยากชี้"];
+    pub const FRAME: [&str; 2] = ["กรอบ (R)", "ลากล้อมส่วนที่อยากให้มอง"];
+    pub const TEXT: [&str; 2] = ["ข้อความ (T)", "คลิกบนภาพแล้วพิมพ์ได้เลย"];
+    pub const STEP: [&str; 2] = ["ตัวเลข (N)", "คลิกทีละจุด เลขเรียงต่อให้เอง"];
+    pub const COVER: [&str; 2] = ["ปิดข้อมูลลับ (B)", "ลากทับส่วนที่ไม่อยากให้ใครเห็น"];
+    pub const CROP: [&str; 2] = ["ครอป (C)", "ลากคลุมส่วนที่อยากเก็บไว้"];
+    pub const BACKDROP: [&str; 2] = ["พื้นหลัง (G)", "กดซ้ำเพื่อเอาออก"];
+    /// Instead of what to do, while a mark that is there already is picked.
+    pub const PICKED: &str = "ลากเพื่อย้าย กด Delete เพื่อลบ";
+    pub const WRITING: &str = "กด Enter เมื่อพิมพ์เสร็จ กด Esc เพื่อยกเลิก";
+    pub const TYPE_HERE: &str = "พิมพ์แล้วกด Enter";
+
+    /// In the order of `Swatch::ALL`.
+    pub const COLOURS: [&str; 6] = ["สีส้ม", "สีขาว", "สีเหลือง", "สีเขียว", "สีน้ำเงิน", "สีดำ"];
+
+    /// The question before closing, how to lose the work and how to keep it.
+    pub const ASK_COPY: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้คัดลอก", "ปิดเลย", "คัดลอกแล้วปิด"];
+    pub const ASK_SET: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้เก็บเข้าชุด", "ไม่เก็บ", "เก็บแล้วปิด"];
+    pub const ASK_PIN: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้เก็บลงภาพปัก", "ไม่เก็บ", "เก็บแล้วปิด"];
+
+    pub fn size(w: i32, h: i32) -> String {
+        format!("{w} × {h} px")
+    }
+}
+
 pub mod notice {
     pub const CAPTURE_FAILED: &str = "แคปจอไม่ได้ ลองกดอีกครั้ง";
     pub const SET_FULL: &str = "ชุดนี้ครบ 30 ภาพแล้ว ภาพนี้คัดลอกแยกให้ จบชุดนี้แล้วเริ่มชุดใหม่ได้เลย";

@@ -21,5 +21,6 @@ pub mod strings;
 pub mod surface;
 mod svg_path;
 pub mod switch;
+pub mod text_field;
 pub mod theme;
 pub mod tip;
