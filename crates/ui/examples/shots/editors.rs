@@ -171,6 +171,9 @@ pub fn editors(studio: &Studio, dir: &Path) {
     desk.editor.type_words("เลือกชื่อไฟล์ก่อนบันทึก", studio);
     desk.choose(Command::Colour(Swatch::White));
     shot(studio, dir, "editor-typed", &desk.editor, false, 144, rest);
+    let _ = desk.editor.finish_writing(studio);
+    desk.hand(Hand::Over, (90.0, 195.0));
+    shot(studio, dir, "editor-words", &desk.editor, false, 144, rest);
 
     let mut desk = Desk::new(studio, PIECE, Home::Pin, 144, free);
     desk.fill();
