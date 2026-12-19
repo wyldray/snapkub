@@ -1,6 +1,6 @@
 //! Everything the use cases need from the outside world.
 
-use std::{rc::Rc, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use domain::{
     geometry::{PxRect, Scale},
@@ -62,8 +62,13 @@ pub trait SetStore {
     fn read(&self, id: PictureId) -> Result<Vec<u8>, PortError>;
     /// Forgetting a picture that is not there is not an error.
     fn remove(&self, id: PictureId) -> Result<(), PortError>;
-    /// Forgets every picture of every set.
+    /// Forgets every picture of every set, and the files made by `export`.
     fn clear(&self) -> Result<(), PortError>;
+    /// Makes one file per picture, in the order given, for pasting as files. `number` is the step
+    /// the file is named after: `SnapKub 3.png`. Every call makes its files in a place of its own,
+    /// because the program that pasted last time may still be using the files of that paste.
+    /// Answers once per picture, in order: its file, or `None` when it could not be made.
+    fn export(&self, pictures: &[(usize, PictureId)]) -> Result<Vec<Option<PathBuf>>, PortError>;
 }
 
 pub trait SettingsStore {

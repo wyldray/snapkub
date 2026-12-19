@@ -239,6 +239,21 @@ mod tests {
             }
             Ok(())
         }
+
+        fn export(
+            &self,
+            pictures: &[(usize, PictureId)],
+        ) -> Result<Vec<Option<std::path::PathBuf>>, PortError> {
+            let files = self.files.borrow();
+            Ok(pictures
+                .iter()
+                .map(|(number, id)| {
+                    files
+                        .contains_key(&id.get())
+                        .then(|| format!("SnapKub {number}.png").into())
+                })
+                .collect())
+        }
     }
 
     /// A PNG signature followed by each pixel's lowest byte: enough to tell pictures apart.
