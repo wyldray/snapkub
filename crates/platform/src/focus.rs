@@ -33,6 +33,11 @@ pub fn take(window: HWND) -> bool {
     unsafe {
         let _ = SetForegroundWindow(window);
     }
+    is_on(window)
+}
+
+/// Whether people are working in `window` right now.
+pub fn is_on(window: HWND) -> bool {
     active() == window
 }
 

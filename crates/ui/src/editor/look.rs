@@ -110,8 +110,8 @@ impl View for Editor {
         self.is_writing()
     }
 
-    fn covered(&self, scale: Scale) -> PxRect {
-        scale.rect_px(self.plan.all())
+    fn is_solid(&self) -> bool {
+        true
     }
 
     fn rescale(&mut self, scale: Scale) {
@@ -201,7 +201,7 @@ impl View for Editor {
             }
             EditorCommand::Main => {
                 let (icon, label) = match (self.home, done) {
-                    (Home::Clipboard, Some(Done::Copied)) => (icons::TICK, words::COPIED),
+                    (_, Some(Done::Copied)) => (icons::TICK, words::COPIED),
                     (Home::Clipboard, _) => (icons::COPY, words::COPY),
                     (Home::Set | Home::Pin, _) => (icons::TICK, words::DONE),
                 };

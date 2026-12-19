@@ -67,6 +67,7 @@ impl Tip {
             on_top: true,
             ghost: true,
             quiet: true,
+            ..Nature::default()
         };
         let cover = outer.offset(place.x, place.y);
         let layer = Layer::new(cover, nature, Some(owner), Rc::new(Deaf))?;

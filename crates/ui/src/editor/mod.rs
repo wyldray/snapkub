@@ -34,7 +34,7 @@ use crate::{
 use plan::Plan;
 
 /// Most characters of one text. More belongs into a document.
-const MOST_TYPED: usize = 200;
+pub const MOST_TYPED: usize = 200;
 /// How far off a mark the pointer may be, in design units.
 const REACH: f32 = 8.0;
 /// Drawing may begin this far beside the picture, because people aim at its edge.
@@ -94,6 +94,7 @@ pub enum Want {
 pub enum Done {
     Copied,
     Saved,
+    Pinned,
 }
 
 /// Text that people are typing on the picture.
@@ -219,9 +220,20 @@ impl Editor {
 
     /// Something worked. `revision` is the state of the picture that it worked for.
     pub fn show_done(&mut self, done: Done, revision: u64) {
-        self.editing.mark_safe_as(revision);
+        // A copy or a file is not yet the picture in the set or on the pin.
+        if self.home == Home::Clipboard {
+            self.editing.mark_safe_as(revision);
+        }
         self.done = Some((done, Instant::now()));
         self.is_asking &= self.is_dirty();
+    }
+
+    /// The window stands on another screen now. Typing goes on.
+    pub fn arrange(&mut self, scale: Scale, free: PxSize, studio: &Studio) {
+        self.scale = scale;
+        self.plan = Plan::new(self.document(), scale, free);
+        self.under = None;
+        self.lay_field(studio);
     }
 
     fn fit(&self) -> Fit {
@@ -277,7 +289,11 @@ impl Editor {
                 self.is_asking = was_asking;
                 return self.leave();
             }
-            EditorCommand::Tool(tool) => self.editing.take(tool),
+            EditorCommand::Tool(tool) => {
+                self.editing.take(tool);
+                // Another tool takes hold of other marks.
+                self.under = None;
+            }
             EditorCommand::Backdrop => {
                 if self.editing.toggle_backdrop().is_err() {
                     return Some(Want::TooLarge);

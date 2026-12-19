@@ -1,0 +1,314 @@
+//! The editor at work: it grows out of the picture people clicked, follows their hands, and stays
+//! within reach on every screen.
+
+use std::time::Instant;
+
+use application::{edit::Editing, ports::PortError};
+use domain::{
+    geometry::{PxPoint, PxRect, PxSize, Scale},
+    motion::{self, Arrival},
+    picture::Picture,
+};
+use platform::{
+    event_loop::Next,
+    preferences::Preferences,
+    screens::{pointer, work_area},
+};
+use ui::{
+    editor::{Done, Editor, EditorCommand, Home, MOST_TYPED, Want},
+    painter::Studio,
+    panel::{Kit, Panel, PanelEvent, Stand, View},
+};
+
+/// The window starts at least this small, so that people see it grow.
+const GROWS_FROM: f32 = 0.9;
+/// And at least this large, so that it does not shoot across the screen.
+const LEAST_START: f32 = 0.2;
+
+pub struct EditorWindow {
+    panel: Panel<Editor>,
+    kit: Kit,
+    /// The screen it is laid out for.
+    ground: (Scale, PxSize),
+    /// Where the pointer was seen last.
+    pointer: PxPoint,
+}
+
+impl EditorWindow {
+    /// `density` is the scale of the screen the picture was taken from, and `from` where people see
+    /// the picture now.
+    pub fn open(
+        kit: Kit,
+        picture: Picture,
+        density: f32,
+        home: Home,
+        from: Option<PxRect>,
+    ) -> Result<Self, PortError> {
+        let near = from.map_or_else(pointer, PxRect::middle);
+        let (free, scale) = work_area(near).ok_or(PortError::BadPicture)?;
+        let editor = Editor::new(Editing::new(picture, density), home, scale, free.size());
+        let size = scale.size_px(editor.size());
+        let middle = free.middle();
+        let corner = PxPoint::new(middle.x - size.w / 2, middle.y - size.h / 2);
+        let place = PxRect::new(corner.x, corner.y, size.w, size.h);
+        let mut stand = Stand {
+            listed: true,
+            ..Stand::new(corner, scale)
+        };
+        if let Some(from) = from {
+            let image = editor.sheet_place().offset(corner.x, corner.y);
+            let (start, anchor) = growth(from, image, place);
+            stand.anchor = anchor;
+            stand.arrives = Arrival {
+                from_scale: start,
+                ..motion::EDITOR_ARRIVES
+            };
+        }
+        Ok(Self {
+            panel: Panel::open(editor, kit.clone(), stand)?,
+            kit,
+            ground: (scale, free.size()),
+            pointer: PxPoint::default(),
+        })
+    }
+
+    pub fn home(&self) -> Home {
+        self.panel.view.home()
+    }
+
+    /// A number that only this state of the picture has.
+    pub fn revision(&self) -> u64 {
+        self.panel.view.revision()
+    }
+
+    /// The picture as people would get it now.
+    pub fn finished(&self) -> Result<Picture, PortError> {
+        self.panel.view.finished(&*self.kit.studio()?)
+    }
+
+    pub fn close(&mut self) {
+        self.panel.close();
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.panel.is_closing()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.panel.is_closed()
+    }
+
+    pub fn is_asking(&self) -> bool {
+        self.panel.view.is_asking()
+    }
+
+    /// Nobody works in it right now.
+    pub fn is_still(&self) -> bool {
+        self.panel.is_still() && !self.panel.is_active() && !self.panel.view.is_writing()
+    }
+
+    /// Gives back what is only needed to draw.
+    pub fn rest(&mut self) {
+        self.panel.rest();
+    }
+
+    pub fn raise(&self) {
+        self.panel.raise();
+    }
+
+    /// Closes the window, or asks in it first if something would be lost.
+    pub fn leave(&mut self) {
+        match self.panel.view.leave() {
+            Some(_) => self.close(),
+            None => {
+                self.show(false);
+                self.raise();
+            }
+        }
+    }
+
+    /// Something worked for the picture as it was at `revision`.
+    pub fn show_done(&mut self, done: Done, revision: u64) {
+        let was_asking = self.is_asking();
+        self.panel.view.show_done(done, revision);
+        self.show(was_asking);
+    }
+
+    pub fn set_preferences(&mut self, preferences: Preferences) -> Result<(), PortError> {
+        self.kit.preferences = preferences;
+        self.panel.set_preferences(preferences)
+    }
+
+    /// Comes back into sight if its monitor is gone.
+    pub fn screens_changed(&mut self) {
+        self.panel.settle();
+        self.settle(true);
+    }
+
+    /// After a move: takes on the size that fits the screen it now stands on.
+    fn settle(&mut self, must_be_seen: bool) {
+        let place = self.panel.place();
+        let Some((free, _)) = work_area(place.middle()) else {
+            return;
+        };
+        let ground = (self.panel.scale(), free.size());
+        let moved = place.kept_in(free);
+        if ground == self.ground {
+            if must_be_seen {
+                self.panel.move_to(moved.origin());
+            }
+            return;
+        }
+        let Ok(studio) = self.kit.studio() else {
+            return;
+        };
+        self.ground = ground;
+        self.panel.view.arrange(ground.0, ground.1, &studio);
+        let place = self.panel.place().kept_in(free);
+        // A failed look leaves the old one, which the next change replaces.
+        let _ = self.panel.reshape(place.origin());
+    }
+
+    /// Handles what people did. Answers what the editor cannot do itself.
+    pub fn events(&mut self) -> Vec<Want> {
+        let events = self.panel.events();
+        let Ok(studio) = self.kit.studio() else {
+            return Vec::new();
+        };
+        let was_asking = self.is_asking();
+        let mut looks_new = false;
+        let mut wants = Vec::new();
+        for event in events {
+            let (is_new, want) = self.follow(event, &studio);
+            looks_new |= is_new;
+            wants.extend(want.and_then(|want| self.help(want, &studio)));
+        }
+        if looks_new {
+            self.show(was_asking);
+        }
+        wants
+    }
+
+    /// Answers whether anything looks different, and what is left to do.
+    fn follow(
+        &mut self,
+        event: PanelEvent<EditorCommand>,
+        studio: &Studio,
+    ) -> (bool, Option<Want>) {
+        let editor = &mut self.panel.view;
+        match event {
+            PanelEvent::Chosen(command) => (true, editor.choose(command, studio)),
+            PanelEvent::Dismissed => (true, editor.escape()),
+            PanelEvent::Key(key) => (true, editor.key(key, studio)),
+            PanelEvent::Typed(letter) => {
+                editor.type_words(letter.encode_utf8(&mut [0; 4]), studio);
+                (true, None)
+            }
+            PanelEvent::Hand { what, at, shift } => {
+                let is_new = editor.hand(what, at, shift, studio);
+                self.pointer = at;
+                let cursor = self.panel.view.cursor(at);
+                self.panel.set_cursor(cursor);
+                (is_new, None)
+            }
+            PanelEvent::Moved => {
+                if !self.panel.is_carried() {
+                    self.settle(false);
+                }
+                (false, None)
+            }
+            _ => (false, None),
+        }
+    }
+
+    /// Does what only needs the clipboard's words.
+    fn help(&mut self, want: Want, studio: &Studio) -> Option<Want> {
+        match want {
+            Want::CopyWords(words) => {
+                // People see that it failed when they paste, and the words are still here.
+                let _ = self.panel.copy_words(&words);
+                None
+            }
+            Want::PasteWords => {
+                if let Some(words) = self.panel.copied_words(MOST_TYPED) {
+                    self.panel.view.type_words(&words, studio);
+                }
+                None
+            }
+            other => Some(other),
+        }
+    }
+
+    /// Draws the editor again as it is now.
+    fn show(&mut self, was_asking: bool) {
+        // A failed redraw leaves the old look; the next change tries again.
+        let _ = if self.panel.view.needs_dress() {
+            self.panel.redress()
+        } else {
+            self.panel.refresh()
+        };
+        if self.is_asking() && !was_asking {
+            self.panel.focus_on(EditorCommand::Keep);
+        }
+        self.panel.set_cursor(self.panel.view.cursor(self.pointer));
+    }
+
+    pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
+        let calm = self.kit.preferences.calm;
+        let (looks_new, next) = self.panel.view.step(now, calm);
+        if looks_new {
+            self.show(self.is_asking());
+        }
+        Ok(next.sooner(self.panel.tick(now)?))
+    }
+}
+
+/// How small the window starts, and the spot that stays still, so that the picture in it grows out of
+/// `from`. `image` is where the picture is in the window that stands at `place`.
+fn growth(from: PxRect, image: PxRect, place: PxRect) -> (f32, (f32, f32)) {
+    let start = from.w as f32 / image.w.max(1) as f32;
+    let start = start.clamp(LEAST_START, GROWS_FROM);
+    let still = |from: i32, image: i32, corner: i32, side: i32| {
+        let still = (from as f32 - start * image as f32) / (1.0 - start);
+        (still - corner as f32) / side.max(1) as f32
+    };
+    let (a, b) = (from.middle(), image.middle());
+    let anchor = (
+        still(a.x, b.x, place.x, place.w),
+        still(a.y, b.y, place.y, place.h),
+    );
+    (start, anchor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_starts_where_people_see_it() {
+        let place = PxRect::new(400, 200, 1680, 930);
+        let image = PxRect::new(800, 400, 900, 600);
+        let from = PxRect::new(2100, 1100, 300, 200);
+        let (start, (x, y)) = growth(from, image, place);
+        assert!((start - 1.0 / 3.0).abs() < 1e-3);
+        // As the panel does it.
+        let still = PxPoint::new(
+            place.x + (place.w as f32 * x) as i32,
+            place.y + (place.h as f32 * y) as i32,
+        );
+        let shown = image.scaled_about(still, start);
+        assert!((shown.x - from.x).abs() <= 2 && (shown.y - from.y).abs() <= 2);
+        assert!((shown.w - from.w).abs() <= 2);
+    }
+
+    #[test]
+    fn even_a_picture_of_the_same_size_lets_the_window_grow() {
+        let place = PxRect::new(0, 0, 1000, 600);
+        let image = PxRect::new(100, 100, 800, 400);
+        let (start, _) = growth(image.offset(50, 0), image, place);
+        assert_eq!(start, GROWS_FROM);
+        let (start, (x, y)) = growth(PxRect::new(5, 5, 4, 2), image, place);
+        assert_eq!(start, LEAST_START);
+        assert!(x.is_finite() && y.is_finite());
+    }
+}

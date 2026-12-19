@@ -14,7 +14,7 @@ use domain::{
     motion::{self, Arrival, Farewell},
     picture::Picture,
 };
-use platform::{dib::Dib, event_loop::Next, preferences::Preferences};
+use platform::{clipboard::words, dib::Dib, event_loop::Next, focus, preferences::Preferences};
 
 pub use crate::{
     face::{Face, Stage, Touch},
@@ -67,6 +67,10 @@ pub trait View {
     /// The part of the glass that `dress` covers completely, so nobody has to pour it.
     fn covered(&self, _: Scale) -> PxRect {
         PxRect::default()
+    }
+    /// `dress` draws all of the panel, so nobody has to look at what is behind.
+    fn is_solid(&self) -> bool {
+        false
     }
     /// There is nothing to draw on top of what `dress` did.
     fn is_finished(&self) -> bool {
@@ -205,6 +209,8 @@ pub struct Stand {
     pub anchor: (f32, f32),
     /// Always above other windows.
     pub on_top: bool,
+    /// Can be found in the taskbar and with Alt+Tab, as a window that people work in for a while.
+    pub listed: bool,
     pub keyboard: Keyboard,
     pub arrives: Arrival,
     pub leaves: Farewell,
@@ -218,6 +224,7 @@ impl Stand {
             scale,
             anchor: (0.5, 0.5),
             on_top: false,
+            listed: false,
             keyboard: Keyboard::AtOnce,
             arrives: motion::GLASS_ARRIVES,
             leaves: motion::GLASS_LEAVES,
@@ -292,13 +299,13 @@ pub struct Panel<V: View> {
 
 impl<V: View> Panel<V> {
     pub fn open(view: V, kit: Kit, stand: Stand) -> Result<Self, PortError> {
-        let behind = kit.source.grab(place_of(&view, &stand))?;
-        Self::open_over(view, kit, stand, &behind)
+        let behind = look_behind(&view, &kit, place_of(&view, &stand))?;
+        Self::build(view, kit, stand, pixels(&behind), None)
     }
 
     /// For when the desk cannot show yet what will be behind: `behind` is what the panel covers.
     pub fn open_over(view: V, kit: Kit, stand: Stand, behind: &Picture) -> Result<Self, PortError> {
-        Self::build(view, kit, stand, behind, None)
+        Self::build(view, kit, stand, behind.argb(), None)
     }
 
     /// A panel that always lies right above `under`, and has to be dropped before it.
@@ -309,28 +316,30 @@ impl<V: View> Panel<V> {
         behind: &Picture,
         under: &Panel<W>,
     ) -> Result<Self, PortError> {
-        Self::build(view, kit, stand, behind, Some(&under.layer))
+        Self::build(view, kit, stand, behind.argb(), Some(&under.layer))
     }
 
     fn build(
         view: V,
         kit: Kit,
         stand: Stand,
-        behind: &Picture,
+        behind: &[u32],
         owner: Option<&Layer>,
     ) -> Result<Self, PortError> {
         let quiet = stand.keyboard == Keyboard::Never;
         let place = place_of(&view, &stand);
         let studio = kit.studio()?;
-        let face = Face::new(&studio, &view, kit.theme(), stand.scale, behind.argb())?;
+        let face = Face::new(&studio, &view, kit.theme(), stand.scale, behind)?;
         let inbox = Rc::new(Inbox::new(Cursor::Arrow, quiet));
         let nature = Nature {
             on_top: stand.on_top,
             quiet,
             ghost: false,
+            listed: stand.listed,
         };
         let ghost = Nature {
             ghost: true,
+            listed: false,
             ..nature
         };
         let under = face.outer().offset(place.x, place.y);
@@ -367,9 +376,24 @@ impl<V: View> Panel<V> {
         Ok(panel)
     }
 
+    /// People are working in this panel right now.
+    pub fn is_active(&self) -> bool {
+        focus::is_on(self.layer.handle())
+    }
+
     /// Puts the panel in front of everything and gives it the keyboard.
     pub fn raise(&self) {
         self.layer.raise();
+    }
+
+    /// Puts words that people copied on the panel on the clipboard.
+    pub fn copy_words(&self, text: &str) -> Result<(), PortError> {
+        words::put(self.layer.handle(), text)
+    }
+
+    /// The words on the clipboard, up to `most` characters.
+    pub fn copied_words(&self, most: usize) -> Option<String> {
+        words::get(self.layer.handle(), most)
     }
 
     pub fn close(&mut self) {
@@ -465,14 +489,14 @@ impl<V: View> Panel<V> {
     }
 
     fn rebuild(&mut self) -> Result<(), PortError> {
-        let behind = self.kit.source.grab(self.place())?;
+        let behind = look_behind(&self.view, &self.kit, self.place())?;
         let studio = self.kit.studio()?;
         self.face = Face::new(
             &studio,
             &self.view,
             self.kit.theme(),
             self.stand.scale,
-            behind.argb(),
+            pixels(&behind),
         )?;
         self.shadow = Some(self.face.shadow()?);
         self.stale = true;
@@ -500,7 +524,8 @@ impl<V: View> Panel<V> {
 
     /// Follows the hand.
     fn carry_to(&mut self, corner: PxPoint) {
-        if self.pouring <= QUICK_LOOK || self.phase != Phase::Open {
+        let is_quick = self.pouring <= QUICK_LOOK && !self.view.is_solid();
+        if is_quick || self.phase != Phase::Open {
             return self.move_to(corner);
         }
         self.stand.corner = corner;
@@ -534,12 +559,12 @@ impl<V: View> Panel<V> {
     /// For a panel that lies on another one: moves it and shows `behind` through its glass.
     pub fn stand_on(&mut self, corner: PxPoint, behind: &Picture) -> Result<(), PortError> {
         self.stand.corner = corner;
-        self.look_at(behind)
+        self.look_at(behind.argb())
     }
 
-    fn look_at(&mut self, behind: &Picture) -> Result<(), PortError> {
+    fn look_at(&mut self, behind: &[u32]) -> Result<(), PortError> {
         let studio = self.kit.studio()?;
-        self.face.pour(&studio, &self.view, behind.argb())?;
+        self.face.pour(&studio, &self.view, behind)?;
         self.stale = true;
         Ok(())
     }
@@ -843,12 +868,15 @@ impl<V: View> Panel<V> {
 
     /// Looks again at what is behind. A failed look keeps the old picture.
     fn pour_again(&mut self) {
+        self.stale = true;
+        if self.view.is_solid() && !self.face.is_resting() {
+            return;
+        }
         let started = Instant::now();
-        if let Ok(behind) = self.kit.source.grab(self.place()) {
-            let _ = self.look_at(&behind);
+        if let Ok(behind) = look_behind(&self.view, &self.kit, self.place()) {
+            let _ = self.look_at(pixels(&behind));
         }
         self.pouring = started.elapsed();
-        self.stale = true;
     }
 
     /// Moves the animations on and shows the result.
@@ -972,6 +1000,18 @@ impl<V: View> Panel<V> {
             None => Ok(()),
         }
     }
+}
+
+/// What the panel covers at `place`, if any of it can be seen.
+fn look_behind<V: View>(view: &V, kit: &Kit, place: PxRect) -> Result<Option<Picture>, PortError> {
+    if view.is_solid() {
+        return Ok(None);
+    }
+    kit.source.grab(place).map(Some)
+}
+
+fn pixels(behind: &Option<Picture>) -> &[u32] {
+    behind.as_ref().map_or(&[], Picture::argb)
 }
 
 fn hand<C>(what: Hand, at: PxPoint) -> PanelEvent<C> {

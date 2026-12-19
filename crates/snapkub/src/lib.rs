@@ -6,6 +6,7 @@ mod asks;
 mod bench;
 mod board_window;
 mod card_window;
+mod editor_window;
 mod pin_window;
 mod placing;
 mod set_corner;

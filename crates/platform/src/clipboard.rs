@@ -5,6 +5,8 @@
 //! Formats are promised best first, because a program takes the first one it understands. Two
 //! small flags keep the automatic copy, which may show private things, out of Win+V and the cloud.
 
+pub mod words;
+
 use std::{
     cell::{Cell, RefCell},
     os::windows::ffi::OsStrExt,

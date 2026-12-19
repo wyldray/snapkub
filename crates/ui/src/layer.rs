@@ -16,8 +16,8 @@ use windows::{
         UI::WindowsAndMessaging::{
             SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
             SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
-            WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::w,
@@ -33,6 +33,8 @@ pub struct Nature {
     pub quiet: bool,
     /// Clicks go to whatever is behind.
     pub ghost: bool,
+    /// Can be found in the taskbar and with Alt+Tab.
+    pub listed: bool,
 }
 
 pub struct Layer {
@@ -49,7 +51,9 @@ impl Layer {
         handler: Rc<dyn Handler>,
     ) -> Result<Self, PortError> {
         let style = [
-            (true, WS_EX_LAYERED | WS_EX_TOOLWINDOW),
+            (true, WS_EX_LAYERED),
+            (nature.listed, WS_EX_APPWINDOW),
+            (!nature.listed, WS_EX_TOOLWINDOW),
             (nature.on_top, WS_EX_TOPMOST),
             (nature.quiet || nature.ghost, WS_EX_NOACTIVATE),
             (nature.ghost, WS_EX_TRANSPARENT),

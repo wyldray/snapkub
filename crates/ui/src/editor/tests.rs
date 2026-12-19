@@ -135,6 +135,12 @@ fn only_what_was_saved_is_safe() {
     desk.editor.show_done(Done::Saved, desk.editor.revision());
     assert!(!desk.editor.is_dirty());
     assert_eq!(desk.editor.escape(), Some(Want::Close));
+    // A file is no reason to forget that the set still has the old picture.
+    let mut desk = Desk::new(Home::Set);
+    desk.tool(Tool::Arrow);
+    desk.drag((50, 50), (200, 200));
+    desk.editor.show_done(Done::Saved, desk.editor.revision());
+    assert!(desk.editor.is_dirty());
 }
 
 #[test]

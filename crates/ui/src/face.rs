@@ -160,7 +160,8 @@ pub struct Face {
 }
 
 impl Face {
-    /// `behind` is what the panel covers: exactly the panel's size in pixels.
+    /// `behind` is what the panel covers: exactly the panel's size in pixels. Nobody looks at it when
+    /// the view is solid.
     pub fn new<V: View>(
         studio: &Studio,
         view: &V,
@@ -196,8 +197,10 @@ impl Face {
             Some(base) => base,
             None => Dib::new(self.size)?,
         };
-        let covered = view.covered(self.scale);
-        self.pane.pour_bare(behind, base.argb_mut(), covered);
+        if !view.is_solid() {
+            let covered = view.covered(self.scale);
+            self.pane.pour_bare(behind, base.argb_mut(), covered);
+        }
         self.base = Some(base);
         self.dress(studio, view);
         Ok(())

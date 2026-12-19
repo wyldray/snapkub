@@ -31,6 +31,7 @@ impl Flight {
             on_top: true,
             quiet: true,
             ghost: true,
+            ..Nature::default()
         };
         let flight = Self {
             layer: Layer::new(from, nature, None, Rc::new(Deaf))?,

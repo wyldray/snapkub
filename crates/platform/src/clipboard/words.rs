@@ -1,0 +1,56 @@
+//! Plain text on the clipboard, for what people type into a picture.
+
+use application::ports::PortError;
+use windows::Win32::{
+    Foundation::{HGLOBAL, HWND},
+    System::{
+        DataExchange::{EmptyClipboard, GetClipboardData},
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        Ole::CF_UNICODETEXT,
+    },
+};
+
+use super::{Open, put_bytes};
+use crate::error::Step;
+
+const FORMAT: u32 = CF_UNICODETEXT.0 as u32;
+
+/// Puts `words` on the clipboard in place of what is there. `owner` is a window of ours.
+pub fn put(owner: HWND, words: &str) -> Result<(), PortError> {
+    let bytes: Vec<u8> = words
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let _open = Open::new(owner)?;
+    // SAFETY: the clipboard is open.
+    unsafe { EmptyClipboard() }.step("empty clipboard")?;
+    put_bytes(FORMAT, &bytes, false)
+}
+
+/// The text on the clipboard, or the first `most` 16-bit units of it. Another program wrote it, so
+/// neither its length nor its content can be trusted.
+pub fn get(owner: HWND, most: usize) -> Option<String> {
+    let _open = Open::new(owner).ok()?;
+    // SAFETY: the clipboard is open. The block stays Windows' own.
+    let block = HGLOBAL(unsafe { GetClipboardData(FORMAT) }.ok()?.0);
+    // SAFETY: the block lives while the clipboard is open, and no more of it is read than it has.
+    let units = unsafe {
+        let start = GlobalLock(block).cast::<u8>();
+        if start.is_null() {
+            return None;
+        }
+        let len = GlobalSize(block).min(most.saturating_mul(2));
+        let bytes = std::slice::from_raw_parts(start, len);
+        let units: Vec<u16> = bytes
+            .as_chunks()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .take_while(|unit| *unit != 0)
+            .collect();
+        let _ = GlobalUnlock(block);
+        units
+    };
+    Some(String::from_utf16_lossy(&units))
+}
