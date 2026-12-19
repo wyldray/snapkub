@@ -1,0 +1,23 @@
+//! The bounds that keep one picture from costing more than a fixed amount of memory and time,
+//! whatever it holds. A picture beyond a bound is read as far as the bound allows. It is never
+//! an error.
+
+/// Lines of text found in one picture.
+pub const MAX_BOXES: usize = 3_000;
+
+/// Boxes found by single tiles before the ones of one line are joined. Neighbouring tiles see
+/// the same line twice, so this is a few times `MAX_BOXES`.
+pub const MAX_CANDIDATES: usize = 12_000;
+
+/// Every line is read at this height, in pixels.
+pub const LINE_HEIGHT: usize = 48;
+
+/// The widest a line may be at that height. The reader was trained on lines up to this width.
+pub const MAX_LINE_WIDTH: usize = 3_200;
+
+/// The reader makes one frame for each eight pixels of width, so this can never be reached by an
+/// honest line. It holds anyway.
+pub const MAX_LINE_CHARACTERS: usize = 400;
+
+/// All the text of one picture, in characters.
+pub const MAX_TEXT_CHARACTERS: usize = 200_000;

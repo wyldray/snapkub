@@ -53,6 +53,32 @@ pub trait PictureCodec {
     fn decode(&self, png: &[u8]) -> Result<Picture, PortError>;
 }
 
+/// One visual row of text found in a picture.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TextLine {
+    /// Where the row sits in the picture, in the picture's own pixels.
+    pub place: PxRect,
+    pub text: String,
+}
+
+impl std::fmt::Debug for TextLine {
+    /// Never prints the text: it is what the person captured.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "TextLine({:?}, {} characters)",
+            self.place,
+            self.text.chars().count()
+        )
+    }
+}
+
+pub trait TextReader {
+    /// Reads the Thai and English text in a picture. Lines come in reading order, and each is
+    /// one visual row, so cells that sit side by side are joined by one space.
+    fn read(&self, picture: &Picture) -> Result<Vec<TextLine>, PortError>;
+}
+
 /// One way of putting a picture, or a set of them, on the clipboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -154,4 +180,20 @@ pub trait Autostart {
 pub trait HotkeyRegistrar {
     /// Replaces the key in use. On an error the old one is gone as well.
     fn register(&self, hotkey: Hotkey) -> Result<(), PortError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_line_never_shows_its_text_when_printed() {
+        let line = TextLine {
+            place: PxRect::new(1, 2, 30, 4),
+            text: "secret ลับ".to_owned(),
+        };
+        let shown = format!("{line:?}");
+        assert!(shown.contains("10 characters"), "{shown}");
+        assert!(!shown.contains("secret") && !shown.contains("ลับ"));
+    }
 }

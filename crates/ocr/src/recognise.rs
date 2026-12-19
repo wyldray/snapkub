@@ -1,0 +1,224 @@
+//! Reads one line with a reader network and turns its answer into text.
+
+use crate::{
+    crop::Line,
+    dictionary::{CLASS_COUNT, Dictionary},
+    error::OcrError,
+    limits::{LINE_HEIGHT, MAX_LINE_CHARACTERS, MAX_LINE_WIDTH},
+    models,
+    network::{Network, answer_values, blank_input, fill_input},
+};
+
+/// Narrower lines are padded with mid-grey to this width, which the networks need at least.
+const LEAST_WIDTH: usize = 16;
+
+/// What a reader made of one line, and how sure it was, from 0 to 1.
+#[derive(Clone, PartialEq)]
+pub struct Reading {
+    pub text: String,
+    pub confidence: f32,
+}
+
+impl std::fmt::Debug for Reading {
+    /// Never prints the text: it is what the person captured.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Reading({} characters, confidence {})",
+            self.text.chars().count(),
+            self.confidence
+        )
+    }
+}
+
+pub struct Reader {
+    network: Network,
+}
+
+impl Reader {
+    pub fn first() -> Result<Self, OcrError> {
+        Self::load(models::READER)
+    }
+
+    pub fn second() -> Result<Self, OcrError> {
+        Self::load(models::SECOND_READER)
+    }
+
+    /// Lines come in one at a time with any width, so the width is left free.
+    fn load(bytes: &[u8]) -> Result<Self, OcrError> {
+        Ok(Self {
+            network: Network::load(bytes, [Some(1), Some(3), Some(LINE_HEIGHT), None])?,
+        })
+    }
+
+    pub fn read(&self, line: &Line, dictionary: &Dictionary) -> Result<Reading, OcrError> {
+        let width = line.width.clamp(LEAST_WIDTH, MAX_LINE_WIDTH);
+        let mut input = blank_input(&[1, 3, LINE_HEIGHT, width])?;
+        fill_input(&mut input, |values| {
+            // The three channels are the same grey, from -1 (ink) to 1 (page). Where the line is
+            // padded the value stays 0.
+            for plane in values.chunks_exact_mut(LINE_HEIGHT * width) {
+                for (target, source) in plane
+                    .chunks_exact_mut(width)
+                    .zip(line.pixels.chunks_exact(line.width.max(1)))
+                {
+                    for (value, grey) in target.iter_mut().zip(source) {
+                        *value = (f32::from(*grey) / 255.0 - 0.5) / 0.5;
+                    }
+                }
+            }
+        })?;
+        let answer = self.network.run(input)?;
+        // The network makes one frame for about eight columns. More than that is not its answer.
+        let frames = width.div_ceil(2).div_ceil(2).div_ceil(2);
+        let shape = answer.shape().to_vec();
+        let [1, count, classes] = shape.as_slice() else {
+            return Err(OcrError::Shape);
+        };
+        if *classes != CLASS_COUNT || *count > frames {
+            return Err(OcrError::Shape);
+        }
+        let probabilities = answer_values(&answer, &shape)?;
+        Ok(decode(probabilities, dictionary))
+    }
+}
+
+/// Turns the frames of an answer into text. In each frame the likeliest class wins. A run of the
+/// same class is one character, a run of "nothing" separates characters, and a character's
+/// confidence is the chance at the first frame of its run. The line's confidence is their mean.
+pub fn decode(probabilities: &[f32], dictionary: &Dictionary) -> Reading {
+    let mut text = String::new();
+    let (mut total, mut count) = (0.0f32, 0u32);
+    let mut previous = usize::MAX;
+    for frame in probabilities.chunks_exact(CLASS_COUNT) {
+        let (class, chance) = likeliest(frame);
+        if class != previous
+            && class != 0
+            && let Some(character) = dictionary.character(class)
+            && (count as usize) < MAX_LINE_CHARACTERS
+        {
+            text.push(character);
+            total += chance;
+            count += 1;
+        }
+        previous = class;
+    }
+    Reading {
+        text,
+        confidence: if count == 0 {
+            0.0
+        } else {
+            total / count as f32
+        },
+    }
+}
+
+/// The first class with the highest chance, and the chance clipped to 0..1. Numbers that are
+/// not numbers never win, so a damaged frame says "nothing".
+fn likeliest(frame: &[f32]) -> (usize, f32) {
+    let mut best = (0usize, f32::NEG_INFINITY);
+    for (class, chance) in frame.iter().enumerate() {
+        if *chance > best.1 {
+            best = (class, *chance);
+        }
+    }
+    if best.1 == f32::NEG_INFINITY {
+        return (0, 0.0);
+    }
+    (best.0, best.1.clamp(0.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frames that each name one class with chance 0.9, the rest of the chance spread thin.
+    fn frames(classes: &[usize]) -> Vec<f32> {
+        classes
+            .iter()
+            .flat_map(|class| {
+                (0..CLASS_COUNT).map(move |c| if c == *class { 0.9 } else { 0.1 / 529.0 })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_run_of_one_class_is_one_character() {
+        let dictionary = Dictionary::new();
+        // "A A" in classes: 32, 32, blank, 32, then space (529), then 33 ("B").
+        let reading = decode(&frames(&[32, 32, 0, 32, 529, 33]), &dictionary);
+        assert_eq!(reading.text, "AA B");
+    }
+
+    #[test]
+    fn nothing_between_equal_classes_keeps_both() {
+        let dictionary = Dictionary::new();
+        assert_eq!(decode(&frames(&[32, 0, 32]), &dictionary).text, "AA");
+        assert_eq!(decode(&frames(&[32, 32, 32]), &dictionary).text, "A");
+        assert_eq!(decode(&frames(&[0, 0, 0]), &dictionary).text, "");
+    }
+
+    #[test]
+    fn confidence_is_the_mean_of_the_first_frame_of_each_run() {
+        let dictionary = Dictionary::new();
+        let mut data = frames(&[32, 32, 33]);
+        // Make the second frame of the first run more sure: it must not count.
+        data[CLASS_COUNT + 32] = 0.99;
+        data[2 * CLASS_COUNT + 33] = 0.5;
+        let reading = decode(&data, &dictionary);
+        assert_eq!(reading.text, "AB");
+        assert!(
+            (reading.confidence - 0.7).abs() < 1e-6,
+            "{}",
+            reading.confidence
+        );
+        assert_eq!(decode(&frames(&[0]), &dictionary).confidence, 0.0);
+    }
+
+    #[test]
+    fn frames_with_numbers_that_are_not_numbers_say_nothing() {
+        let dictionary = Dictionary::new();
+        let mut data = frames(&[32, 33, 34]);
+        for value in data.iter_mut().skip(CLASS_COUNT).take(CLASS_COUNT) {
+            *value = f32::NAN;
+        }
+        assert_eq!(decode(&data, &dictionary).text, "AC");
+        let mut infinite = frames(&[32]);
+        infinite[33] = f32::INFINITY;
+        let reading = decode(&infinite, &dictionary);
+        assert_eq!(reading.text, "B");
+        assert_eq!(reading.confidence, 1.0);
+        let all_nan = vec![f32::NAN; CLASS_COUNT * 3];
+        assert_eq!(decode(&all_nan, &dictionary).text, "");
+    }
+
+    #[test]
+    fn a_partial_frame_at_the_end_is_ignored() {
+        let dictionary = Dictionary::new();
+        let mut data = frames(&[32]);
+        data.extend([0.5; 10]);
+        assert_eq!(decode(&data, &dictionary).text, "A");
+    }
+
+    #[test]
+    fn a_line_never_comes_out_longer_than_the_limit() {
+        let dictionary = Dictionary::new();
+        let classes: Vec<usize> = (0..MAX_LINE_CHARACTERS * 2)
+            .flat_map(|i| [32 + i % 2, 0])
+            .collect();
+        assert_eq!(
+            decode(&frames(&classes), &dictionary).text.chars().count(),
+            MAX_LINE_CHARACTERS
+        );
+    }
+
+    #[test]
+    fn debug_output_never_shows_the_text() {
+        let reading = Reading {
+            text: "secret".to_owned(),
+            confidence: 0.5,
+        };
+        let shown = format!("{reading:?}");
+        assert!(!shown.contains("secret") && shown.contains("6 characters"));
+    }
+}
