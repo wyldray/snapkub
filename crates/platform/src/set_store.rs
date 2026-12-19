@@ -66,8 +66,9 @@ impl SetFolder {
         Self::under(std::env::temp_dir().join("SnapKub"))
     }
 
-    /// Sweeps `home` first, so this must wait until no other copy of the app is running.
-    fn under(home: PathBuf) -> Self {
+    /// Keeps the set in `home`, which is swept first, so this must wait until no other copy of
+    /// the app that uses the same `home` is running.
+    pub fn under(home: PathBuf) -> Self {
         sweep(&home);
         Self {
             home,

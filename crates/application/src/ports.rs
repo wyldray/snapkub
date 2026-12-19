@@ -78,6 +78,17 @@ pub enum Rendered {
     Files(Vec<PathBuf>),
 }
 
+impl Rendered {
+    /// The bytes, for the formats that are plain bytes.
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Built(bytes) => Some(bytes),
+            Self::Picture(_) | Self::Files(_) => None,
+        }
+    }
+}
+
 impl std::fmt::Debug for Rendered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
