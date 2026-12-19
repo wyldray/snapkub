@@ -186,9 +186,12 @@ impl BoardWindow {
             return;
         };
         if key.code == DELETE {
-            self.take_out(id, pictures);
-            let next = self.panel.view.picture_near(at);
-            self.go_to(next.map_or(BoardCommand::More, BoardCommand::Picture));
+            // A key held down must not take out picture after picture.
+            if !key.repeat {
+                self.take_out(id, pictures);
+                let next = self.panel.view.picture_near(at);
+                self.go_to(next.map_or(BoardCommand::More, BoardCommand::Picture));
+            }
         } else if key.alt
             && let Some(to) = neighbour(at, key.code)
             && pictures.move_to(id, to)
