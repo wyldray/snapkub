@@ -124,6 +124,8 @@ const MOST_ROWS: usize = 6;
 const MAIN_GAP: f32 = 12.0;
 const MAIN: f32 = 52.0;
 const BELOW_LIST: f32 = MAIN_GAP + MAIN + SIDE;
+/// While it waits for the text, and as tall as it ever gets.
+pub const SIZE: DipSize = DipSize::new(WIDTH, LIST_TOP + MOST_ROWS as f32 * ROW + BELOW_LIST);
 /// Where the words are when there are no lines to show.
 const SAYING: DipRect = DipRect::new(SIDE + INDENT, MAT.y + MAT.h + 18.0, INNER - INDENT, 51.0);
 const SHEET_SHADOW: Drop = Drop {

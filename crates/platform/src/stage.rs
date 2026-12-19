@@ -53,13 +53,25 @@ impl Stage {
 
     /// The window of this thread that the taskbar shows.
     pub fn listed(&self) -> Option<Actor> {
-        let mut found = HWND::default();
-        // SAFETY: `keep_listed` only runs during the call, while `found` lives.
+        self.shown().into_iter().find(|actor| actor.is_listed())
+    }
+
+    /// The window of this thread that takes exactly this place.
+    pub fn standing_at(&self, place: PxRect) -> Option<Actor> {
+        self.shown()
+            .into_iter()
+            .find(|actor| actor.place() == place)
+    }
+
+    fn shown(&self) -> Vec<Actor> {
+        let mut found: Vec<Actor> = Vec::new();
+        // SAFETY: `keep_shown` only runs during the call, while `found` lives and nothing else
+        // uses it.
         unsafe {
             let found = LPARAM(&raw mut found as isize);
-            let _ = EnumThreadWindows(GetCurrentThreadId(), Some(keep_listed), found);
+            let _ = EnumThreadWindows(GetCurrentThreadId(), Some(keep_shown), found);
         }
-        (!found.is_invalid()).then_some(Actor(found))
+        found
     }
 
     /// What happens while another program holds the clipboard.
@@ -108,18 +120,15 @@ fn join(desktop: usize) -> Result<(), PortError> {
     unsafe { SetThreadDesktop(HDESK(desktop as *mut _)) }.step("enter the stage")
 }
 
-unsafe extern "system" fn keep_listed(window: HWND, found: LPARAM) -> BOOL {
-    // SAFETY: the window is there during the call, and `found` is the place `listed` gave.
+unsafe extern "system" fn keep_shown(window: HWND, found: LPARAM) -> BOOL {
+    // SAFETY: the window is there during the call, and `found` is the list `shown` gave.
     unsafe {
         // `IsWindowVisible` always says no here, because the desktop itself is not seen.
-        let is_shown = GetWindowLongW(window, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
-        let is_app = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW.0 != 0;
-        let is_listed = is_shown && is_app;
-        if is_listed {
-            *(found.0 as *mut HWND) = window;
+        if GetWindowLongW(window, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0 {
+            (*(found.0 as *mut Vec<Actor>)).push(Actor(window));
         }
-        BOOL::from(!is_listed)
     }
+    BOOL::from(true)
 }
 
 /// A window that people do something with.
@@ -127,6 +136,12 @@ unsafe extern "system" fn keep_listed(window: HWND, found: LPARAM) -> BOOL {
 pub struct Actor(HWND);
 
 impl Actor {
+    fn is_listed(self) -> bool {
+        // SAFETY: a window that is gone by now only gives 0.
+        let style = unsafe { GetWindowLongW(self.0, GWL_EXSTYLE) };
+        style as u32 & WS_EX_APPWINDOW.0 != 0
+    }
+
     /// Places are in pixels of the window.
     pub fn drag(self, from: PxPoint, to: PxPoint) {
         self.send(WM_MOUSEMOVE, 0, place(from));

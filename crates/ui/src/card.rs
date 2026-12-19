@@ -219,14 +219,7 @@ impl View for Card {
             .map(|(command, share)| {
                 let place = DipRect::new(x, BUTTONS.y, share * unit, BUTTONS.h);
                 x = place.right();
-                Control {
-                    // Reading text comes later.
-                    kind: match command {
-                        CardCommand::Read => Kind::Off,
-                        _ => Kind::Plain,
-                    },
-                    ..Control::plain(*command, place)
-                }
+                Control::plain(*command, place)
             })
             .collect();
         if self.number.is_some() {

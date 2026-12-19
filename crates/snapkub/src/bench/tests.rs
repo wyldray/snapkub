@@ -5,7 +5,7 @@ use std::{path::PathBuf, rc::Rc, sync::Arc};
 use application::{
     edit::Tool,
     pictures::{Copied, Tools},
-    ports::{PortError, Screen, ScreenSource},
+    ports::{PortError, Screen, ScreenSource, TextLine, TextReading},
 };
 use domain::geometry::{PxPoint, PxSize};
 use platform::{
@@ -16,7 +16,14 @@ use platform::{
     set_store::SetFolder,
     stage::{Actor, Stage},
 };
-use ui::{badge::Disc, card, editor::EditorCommand, painter::Workshop};
+use ui::{
+    badge::Disc,
+    card,
+    editor::EditorCommand,
+    painter::Workshop,
+    panel::{Panel, View},
+    text_panel::{TextCommand, TextPanel},
+};
 
 use super::*;
 use crate::{editor_window::EditorWindow, placing};
@@ -57,6 +64,7 @@ struct Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.home);
+        let _ = std::fs::remove_file(self.home.with_extension("cmd"));
     }
 }
 
@@ -76,6 +84,8 @@ impl Rig {
         };
         let name = format!("snapkub-bench-{}", std::process::id());
         let home = std::env::temp_dir().join(name);
+        let slow_reader = home.with_extension("cmd");
+        std::fs::write(&slow_reader, "@echo off\r\n:on\r\ngoto on\r\n").unwrap();
         let pictures = Pictures::new(Tools {
             codec: Rc::new(PngCodec),
             store: Rc::new(SetFolder::under(home.clone())),
@@ -84,7 +94,13 @@ impl Rig {
             heading: |n| format!("{n}"),
         });
         Self {
-            bench: Bench::new(pictures, Saver::new(host.waker()), kit),
+            bench: Bench::new(
+                pictures,
+                Saver::new(host.waker()),
+                // Reads until a test says what the picture holds, or that it cannot be read.
+                Reader::new(host.waker()).with_program(slow_reader),
+                kit,
+            ),
             asks: Vec::new(),
             is_choosing: false,
             next: Next::Wait,
@@ -121,7 +137,8 @@ impl Rig {
             area: PxRect::new(40, 40, SIZE.w, SIZE.h),
             is_seen: false,
             dpi: 96,
-            card: placing::in_the_corner(card::SIZE).map(|stand| (stand, None)),
+            card: placing::in_the_corner(card::SIZE, self.bench.text_place())
+                .map(|stand| (stand, None)),
         });
         self.run(20);
     }
@@ -171,6 +188,37 @@ impl Rig {
         // At once, as a quick hand does.
         self.actor().letters(words);
         self.run(20);
+    }
+
+    fn read_from_card(&mut self) {
+        self.capture();
+        self.bench.follow_card(CardCommand::Read);
+        self.run(20);
+    }
+
+    /// The reader found these words, one line below the other.
+    fn found(&mut self, lines: &[&str]) {
+        let lines = lines.iter().enumerate().map(|(i, text)| TextLine {
+            place: PxRect::new(10, 10 + 30 * i as i32, 120, 20),
+            text: (*text).to_owned(),
+        });
+        self.bench.texts.pretend_to_read(&TextReading {
+            lines: lines.collect(),
+            is_partial: false,
+        });
+        self.run(20);
+    }
+
+    fn text_panel(&self) -> &Panel<TextPanel> {
+        self.bench.texts.panel().unwrap()
+    }
+
+    fn reader(&self) -> Actor {
+        self.stage.standing_at(self.text_panel().place()).unwrap()
+    }
+
+    fn copied_words(&self) -> Option<String> {
+        self.text_panel().copied_words(100)
     }
 
     fn pins(&self) -> usize {
@@ -326,7 +374,8 @@ fn a_minimised_editor_comes_back_where_it_was() {
         high_contrast: false,
     });
     rig.run(20);
-    rig.bench.show_latest(placing::in_the_corner(card::SIZE));
+    rig.bench
+        .show_latest(placing::in_the_corner(card::SIZE, None));
     rig.run(20);
     rig.bench.edit_latest();
     rig.settle();
@@ -401,4 +450,130 @@ fn an_edit_is_copied_as_soon_as_the_other_program_lets_go_of_the_clipboard() {
     assert_eq!(rig.bench.pictures.copied(), Copied::Set(2));
     // Nobody has to hear about it.
     assert_eq!(rig.asks, [Ask::Capture]);
+}
+
+#[test]
+fn the_text_of_the_latest_picture_comes_up_where_its_card_was() {
+    let mut rig = Rig::new();
+    rig.capture();
+    let card = rig.bench.card.as_ref().unwrap().place();
+    rig.bench.follow_card(CardCommand::Read);
+    rig.run(20);
+    assert_eq!(lower_right(rig.text_panel().place()), lower_right(card));
+    assert!(rig.bench.texts.is_reading());
+    rig.settle();
+    assert!(rig.bench.card.is_none());
+}
+
+#[test]
+fn ctrl_c_copies_all_of_the_text_as_people_left_it() {
+    let mut rig = Rig::new();
+    rig.read_from_card();
+    rig.found(&["รวม 1,400 บาท", "Total"]);
+    rig.reader().ctrl(C);
+    rig.run(20);
+    let all = rig.copied_words();
+    assert_eq!(all.as_deref(), Some("รวม 1,400 บาท\r\nTotal"));
+    // The first line is corrected, and the keyboard stays in it.
+    let lines = rig.text_panel().view.controls();
+    let lines = lines.iter().find(|c| c.command == TextCommand::Lines);
+    let first = lines.unwrap().place;
+    let at = rig.text_panel().scale().px(1.0);
+    let corner = rig.text_panel().scale().rect_px(first).origin();
+    rig.reader()
+        .click(PxPoint::new(corner.x + at, corner.y + 10 * at));
+    rig.reader().letters("ยอด");
+    rig.run(20);
+    rig.reader().ctrl(C);
+    rig.run(20);
+    let all = rig.copied_words();
+    assert_eq!(all.as_deref(), Some("ยอดรวม 1,400 บาท\r\nTotal"));
+    assert!(rig.asks.is_empty());
+}
+
+#[test]
+fn a_picture_that_cannot_be_read_says_so_and_can_be_tried_again() {
+    let mut rig = Rig::new();
+    rig.read_from_card();
+    let edge = rig.text_panel().place().bottom();
+    rig.bench.texts.pretend_to_fail();
+    rig.run(20);
+    // The panel is lower now, and stands where it stood.
+    assert_eq!(rig.text_panel().place().bottom(), edge);
+    assert!(!rig.bench.texts.is_reading());
+    assert_eq!(rig.next, Next::Wait);
+    let again = rig.text_panel().view.controls();
+    let again = again.iter().find(|c| c.command == TextCommand::TryAgain);
+    let at = rig.text_panel().scale().rect_px(again.unwrap().place);
+    rig.reader().click(at.middle());
+    rig.run(20);
+    assert!(rig.bench.texts.is_reading());
+    assert!(rig.asks.is_empty());
+}
+
+#[test]
+fn closing_the_panel_ends_the_reading() {
+    let mut rig = Rig::new();
+    rig.read_from_card();
+    assert!(rig.bench.texts.is_reading());
+    rig.reader().key(ESC);
+    rig.run(0);
+    assert!(!rig.bench.texts.is_reading());
+    rig.settle();
+    assert!(rig.bench.texts.panel().is_none());
+    assert!(rig.bench.is_resting());
+}
+
+#[test]
+fn the_reader_gets_the_picture_as_people_see_it_in_the_editor() {
+    let mut rig = Rig::new();
+    rig.capture_and_edit();
+    rig.cover();
+    rig.choose(EditorCommand::Read);
+    let shelf = rig.bench.texts.shelf().unwrap().clone();
+    assert!(is_covered(&shelf.picture().unwrap()));
+    assert!(shelf.is_packed());
+    // The editor stays as it was, with work in it that is not copied yet.
+    assert!(rig.is_editing() && rig.editor().is_dirty());
+    assert!(!is_covered(&rig.latest()));
+}
+
+#[test]
+fn another_picture_takes_the_place_of_the_one_in_the_panel() {
+    let mut rig = Rig::new();
+    rig.read_from_card();
+    rig.found(&["one"]);
+    let before = lower_right(rig.text_panel().place());
+    rig.capture();
+    let card = rig.bench.card.as_ref().unwrap().place();
+    // The card does not lie on the text.
+    assert!(card.intersect(rig.text_panel().place()).is_none());
+    rig.bench.follow_card(CardCommand::Read);
+    rig.run(20);
+    assert!(rig.bench.texts.is_reading());
+    assert_eq!(rig.text_panel().view.all_text(), "");
+    assert_eq!(lower_right(rig.text_panel().place()), before);
+}
+
+#[test]
+fn the_text_and_the_bar_of_the_set_stand_side_by_side() {
+    let mut rig = Rig::new();
+    rig.capture();
+    rig.bench.follow_card(CardCommand::More);
+    rig.capture();
+    rig.bench.follow_card(CardCommand::Read);
+    rig.settle();
+    let (bar, text) = (rig.bench.set.place(), rig.bench.texts.place());
+    assert!(bar.unwrap().intersect(text.unwrap()).is_none());
+}
+
+#[test]
+fn text_that_cannot_be_copied_is_not_called_copied() {
+    let mut rig = Rig::new();
+    rig.read_from_card();
+    rig.found(&["one"]);
+    rig.reader().ctrl(C);
+    Stage::while_clipboard_is_held(|| rig.run(400)).unwrap();
+    assert_eq!(rig.asks, [Ask::Tell(notice::COPY_FAILED.to_owned())]);
+    assert_eq!(rig.text_panel().view.all_text(), "one");
 }

@@ -26,6 +26,7 @@ use platform::{
     hotkey::HotkeySlot,
     memory,
     preferences::Preferences,
+    reading::Reader,
     save::Saver,
     screens::work_area,
     set_store::SetFolder,
@@ -117,7 +118,12 @@ impl App {
             menu: None,
             menu_left: None,
             page: None,
-            bench: Bench::new(pictures, Saver::new(host.waker()), kit),
+            bench: Bench::new(
+                pictures,
+                Saver::new(host.waker()),
+                Reader::new(host.waker()),
+                kit,
+            ),
             session: None,
             tidy_at: Some(Instant::now()),
             is_quitting: false,
@@ -309,7 +315,8 @@ impl App {
             }
             MenuCommand::Quit => self.is_quitting = self.bench.may_quit(),
             MenuCommand::Latest => {
-                let stand = placing::in_the_corner(card::SIZE).map(card_stand);
+                let stands = self.bench.text_place();
+                let stand = placing::in_the_corner(card::SIZE, stands).map(card_stand);
                 self.bench.show_latest(stand);
             }
         }
@@ -455,7 +462,7 @@ impl App {
             is_seen: true,
             dpi: home.map_or(Scale::ONE, |s| s.scale).dpi(),
             // The desk still shows the frozen screens, so the card looks through to those.
-            card: placing::in_the_corner(card::SIZE).map(|stand| {
+            card: placing::in_the_corner(card::SIZE, self.bench.text_place()).map(|stand| {
                 let size = stand.scale.size_px(card::SIZE);
                 let place = PxRect::new(stand.corner.x, stand.corner.y, size.w, size.h);
                 let behind = capture.finish(&*self.source, place).ok();

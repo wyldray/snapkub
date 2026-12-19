@@ -7,6 +7,7 @@ use domain::{geometry::PxRect, picture::Picture};
 use platform::{
     event_loop::Next,
     preferences::Preferences,
+    reading::Reader,
     save::{Answer, Saver},
 };
 use ui::{
@@ -21,7 +22,9 @@ use crate::{
     card_window::{CardWindow, Contents},
     easel::{Around, Easel, Order, Subject},
     pins::Pins,
+    placing::lower_right,
     set_corner::SetCorner,
+    texts::Texts,
 };
 
 /// A picture that was just cut out of the frozen screens.
@@ -40,6 +43,7 @@ pub struct Cut {
 pub struct Bench {
     flight: Option<Flight>,
     card: Option<CardWindow>,
+    texts: Texts,
     set: SetCorner,
     pins: Pins,
     easel: Easel,
@@ -67,10 +71,11 @@ const TRY_EVERY: Duration = Duration::from_millis(400);
 const TRY_FOR: Duration = Duration::from_secs(8);
 
 impl Bench {
-    pub fn new(pictures: Pictures, saver: Saver, kit: Kit) -> Self {
+    pub fn new(pictures: Pictures, saver: Saver, reader: Reader, kit: Kit) -> Self {
         Self {
             flight: None,
             card: None,
+            texts: Texts::new(reader, kit.clone()),
             set: SetCorner::new(kit.clone()),
             pins: Pins::new(kit.clone()),
             easel: Easel::new(kit.clone()),
@@ -88,6 +93,7 @@ impl Bench {
     pub fn is_resting(&self) -> bool {
         self.flight.is_none()
             && self.card.is_none()
+            && self.texts.is_still()
             && self.set.is_still()
             && self.pins.is_still()
             && self.easel.is_still()
@@ -97,6 +103,7 @@ impl Bench {
     pub fn rest(&mut self) {
         self.pins.rest();
         self.easel.rest();
+        self.texts.rest();
         self.set.rest();
         self.pictures.rest();
     }
@@ -110,8 +117,13 @@ impl Bench {
         self.easel.may_quit()
     }
 
-    /// The screen is about to be captured: nothing may be in the way. Pins and the editor stay where
-    /// they are, under the frozen screen.
+    /// Where the text of a picture is shown. The next card goes next to it.
+    pub fn text_place(&self) -> Option<PxRect> {
+        self.texts.place()
+    }
+
+    /// The screen is about to be captured: nothing may be in the way. What people work in stays where
+    /// it is, under the frozen screen.
     pub fn make_room(&mut self) {
         self.easel.go_on();
         self.flight = None;
@@ -211,6 +223,7 @@ impl Bench {
         self.make_room();
         self.pins.screens_changed();
         self.easel.screens_changed();
+        self.texts.screens_changed();
     }
 
     pub fn set_preferences(&mut self, preferences: Preferences) {
@@ -218,6 +231,7 @@ impl Bench {
         self.set.set_preferences(preferences);
         self.pins.set_preferences(preferences);
         self.easel.set_preferences(preferences);
+        self.texts.set_preferences(preferences);
         if let Some(card) = &mut self.card
             && card.set_preferences(preferences).is_err()
         {
@@ -245,10 +259,12 @@ impl Bench {
         let next = self.run_flight(now).sooner(self.run_card(now));
         let (pictures, asks) = (&mut self.pictures, &mut self.asks);
         let next = next.sooner(self.pins.turn(now, is_choosing, pictures, asks));
+        self.set.stand_beside(self.texts.place());
         let has_room = !is_choosing && self.card.is_none() && self.easel.in_use().is_none();
         let next = next.sooner(self.set.turn(now, has_room, pictures, asks));
         self.edit_picked();
         let next = next.sooner(self.run_easel(now, is_choosing));
+        let next = next.sooner(self.texts.turn(now, &mut self.asks));
         let next = next.sooner(self.catch_up(now));
         // Any of them may have copied something else.
         self.clipboard_taken();
@@ -336,6 +352,7 @@ impl Bench {
             pins: &mut self.pins,
             set: &mut self.set,
             saver: &mut self.saver,
+            texts: &mut self.texts,
             asks: &mut self.asks,
         };
         (&mut self.easel, around)
@@ -379,8 +396,7 @@ impl Bench {
             }
             CardCommand::Pin => self.pin_latest(),
             CardCommand::Edit => self.edit_latest(),
-            // Comes later.
-            CardCommand::Read => {}
+            CardCommand::Read => self.read_latest(),
         }
     }
 
@@ -397,6 +413,19 @@ impl Bench {
                 }
             }
             Err(words) => self.tell(words),
+        }
+    }
+
+    // Reading
+
+    /// The panel with the text comes up where the card was.
+    fn read_latest(&mut self) {
+        let (Some(latest), Some(card)) = (self.pictures.latest().cloned(), &mut self.card) else {
+            return;
+        };
+        match self.texts.read(latest, lower_right(card.place())) {
+            Ok(()) => card.close(),
+            Err(_) => self.tell(notice::READ_FAILED),
         }
     }
 

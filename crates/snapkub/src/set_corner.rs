@@ -19,13 +19,15 @@ use crate::{
     asks::Ask,
     board_window::{BoardWindow, board_of},
     editor_window::{EditorWindow, make_way},
-    placing,
+    placing::{self, lower_right},
 };
 
 pub struct SetCorner {
     kit: Kit,
     /// The capture key, as people read it.
     hotkey: String,
+    /// What else stands in the corner.
+    beside: Option<PxRect>,
     bar: Option<Panel<SetBar>>,
     board: Option<BoardWindow>,
     /// The lower right corner of the spot people moved it to.
@@ -44,6 +46,7 @@ impl SetCorner {
         Self {
             kit,
             hotkey: String::new(),
+            beside: None,
             bar: None,
             board: None,
             spot: None,
@@ -55,6 +58,18 @@ impl SetCorner {
     pub fn is_still(&self) -> bool {
         self.bar.as_ref().is_none_or(Panel::is_still)
             && self.board.as_ref().is_none_or(BoardWindow::is_still)
+    }
+
+    /// Where the bar or the board is.
+    pub fn place(&self) -> Option<PxRect> {
+        let board = self.board.as_ref().filter(|b| !b.is_closing());
+        let bar = self.bar.as_ref().filter(|b| !b.is_closing());
+        board.map(BoardWindow::place).or(bar.map(Panel::place))
+    }
+
+    /// Something else stands at `place`, perhaps in the corner. What opens next goes next to it.
+    pub fn stand_beside(&mut self, place: Option<PxRect>) {
+        self.beside = place;
     }
 
     /// Gives back what is only needed to draw.
@@ -168,7 +183,7 @@ impl SetCorner {
     fn stand(&self, size: DipSize, near: Option<PxRect>) -> Result<Stand, PortError> {
         let stand = match self.spot(near) {
             Some(spot) => placing::up_from(spot, size),
-            None => placing::in_the_corner(size),
+            None => placing::in_the_corner(size, self.beside),
         };
         let stand = stand.ok_or(PortError::BadPicture)?;
         Ok(Stand {
@@ -289,8 +304,4 @@ impl SetCorner {
             }
         }
     }
-}
-
-fn lower_right(place: PxRect) -> PxPoint {
-    PxPoint::new(place.right(), place.bottom())
 }

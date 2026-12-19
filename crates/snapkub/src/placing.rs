@@ -1,6 +1,6 @@
 //! Where the small windows go.
 
-use domain::geometry::{DipSize, PxPoint, PxRect, Scale};
+use domain::geometry::{DipSize, PxPoint, PxRect, PxSize, Scale};
 use platform::screens::{pointer, work_area};
 use ui::panel::{Keyboard, Stand};
 
@@ -10,6 +10,8 @@ const MENU_ANCHOR: (f32, f32) = (0.76, 1.0);
 const MARGIN: f32 = 12.0;
 /// The same for what comes up after a capture.
 const CORNER_ROOM: f32 = 20.0;
+/// Between two things that stand side by side there.
+const CORNER_GAP: f32 = 12.0;
 const ABOVE_TRAY: f32 = 8.0;
 
 /// Next to the tray icon, or next to the pointer when Windows will not say where the icon is.
@@ -38,26 +40,66 @@ pub fn in_the_middle(size: DipSize) -> Option<Stand> {
     Some(Stand::new(corner, scale))
 }
 
-/// At the lower right of the screen people are looking at, out of the way of their work.
-pub fn in_the_corner(size: DipSize) -> Option<Stand> {
+/// At the lower right of the screen people are looking at, out of the way of their work. What
+/// `stands` there already stays in sight.
+pub fn in_the_corner(size: DipSize, stands: Option<PxRect>) -> Option<Stand> {
     let (free, scale) = work_area(pointer())?;
-    let size = scale.size_px(size);
-    let room = scale.px(CORNER_ROOM);
-    let corner = PxPoint::new(
-        (free.right() - room - size.w).max(free.x),
-        (free.bottom() - room - size.h).max(free.y),
-    );
+    let place = corner_place(scale.size_px(size), stands, free, scale);
     Some(Stand {
         on_top: true,
         keyboard: Keyboard::Never,
-        ..Stand::new(corner, scale)
+        ..Stand::new(place.origin(), scale)
     })
+}
+
+/// Where the lower right corner of it is then, for something that may still take another height.
+pub fn corner_spot(size: DipSize, stands: Option<PxRect>) -> Option<PxPoint> {
+    let (free, scale) = work_area(pointer())?;
+    let place = corner_place(scale.size_px(size), stands, free, scale);
+    Some(PxPoint::new(
+        place.right(),
+        free.bottom() - scale.px(CORNER_ROOM),
+    ))
+}
+
+fn corner_place(size: PxSize, stands: Option<PxRect>, free: PxRect, scale: Scale) -> PxRect {
+    let room = scale.px(CORNER_ROOM);
+    let place = PxRect::new(
+        (free.right() - room - size.w).max(free.x),
+        (free.bottom() - room - size.h).max(free.y),
+        size.w,
+        size.h,
+    );
+    next_to(place, stands, free, scale.px(CORNER_GAP))
+}
+
+/// To the left of what `stands` in the way, if the screen has room for both.
+fn next_to(place: PxRect, stands: Option<PxRect>, free: PxRect, gap: i32) -> PxRect {
+    let Some(stands) = stands.filter(|s| s.intersect(place).is_some()) else {
+        return place;
+    };
+    let x = stands.x - gap - place.w;
+    if x < free.x {
+        return place;
+    }
+    PxRect { x, ..place }
+}
+
+/// The corner that `up_from` takes.
+pub fn lower_right(place: PxRect) -> PxPoint {
+    PxPoint::new(place.right(), place.bottom())
+}
+
+/// The screen of what has its lower right corner at `spot`: what the taskbar leaves of it, and its
+/// scale.
+pub fn screen_at(spot: PxPoint) -> Option<(PxRect, Scale)> {
+    // The corner itself lies just outside of what stands there.
+    work_area(PxPoint::new(spot.x - 1, spot.y - 1))
 }
 
 /// With its lower right corner at `spot`, or as near as the screen allows.
 pub fn up_from(spot: PxPoint, size: DipSize) -> Option<Stand> {
-    // The corner itself lies just outside of what stands there.
-    let (free, scale) = work_area(PxPoint::new(spot.x - 1, spot.y - 1))?;
+    let (free, scale) = screen_at(spot)?;
     let size = scale.size_px(size);
     let place = PxRect::new(spot.x - size.w, spot.y - size.h, size.w, size.h).kept_in(free);
     Some(Stand {
@@ -70,8 +112,7 @@ pub fn up_from(spot: PxPoint, size: DipSize) -> Option<Stand> {
 /// The most height, in design units, that a window may have on the screen where `spot` is, which
 /// is the lower right corner of what stands there. Without a spot it is the screen people look at.
 pub fn height_room(spot: Option<PxPoint>) -> Option<f32> {
-    let near = spot.map_or_else(pointer, |spot| PxPoint::new(spot.x - 1, spot.y - 1));
-    let (free, scale) = work_area(near)?;
+    let (free, scale) = spot.map_or_else(|| work_area(pointer()), screen_at)?;
     Some(room_in(free, scale))
 }
 

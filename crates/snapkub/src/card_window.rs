@@ -78,6 +78,10 @@ impl CardWindow {
             .offset(corner.x, corner.y)
     }
 
+    pub fn place(&self) -> PxRect {
+        self.panel.place()
+    }
+
     pub fn close(&mut self) {
         self.panel.close();
     }

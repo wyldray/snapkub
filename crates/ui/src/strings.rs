@@ -182,6 +182,7 @@ pub mod notice {
     pub const KEEP_FAILED: &str = "เก็บภาพที่แก้แล้วไม่ได้ ดูว่าที่ว่างในเครื่องเหลือพอไหม";
     pub const TOO_MANY_PINS: &str = "ปักครบ 20 ภาพแล้ว เลิกปักบางภาพก่อน";
     pub const PIN_FAILED: &str = "ปักภาพไม่ได้ ลองอีกครั้ง";
+    pub const READ_FAILED: &str = "ดึงข้อความไม่ได้ ลองกดอีกครั้ง";
 
     pub fn left_out(steps: &[usize]) -> String {
         let steps: Vec<_> = steps.iter().map(usize::to_string).collect();

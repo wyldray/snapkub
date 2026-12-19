@@ -13,6 +13,7 @@ mod pins;
 mod placing;
 mod set_corner;
 mod settings_window;
+mod texts;
 
 use std::{process::ExitCode, sync::Arc};
 

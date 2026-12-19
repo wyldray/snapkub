@@ -256,11 +256,7 @@ impl Editor {
                 self.editing.can_redo(),
                 plain(EditorCommand::Redo, plan::in_pane(steps, 1)).tip(words::REDO),
             ),
-            // Comes with the text reader.
-            or_off(
-                false,
-                plain(EditorCommand::Read, plan::in_pane(out, 0)).tip(words::READ),
-            ),
+            plain(EditorCommand::Read, plan::in_pane(out, 0)).tip(words::READ),
         ];
         if icons > 1 {
             all.push(plain(EditorCommand::Pin, plan::in_pane(out, 1)).tip(words::PIN));

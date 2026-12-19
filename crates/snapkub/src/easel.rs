@@ -10,13 +10,16 @@ use ui::{
     editor::{Done, Home, Want},
     panel::Kit,
     strings::notice,
+    text_panel,
 };
 
 use crate::{
     asks::{Ask, Notice, tell},
     editor_window::EditorWindow,
     pins::{PinId, Pins},
+    placing,
     set_corner::SetCorner,
+    texts::Texts,
 };
 
 const NORMAL_DPI: f32 = 96.0;
@@ -46,6 +49,7 @@ pub struct Around<'a> {
     pub pins: &'a mut Pins,
     pub set: &'a mut SetCorner,
     pub saver: &'a mut Saver,
+    pub texts: &'a mut Texts,
     pub asks: &'a mut Vec<Ask>,
 }
 
@@ -344,8 +348,9 @@ impl Work {
             Want::TooMany => return Err(notice::TOO_MANY_MARKS),
             // The window does this itself. Here is what it could not do.
             Want::CopyWords { .. } => return Err(notice::COPY_FAILED),
-            // Saving is not over at once, and reading comes later.
-            Want::Save | Want::Read | Want::PasteWords => {}
+            Want::Read => self.read(around)?,
+            // Saving is not over at once.
+            Want::Save | Want::PasteWords => {}
         }
         Ok(())
     }
@@ -409,6 +414,19 @@ impl Work {
             new,
             revision,
         })
+    }
+
+    /// Reads the text in the picture as people see it. Nothing is kept by that.
+    fn read(&self, around: &mut Around) -> Result<(), Notice> {
+        let shown = self.finished(around.pictures).ok();
+        let spot = placing::corner_spot(text_panel::SIZE, around.set.place());
+        let started = shown
+            .zip(spot)
+            .map(|(shown, spot)| around.texts.read(shown, spot));
+        match started {
+            Some(Ok(())) => Ok(()),
+            _ => Err(notice::READ_FAILED),
+        }
     }
 
     /// Pins the picture. Nothing is left to do here then, unless it belongs to a set that does not
