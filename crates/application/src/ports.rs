@@ -164,7 +164,8 @@ pub trait SetStore {
     fn read(&self, id: PictureId, most: usize) -> Result<Vec<u8>, PortError>;
     /// Forgetting a picture that is not there is not an error.
     fn remove(&self, id: PictureId) -> Result<(), PortError>;
-    /// Forgets every picture of every set, and the files made by `export`.
+    /// Forgets every picture of every set. The files that `export` made last may stay for a while,
+    /// because the program that pasted them may not have read them yet.
     fn clear(&self) -> Result<(), PortError>;
     /// Makes one file per picture, in the order given, for pasting as files. `number` is the step
     /// the file is named after: `SnapKub 3.png`. Every call makes its files in a place of its own,
