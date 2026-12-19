@@ -7,7 +7,7 @@ use application::{pictures::Pictures, ports::PortError};
 use domain::{
     geometry::PxRect,
     motion::{self, mix},
-    picture_set::PictureId,
+    picture_set::{PictureId, SetError},
 };
 use platform::{event_loop::Next, preferences::Preferences, screens::work_area};
 use ui::{
@@ -25,8 +25,6 @@ pub struct BoardWindow {
     calm: bool,
     /// Something on it is sliding.
     is_moving: bool,
-    /// Since when a picture that was taken out waits to come back.
-    taken_out: Option<Instant>,
     /// When the pictures were copied last.
     copied: Option<Instant>,
 }
@@ -50,6 +48,7 @@ fn fill(board: &mut SetBoard, pictures: &Pictures) {
             .map(|item| (item.id, pictures.thumb(item.id).cloned())),
     );
     board.is_copied = pictures.is_set_copied();
+    board.taken_out = pictures.removed_step();
 }
 
 impl BoardWindow {
@@ -58,7 +57,6 @@ impl BoardWindow {
             calm: kit.preferences.calm,
             is_moving: false,
             panel: Panel::open(board, kit, stand)?,
-            taken_out: None,
             copied: None,
         })
     }
@@ -84,8 +82,7 @@ impl BoardWindow {
     }
 
     pub fn is_still(&self) -> bool {
-        let is_waiting = self.taken_out.is_some() || self.copied.is_some();
-        self.panel.is_still() && !self.is_moving && !is_waiting
+        self.panel.is_still() && !self.is_moving && self.copied.is_none()
     }
 
     /// Gives back what is only needed to draw.
@@ -103,11 +100,16 @@ impl BoardWindow {
         self.change(|board| hotkey.clone_into(&mut board.hotkey));
     }
 
-    /// Another program may have copied something in the meantime.
+    /// Another program may have copied something in the meantime, and a picture that was taken out
+    /// may have run out of time.
     pub fn look_at(&mut self, pictures: &Pictures) {
-        let is_copied = pictures.is_set_copied();
-        if self.panel.view.is_copied != is_copied {
-            self.change(|board| board.is_copied = is_copied);
+        let (is_copied, taken_out) = (pictures.is_set_copied(), pictures.removed_step());
+        let view = &self.panel.view;
+        if view.is_copied != is_copied || view.taken_out != taken_out {
+            self.change(|board| {
+                board.is_copied = is_copied;
+                board.taken_out = taken_out;
+            });
         }
     }
 
@@ -128,7 +130,7 @@ impl BoardWindow {
                 } => self.change(|board| board.carry(id, by, at)),
                 PanelEvent::Dropped(_) => self.put_down(pictures),
                 PanelEvent::Wheel(notches) => self.change(|board| board.turn_wheel(notches)),
-                PanelEvent::Key(key) => self.press(key, pictures),
+                PanelEvent::Key(key) => self.press(key, pictures, asks),
                 PanelEvent::Moved => moved = true,
                 _ => {}
             }
@@ -152,7 +154,7 @@ impl BoardWindow {
             // Editing comes later.
             BoardCommand::Picture(_) => {}
             BoardCommand::Remove(id) => self.take_out(id, pictures),
-            BoardCommand::BringBack => self.bring_back(pictures),
+            BoardCommand::BringBack => self.bring_back(pictures, asks),
             BoardCommand::Steps => {
                 let on = !self.panel.view.steps.is_on();
                 pictures.set_steps(on);
@@ -170,13 +172,13 @@ impl BoardWindow {
     }
 
     /// What can be done with the keyboard alone, besides going to a button and pressing it.
-    fn press(&mut self, key: KeyPress, pictures: &mut Pictures) {
+    fn press(&mut self, key: KeyPress, pictures: &mut Pictures, asks: &mut Vec<Ask>) {
         const DELETE: u16 = 0x2E;
         const C: u16 = 0x43;
         const Z: u16 = 0x5A;
         match key.code {
             C if key.ctrl => return self.copy(pictures),
-            Z if key.ctrl => return self.bring_back(pictures),
+            Z if key.ctrl => return self.bring_back(pictures, asks),
             _ => {}
         }
         let Some(BoardCommand::Picture(id)) = self.panel.focused() else {
@@ -186,9 +188,12 @@ impl BoardWindow {
             return;
         };
         if key.code == DELETE {
-            self.take_out(id, pictures);
-            let next = self.panel.view.picture_near(at);
-            self.go_to(next.map_or(BoardCommand::More, BoardCommand::Picture));
+            // A key held down must not take out picture after picture.
+            if !key.repeat {
+                self.take_out(id, pictures);
+                let next = self.panel.view.picture_near(at);
+                self.go_to(next.map_or(BoardCommand::More, BoardCommand::Picture));
+            }
         } else if key.alt
             && let Some(to) = neighbour(at, key.code)
             && pictures.move_to(id, to)
@@ -213,19 +218,20 @@ impl BoardWindow {
     }
 
     fn take_out(&mut self, id: PictureId, pictures: &mut Pictures) {
-        if let Some(step) = pictures.remove(id) {
-            self.taken_out = Some(Instant::now());
-            self.panel.view.taken_out = Some(step);
+        if pictures.remove(id, Instant::now()).is_some() {
             self.show(pictures);
         }
     }
 
-    fn bring_back(&mut self, pictures: &mut Pictures) {
-        if let Some(id) = pictures.put_back() {
-            self.taken_out = None;
-            self.panel.view.taken_out = None;
-            self.show(pictures);
-            self.change(|board| board.reveal(id));
+    fn bring_back(&mut self, pictures: &mut Pictures, asks: &mut Vec<Ask>) {
+        match pictures.put_back() {
+            Ok(id) => {
+                self.show(pictures);
+                self.change(|board| board.reveal(id));
+            }
+            Err(SetError::Full) => asks.push(Ask::Tell(notice::BRING_BACK_FULL.to_owned())),
+            // Nothing waits any more. The line under the pictures goes at the next look.
+            Err(_) => {}
         }
     }
 
@@ -258,30 +264,15 @@ impl BoardWindow {
         };
     }
 
-    pub fn tick(&mut self, now: Instant, pictures: &mut Pictures) -> Result<Next, PortError> {
-        let mut next = self.forget_taken_out(now, pictures);
+    pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
         let ticking = self.step_tick(now);
         self.is_moving = self.panel.view.step(now, self.calm);
+        let mut next = Next::Wait;
         if self.is_moving || ticking {
             self.panel.refresh()?;
             next = Next::Frame;
         }
         Ok(next.sooner(self.panel.tick(now)?))
-    }
-
-    /// After a while a picture that was taken out is gone for good.
-    fn forget_taken_out(&mut self, now: Instant, pictures: &mut Pictures) -> Next {
-        let Some(since) = self.taken_out else {
-            return Next::Wait;
-        };
-        let waited = now.saturating_duration_since(since);
-        if waited < motion::UNDO_STAYS {
-            return Next::WaitFor(motion::UNDO_STAYS - waited);
-        }
-        self.taken_out = None;
-        pictures.settle();
-        self.change(|board| board.taken_out = None);
-        Next::Wait
     }
 
     /// The tick next to the status answers every change with a little jump.

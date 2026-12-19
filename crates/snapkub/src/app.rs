@@ -144,6 +144,20 @@ impl App {
 
     /// Runs after every batch of messages. Says when it wants to run again.
     pub fn turn(&mut self) -> Next {
+        let mut next = self.run_once();
+        // Some window calls let Windows deliver messages that were sent, such as the end of our
+        // clipboard offer. What they queued during the turn is heard now, not at the next message,
+        // which may be a long time away.
+        while next != Next::Quit
+            && let Some(event) = self.host.next_event()
+        {
+            self.hear(event);
+            next = self.run_once();
+        }
+        next
+    }
+
+    fn run_once(&mut self) -> Next {
         while let Some(event) = self.host.next_event() {
             self.hear(event);
         }
@@ -407,9 +421,11 @@ impl App {
             return Next::Wait;
         };
         match session.turn(now) {
-            Ok((Some(OverlayEvent::Chosen(area)), next)) => {
+            Ok((Some(OverlayEvent::Chosen(area)), _)) => {
                 self.finish(area);
-                return next;
+                // The bench has run in this turn already. The card and the flight that `finish`
+                // started get their first tick at the next frame.
+                return Next::Frame;
             }
             Ok((None, next)) if !session.overlay.is_over() => return next,
             Ok(_) => {}

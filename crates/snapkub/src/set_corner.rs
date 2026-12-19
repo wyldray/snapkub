@@ -57,12 +57,10 @@ impl SetCorner {
         }
     }
 
-    /// Takes both away at once. The set stays as it is.
-    pub fn clear(&mut self, pictures: &mut Pictures) {
+    /// Takes both away at once. The set stays as it is, and so do the pictures taken out of it.
+    pub fn clear(&mut self) {
         self.bar = None;
-        if self.board.take().is_some() {
-            pictures.settle();
-        }
+        self.board = None;
     }
 
     pub fn set_preferences(&mut self, preferences: Preferences) {
@@ -136,12 +134,15 @@ impl SetCorner {
         pictures: &mut Pictures,
         asks: &mut Vec<Ask>,
     ) -> Next {
+        // The time of a picture that was taken out runs here, whatever the windows do.
+        pictures.expire(now);
         self.hear_bar(pictures, asks);
         self.hear_board(pictures, asks);
         if has_room {
             self.show_bar(pictures);
         }
-        self.run_bar(now).sooner(self.run_board(now, pictures))
+        let undo = pictures.time_left(now).map_or(Next::Wait, Next::WaitFor);
+        self.run_bar(now).sooner(self.run_board(now)).sooner(undo)
     }
 
     /// As long as a set is open, people see it somewhere. A set without pictures that nobody looks
@@ -152,6 +153,8 @@ impl SetCorner {
             return;
         }
         match pictures.open_set().map(|set| set.is_empty()) {
+            // What was taken out can still come back to it.
+            Some(true) if pictures.removed_step().is_some() => {}
             Some(true) => pictures.end_set(),
             // Without its bar the set still grows with every capture.
             Some(false) => self.bar = self.open_bar(pictures).ok(),
@@ -219,15 +222,14 @@ impl SetCorner {
         }
     }
 
-    fn run_board(&mut self, now: Instant, pictures: &mut Pictures) -> Next {
+    fn run_board(&mut self, now: Instant) -> Next {
         let Some(board) = &mut self.board else {
             return Next::Wait;
         };
-        match board.tick(now, pictures) {
+        match board.tick(now) {
             Ok(next) if !board.is_closed() => next,
             _ => {
                 self.board = None;
-                pictures.settle();
                 Next::Wait
             }
         }

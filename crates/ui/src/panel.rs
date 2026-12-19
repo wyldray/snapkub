@@ -276,7 +276,7 @@ pub struct Panel<V: View> {
     shade: Layer,
     inbox: Rc<Inbox>,
     face: Face,
-    /// Only while the panel comes or goes. Windows keeps what stands still.
+    /// Only until it is shown, and while the panel comes or goes. Windows keeps what stands still.
     shadow: Option<Dib>,
     stand: Stand,
     phase: Phase,
@@ -330,6 +330,8 @@ impl<V: View> Panel<V> {
         let place = place_of(&view, &stand);
         let studio = kit.studio()?;
         let face = Face::new(&studio, &view, kit.theme(), stand.scale, behind)?;
+        // Ready from the start: a panel that arrives without motion is shown once and still needs it.
+        let shadow = face.shadow()?;
         let inbox = Rc::new(Inbox::new(Cursor::Arrow, quiet));
         let nature = Nature {
             on_top: stand.on_top,
@@ -353,7 +355,7 @@ impl<V: View> Panel<V> {
             shade,
             inbox,
             face,
-            shadow: None,
+            shadow: Some(shadow),
             stand,
             phase: Phase::Opening(Instant::now()),
             shown: place,

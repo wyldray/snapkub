@@ -4,12 +4,17 @@
 //! The clipboard follows the set. The one exception: once another program has put something there,
 //! it stays until people ask for the pictures again or capture a new one.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use domain::{
     geometry::PxSize,
+    motion::UNDO_STAYS,
     picture::Picture,
-    picture_set::{PictureId, PictureSet, RemovedPicture, SetError},
+    picture_set::{MAX_PICTURES, PictureId, PictureSet, RemovedPicture, SetError},
     scaling,
 };
 
@@ -61,6 +66,13 @@ struct Latest {
     id: Option<PictureId>,
 }
 
+/// A picture that was taken out of the set and may still come back.
+struct Waiting {
+    picture: RemovedPicture,
+    /// Since when it waits. After `UNDO_STAYS` it is gone for good.
+    since: Instant,
+}
+
 /// What was put on the clipboard last.
 enum Offer {
     Latest,
@@ -76,8 +88,8 @@ pub struct Pictures {
     /// New captures join the set.
     is_open: bool,
     latest: Option<Latest>,
-    /// Can still come back.
-    removed: Option<RemovedPicture>,
+    /// Can still come back, the one that left first at the front.
+    removed: VecDeque<Waiting>,
     offer: Option<Offer>,
     /// How many steps of it are known to be unreadable.
     left_out: usize,
@@ -93,7 +105,7 @@ impl Pictures {
             thumbs: HashMap::new(),
             is_open: false,
             latest: None,
-            removed: None,
+            removed: VecDeque::new(),
             offer: None,
             left_out: 0,
             dpi: 96,
@@ -221,7 +233,7 @@ impl Pictures {
         let shelf = self.latest().ok_or(SetError::NotFound)?.clone();
         // Files that cannot be deleted now are swept up at the next start.
         let _ = self.collect.start_new();
-        self.removed = None;
+        self.removed.clear();
         self.thumbs.clear();
         let id = self.join(&shelf)?;
         if let Some(latest) = &mut self.latest {
@@ -272,32 +284,72 @@ impl Pictures {
         self.left_out = 0;
     }
 
-    /// Takes a picture out of the set until `put_back` or `settle`. Answers which step it was.
-    pub fn remove(&mut self, id: PictureId) -> Option<usize> {
-        self.settle();
+    /// Takes a picture out of the set. For `UNDO_STAYS` after `now` it can come back, whatever
+    /// else happens. Answers which step it was.
+    pub fn remove(&mut self, id: PictureId, now: Instant) -> Option<usize> {
         let removed = self.collect.remove(id).ok()?;
         let step = removed.index() + 1;
-        self.removed = Some(removed);
+        // A set that is filled and emptied again and again may not pile up files.
+        if self.removed.len() >= MAX_PICTURES
+            && let Some(oldest) = self.removed.pop_front()
+        {
+            self.discard(oldest.picture);
+        }
+        self.removed.push_back(Waiting {
+            picture: removed,
+            since: now,
+        });
         self.follow();
         Some(step)
     }
 
-    /// Returns the picture that was taken out last to its place.
-    pub fn put_back(&mut self) -> Option<PictureId> {
-        let removed = self.removed.take()?;
-        let id = removed.id();
-        if self.collect.put_back(&removed).is_err() {
-            self.discard(removed);
-            return None;
+    /// Returns the picture that was taken out last to its place. Says why when it cannot.
+    pub fn put_back(&mut self) -> Result<PictureId, SetError> {
+        let waiting = self.removed.pop_back().ok_or(SetError::NotFound)?;
+        let id = waiting.picture.id();
+        match self.collect.put_back(&waiting.picture) {
+            Ok(()) => {
+                self.follow();
+                Ok(id)
+            }
+            Err(e) => {
+                // It cannot come back any more, so its file goes too.
+                self.discard(waiting.picture);
+                Err(match e {
+                    CollectError::Set(e) => e,
+                    CollectError::Port(_) => SetError::NotFound,
+                })
+            }
         }
-        self.follow();
-        Some(id)
     }
 
-    /// The picture that was taken out last will not come back.
+    /// The step that the picture which `put_back` returns next goes to.
+    pub fn removed_step(&self) -> Option<usize> {
+        let latest = self.removed.back()?;
+        // The set may have shrunk since, and then it goes to the end.
+        Some(latest.picture.index().min(self.collect.set().len()) + 1)
+    }
+
+    /// Takes the pictures whose time is over off the disk.
+    pub fn expire(&mut self, now: Instant) {
+        while self.time_left(now).is_some_and(|left| left.is_zero())
+            && let Some(gone) = self.removed.pop_front()
+        {
+            self.discard(gone.picture);
+        }
+    }
+
+    /// How long the picture that has waited longest can still come back, if one waits.
+    pub fn time_left(&self, now: Instant) -> Option<Duration> {
+        let oldest = self.removed.front()?;
+        let waited = now.saturating_duration_since(oldest.since);
+        Some(UNDO_STAYS.saturating_sub(waited))
+    }
+
+    /// None of the pictures that were taken out will come back.
     pub fn settle(&mut self) {
-        if let Some(removed) = self.removed.take() {
-            self.discard(removed);
+        for gone in std::mem::take(&mut self.removed) {
+            self.discard(gone.picture);
         }
     }
 
@@ -354,8 +406,6 @@ impl Pictures {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-
-    use domain::picture_set::MAX_PICTURES;
 
     use super::*;
     use crate::{
@@ -494,7 +544,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(has(&r), [true; 3]);
-        r.pictures.remove(ids[1]);
+        r.pictures.remove(ids[1], Instant::now());
         assert_eq!(has(&r), [true; 3]);
         r.pictures.settle();
         assert_eq!(has(&r), [true, false, true]);
@@ -530,8 +580,8 @@ mod tests {
         let ids = r.ids();
         assert!(r.pictures.move_to(ids[2], 0));
         r.pictures.set_steps(false);
-        r.pictures.remove(ids[0]);
-        r.pictures.put_back();
+        r.pictures.remove(ids[0], Instant::now());
+        r.pictures.put_back().unwrap();
         assert_eq!(r.board.offers.get(), before);
         assert_eq!(r.pictures.copied(), Copied::No);
         r.pictures.copy_set();
@@ -562,28 +612,114 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_picture_comes_back_until_the_next_one_goes() {
+    fn the_latest_picture_taken_out_comes_back_first_to_its_old_place() {
+        let mut r = rig().with_set(4);
+        let (ids, now) = (r.ids(), Instant::now());
+        assert_eq!(r.pictures.removed_step(), None);
+        assert_eq!(r.pictures.remove(ids[1], now), Some(2));
+        assert_eq!(r.pictures.remove(ids[2], now), Some(2));
+        assert_eq!(r.memory.count(), 4);
+        // The line under the pictures names the one that would come back.
+        assert_eq!(r.pictures.removed_step(), Some(2));
+        assert_eq!(r.pictures.put_back(), Ok(ids[2]));
+        assert_eq!(r.pictures.removed_step(), Some(2));
+        assert_eq!(r.pictures.put_back(), Ok(ids[1]));
+        assert_eq!(r.pictures.removed_step(), None);
+        assert_eq!(r.pictures.put_back(), Err(SetError::NotFound));
+        assert_eq!(r.ids(), ids);
+    }
+
+    #[test]
+    fn each_picture_taken_out_waits_its_own_time_whatever_else_happens() {
+        let mut r = rig().with_set(3);
+        let (ids, start) = (r.ids(), Instant::now());
+        let later = |seconds: u64| start + Duration::from_secs(seconds);
+        assert_eq!(r.pictures.time_left(start), None);
+        r.pictures.remove(ids[0], start);
+        r.pictures.remove(ids[1], later(2));
+        // A new capture and an ended board change nothing about it.
+        assert_eq!(r.take(9), Taken::Step(2));
+        assert_eq!(
+            r.pictures.time_left(later(2)),
+            Some(UNDO_STAYS - Duration::from_secs(2))
+        );
+        r.pictures.expire(later(5));
+        assert_eq!(r.memory.count(), 4);
+        // The first one is over after its own six seconds, not after the second one's.
+        r.pictures.expire(start + UNDO_STAYS);
+        assert_eq!(r.memory.count(), 3);
+        assert_eq!(
+            r.pictures.time_left(start + UNDO_STAYS),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(r.pictures.removed_step(), Some(1));
+        r.pictures.expire(later(2) + UNDO_STAYS);
+        assert_eq!(r.memory.count(), 2);
+        assert_eq!(r.pictures.time_left(later(60)), None);
+        assert_eq!(r.pictures.put_back(), Err(SetError::NotFound));
+        assert!(r.pictures.thumb(ids[0]).is_none() && r.pictures.thumb(ids[1]).is_none());
+    }
+
+    #[test]
+    fn a_picture_that_cannot_return_because_the_set_is_full_is_gone_and_says_why() {
+        let mut r = rig().with_set(MAX_PICTURES as u32);
+        let (ids, now) = (r.ids(), Instant::now());
+        r.pictures.remove(ids[3], now);
+        r.pictures.remove(ids[0], now);
+        assert_eq!(r.take(98), Taken::Step(MAX_PICTURES - 1));
+        assert_eq!(r.take(99), Taken::Step(MAX_PICTURES));
+        assert_eq!(r.pictures.put_back(), Err(SetError::Full));
+        assert!(!r.memory.has(ids[0]));
+        // The earlier one has no room either, and its turn is next.
+        assert_eq!(r.pictures.removed_step(), Some(4));
+    }
+
+    #[test]
+    fn what_is_taken_out_is_deleted_when_the_set_ends_or_a_new_one_starts() {
+        let mut r = rig().with_set(3);
+        let (ids, now) = (r.ids(), Instant::now());
+        r.pictures.remove(ids[0], now);
+        r.pictures.remove(ids[1], now);
+        r.pictures.end_set();
+        assert_eq!(r.memory.count(), 1);
+        assert_eq!(r.pictures.time_left(now), None);
+        assert_eq!(r.pictures.put_back(), Err(SetError::NotFound));
+
         let mut r = rig().with_set(3);
         let ids = r.ids();
-        assert_eq!(r.pictures.remove(ids[0]), Some(1));
-        assert_eq!(r.pictures.put_back(), Some(ids[0]));
-        assert_eq!(r.ids(), ids);
-        r.pictures.remove(ids[0]);
-        r.pictures.remove(ids[1]);
-        assert_eq!(r.memory.count(), 2);
-        assert_eq!(r.pictures.put_back(), Some(ids[1]));
-        assert_eq!(r.pictures.put_back(), None);
-        assert_eq!(r.ids(), ids[1..]);
+        r.pictures.remove(ids[2], now);
+        r.pictures.end_set();
+        r.take(5);
+        r.pictures.start_set().unwrap();
+        assert_eq!(r.pictures.removed_step(), None);
+        assert_eq!(r.memory.count(), 1);
+    }
+
+    #[test]
+    fn only_so_many_pictures_wait_that_files_cannot_pile_up() {
+        let mut r = rig().with_set(MAX_PICTURES as u32);
+        let now = Instant::now();
+        for _ in 0..MAX_PICTURES {
+            let first = r.ids()[0];
+            r.pictures.remove(first, now);
+        }
+        assert_eq!(r.memory.count(), MAX_PICTURES);
+        for n in 0..3 {
+            assert_eq!(r.take(n), Taken::Step(1));
+            let first = r.ids()[0];
+            r.pictures.remove(first, now);
+        }
+        assert_eq!(r.memory.count(), MAX_PICTURES);
     }
 
     #[test]
     fn an_emptied_set_leaves_nothing_to_paste() {
         let mut r = rig().with_set(1);
         let id = r.ids()[0];
-        r.pictures.remove(id);
+        r.pictures.remove(id, Instant::now());
         assert!(!r.board.is_ours());
         assert_eq!(r.pictures.copied(), Copied::No);
-        r.pictures.put_back();
+        r.pictures.put_back().unwrap();
         // Something else may have been copied meanwhile, so people are asked.
         assert_eq!(r.pictures.copied(), Copied::No);
         assert_eq!(r.ids(), [id]);

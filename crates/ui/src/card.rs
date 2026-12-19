@@ -104,6 +104,16 @@ impl Card {
         })
     }
 
+    /// The picture no longer belongs to a set. The card shows it as it shows a picture that stands
+    /// alone: no step number, no sheets behind it, and no button to leave the set. It stays as
+    /// large as it was, so nothing around it moves.
+    pub fn leave_set(&mut self, picture: &Picture, scale: Scale) -> Result<(), PortError> {
+        let size = Self::thumb_size(picture.size(), false, scale);
+        self.thumb = scaling::scaled(picture, size)?;
+        self.number = None;
+        Ok(())
+    }
+
     fn thumb_size(picture: PxSize, in_set: bool, scale: Scale) -> PxSize {
         let room = if in_set { IN_SET } else { ALONE };
         scaling::fit(picture, scale.size_px(room))
@@ -336,4 +346,37 @@ pub fn pile(p: &Painter, sheet: DipRect, step: f32, theme: &Theme) {
         p.fill(r.inset(1.0), 0.0, theme.surface);
     }
     p.fill(sheet.inset(-1.0), 0.0, theme.sheet_edge);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(w: i32, h: i32) -> Picture {
+        let size = PxSize::new(w, h);
+        Picture::new(size, vec![0xff20_4060; (w * h) as usize]).unwrap()
+    }
+
+    fn commands(card: &Card) -> Vec<CardCommand> {
+        card.controls().iter().map(|c| c.command).collect()
+    }
+
+    #[test]
+    fn a_picture_that_left_its_set_gets_the_card_of_a_picture_alone() {
+        let studio = Studio::new().unwrap();
+        let (scale, big) = (Scale::ONE, picture(800, 600));
+        let mut card = Card::new(&big, Some(3), Copied::Set(3), scale, &studio).unwrap();
+        let alone = Card::new(&big, None, Copied::Picture, scale, &studio).unwrap();
+        assert!(commands(&card).contains(&CardCommand::Alone));
+        let size = card.size();
+
+        card.leave_set(&big, scale).unwrap();
+        card.copied = Copied::Picture;
+
+        assert_eq!(commands(&card), commands(&alone));
+        assert_eq!(card.thumb_place(scale), alone.thumb_place(scale));
+        assert_eq!(card.number, None);
+        // The card keeps its size, so that it stays where it is.
+        assert_eq!(card.size(), size);
+    }
 }
