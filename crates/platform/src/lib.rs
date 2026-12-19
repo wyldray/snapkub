@@ -14,6 +14,7 @@ pub mod instance;
 pub mod memory;
 pub mod preferences;
 pub mod screens;
+pub mod set_store;
 pub mod settings_store;
 pub mod shell;
 pub mod tray;
