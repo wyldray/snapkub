@@ -159,6 +159,12 @@ impl SetStore for SetFolder {
         Ok(png)
     }
 
+    fn png_len(&self, id: PictureId) -> Result<usize, PortError> {
+        let file = self.file(id).ok_or(PortError::BadPicture)?;
+        let len = told("measure a picture", fs::metadata(file))?.len();
+        usize::try_from(len).map_err(|_| PortError::BadPicture)
+    }
+
     fn remove(&self, id: PictureId) -> Result<(), PortError> {
         match self.file(id).map(fs::remove_file) {
             Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => told("remove a picture", Err(e)),
@@ -467,10 +473,12 @@ mod tests {
         let place = Place::new();
         let store = place.store();
         let id = ids(1)[0];
-        assert!(store.read(id, MAX_SET_BYTES).is_err());
+        assert!(store.read(id, MAX_SET_BYTES).is_err() && store.png_len(id).is_err());
         store.keep(id, b"first").unwrap();
         store.keep(id, b"second").unwrap();
         assert_eq!(store.read(id, MAX_SET_BYTES).unwrap(), b"second");
+        assert_eq!(store.png_len(id).unwrap(), b"second".len());
+        assert!(store.read(id, b"second".len() - 1).is_err());
         store.remove(id).unwrap();
         store.remove(id).unwrap();
         assert!(store.read(id, MAX_SET_BYTES).is_err());

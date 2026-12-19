@@ -33,7 +33,7 @@ use platform::{
 };
 use windows::{
     Win32::{
-        Foundation::{GENERIC_ALL, HANDLE, HGLOBAL},
+        Foundation::{GENERIC_ALL, HANDLE, HGLOBAL, LPARAM, WPARAM},
         System::{
             DataExchange::{
                 CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -47,7 +47,10 @@ use windows::{
                 SetProcessWindowStation, SetThreadDesktop,
             },
         },
-        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP},
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, ENDSESSION_CLOSEAPP, ENDSESSION_LOGOFF, SendMessageW,
+            WINDOW_EX_STYLE, WM_ENDSESSION, WS_POPUP,
+        },
     },
     core::{PCWSTR, w},
 };
@@ -415,11 +418,34 @@ fn check_the_files(block: &[u8], wanted: &[Picture]) -> Vec<PathBuf> {
 /// An offer of which one format cannot be built, and which writes down what it was asked for.
 struct Flaky {
     asked: RefCell<Vec<Format>>,
+    bitmap_weight: usize,
+}
+
+impl Flaky {
+    fn new(bitmap_weight: usize) -> Rc<Self> {
+        Rc::new(Self {
+            asked: RefCell::default(),
+            bitmap_weight,
+        })
+    }
 }
 
 impl Offered for Flaky {
     fn formats(&self) -> &[Format] {
-        &[Format::Rich, Format::Html, Format::Files, Format::Png]
+        &[
+            Format::Rich,
+            Format::Html,
+            Format::Files,
+            Format::Png,
+            Format::Bitmap,
+        ]
+    }
+
+    fn weight(&self, format: Format) -> usize {
+        match format {
+            Format::Bitmap => self.bitmap_weight,
+            _ => 1,
+        }
     }
 
     fn render(&self, format: Format) -> Result<Rendered, PortError> {
@@ -436,14 +462,12 @@ impl Offered for Flaky {
 /// files are not even asked for, and no promise of them is left.
 fn a_failing_format_does_not_stop_the_others() {
     let host = Host::new().unwrap();
-    let flaky = Rc::new(Flaky {
-        asked: RefCell::default(),
-    });
+    let flaky = Flaky::new(1);
     host.clipboard().unwrap().offer(flaky.clone()).unwrap();
     drop(host);
     assert_eq!(
         *flaky.asked.borrow(),
-        [Format::Rich, Format::Html, Format::Png]
+        [Format::Rich, Format::Html, Format::Png, Format::Bitmap]
     );
     assert!(!is_there(format(w!("Rich Text Format"))));
     assert!(!is_there(u32::from(CF_HDROP.0)));
@@ -454,6 +478,45 @@ fn a_failing_format_does_not_stop_the_others() {
         paste(format(w!("PNG"))).unwrap()[..16],
         *b"not really a png"
     );
+}
+
+/// When the app ends, a bitmap that would take too much of Windows' memory is not even built.
+fn a_bitmap_that_is_too_heavy_is_not_left_behind() {
+    let host = Host::new().unwrap();
+    let flaky = Flaky::new(300_000_000);
+    host.clipboard().unwrap().offer(flaky.clone()).unwrap();
+    drop(host);
+    assert!(!flaky.asked.borrow().contains(&Format::Bitmap));
+    assert!(!is_there(u32::from(CF_DIB.0)));
+    assert!(is_there(format(w!("PNG"))));
+}
+
+/// When people sign out nothing is built, because the clipboard ends as well. When only the app has
+/// to go, which an installer may ask for, what can stay is left behind as always.
+fn nothing_is_built_when_the_session_ends() {
+    let reasons = [
+        (0, false),
+        (ENDSESSION_LOGOFF, false),
+        (ENDSESSION_CLOSEAPP, true),
+    ];
+    for (reason, stays) in reasons {
+        let host = Host::new().unwrap();
+        let flaky = Flaky::new(1);
+        host.clipboard().unwrap().offer(flaky.clone()).unwrap();
+        unsafe {
+            SendMessageW(
+                host.handle(),
+                WM_ENDSESSION,
+                Some(WPARAM(1)),
+                Some(LPARAM(reason as isize)),
+            )
+        };
+        let told = std::iter::from_fn(|| host.next_event());
+        assert!(told.into_iter().any(|e| e == HostEvent::AskedToClose));
+        drop(host);
+        assert_eq!(flaky.asked.borrow().is_empty(), !stays);
+        assert_eq!(is_there(format(w!("PNG"))), stays);
+    }
 }
 
 fn no_clipboard_was_taken(host: &Host) -> bool {
@@ -621,6 +684,8 @@ fn another_program_gets_every_format_while_we_run_and_what_can_stay_after_we_end
     what_is_copied_during_a_change_stays(desktop, &host, &offer);
 
     a_failing_format_does_not_stop_the_others();
+    a_bitmap_that_is_too_heavy_is_not_left_behind();
+    nothing_is_built_when_the_session_ends();
 
     // Nobody has pasted this time, so as the app ends it has to leave what it can behind.
     clipboard.offer(offer.clone()).unwrap();

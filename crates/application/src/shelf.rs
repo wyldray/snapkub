@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use domain::{geometry::PxSize, picture::Picture};
 
-use crate::ports::{Format, Offered, PictureCodec, PortError, Rendered};
+use crate::ports::{Format, Offered, PictureCodec, PortError, Rendered, bitmap_weight};
 
 pub struct Shelf {
     codec: Rc<dyn PictureCodec>,
@@ -71,6 +71,15 @@ impl Offered for Shelf {
             Format::Rich | Format::Html | Format::Files => Err(PortError::NotOffered),
         }
     }
+
+    fn weight(&self, format: Format) -> usize {
+        match (format, &*self.kept.borrow()) {
+            (Format::Png, Kept::Packed(png)) => png.len(),
+            // A PNG that is not made yet counts for the most it can be.
+            (Format::Png | Format::Bitmap, _) => bitmap_weight(self.size),
+            (Format::Rich | Format::Html | Format::Files, _) => 0,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -118,5 +127,15 @@ mod tests {
         for other in [Format::Rich, Format::Html, Format::Files] {
             assert_eq!(shelf.render(other).unwrap_err(), PortError::NotOffered);
         }
+    }
+
+    #[test]
+    fn its_weight_is_that_of_the_bitmap_until_the_png_is_there() {
+        let p = Picture::new(PxSize::new(3, 1), vec![7, 8, 9]).unwrap();
+        let shelf = Shelf::new(Rc::new(Bytes), p);
+        let weights = || [Format::Png, Format::Bitmap].map(|f| shelf.weight(f));
+        assert_eq!(weights(), [9, 9]);
+        shelf.pack().unwrap();
+        assert_eq!(weights(), [3, 9]);
     }
 }

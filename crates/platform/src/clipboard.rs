@@ -53,6 +53,11 @@ const DROP_HEADER: usize = size_of::<DROPFILES>();
 const MAX_NAME_UNITS: usize = 32_767;
 /// Tells a program that pastes files to copy them and not to move them.
 const DROPEFFECT_COPY: u32 = 1;
+/// Together the formats we leave in Windows' memory when we end should not take more than this.
+const MOST_LEFT_BEHIND: usize = 128 * 1024 * 1024;
+/// What is left out first when they would. The bitmap costs the most, and the PNG holds the same
+/// picture. Without the web page there is still the rich text. Those two always stay.
+const LEFT_OUT_FIRST: [Format; 2] = [Format::Bitmap, Format::Html];
 
 const _: () = assert!(DROP_HEADER == 20);
 
@@ -138,7 +143,7 @@ impl Clipboard {
     /// Answers `WM_RENDERALLFORMATS`: we are closing, so leave the real data behind. The files of
     /// a set go away with us, so they are not left behind: the clipboard is emptied and filled
     /// again with only what can still be had. That way no promise is left that cannot be kept.
-    /// One format that fails does not stop the others.
+    /// One format that fails does not stop the others, and what would take too much is not built.
     pub fn render_all(&self) -> Result<(), PortError> {
         let _open = Open::new(self.owner)?;
         // SAFETY: takes no arguments.
@@ -150,8 +155,8 @@ impl Clipboard {
         };
         self.empty()?;
         let mut outcome = self.put_flags();
-        for format in offer.formats().iter().filter(|f| **f != Format::Files) {
-            let rendered = self.render_format(&*offer, *format);
+        for format in worth_leaving(&*offer) {
+            let rendered = self.render_format(&*offer, format);
             outcome = outcome.and(rendered);
         }
         outcome
@@ -197,12 +202,12 @@ impl Clipboard {
     fn render_format(&self, offer: &dyn Offered, format: Format) -> Result<(), PortError> {
         let id = self.formats.id(format);
         match (format, offer.render(format)?) {
-            // Text formats end with a zero byte.
-            (Format::Rich | Format::Html, rendered) => put_bytes(id, bytes_of(&rendered)?, true),
-            (Format::Png, rendered) => put_bytes(id, bytes_of(&rendered)?, false),
             (Format::Bitmap, Rendered::Picture(picture)) => put_bitmap(id, &picture),
             (Format::Files, Rendered::Files(files)) => put_files(id, &files),
-            _ => Err(PortError::BadPicture),
+            (Format::Bitmap | Format::Files, _) => Err(PortError::BadPicture),
+            // Text formats end with a zero byte.
+            (Format::Rich | Format::Html, rendered) => put_rendered(id, &rendered, true),
+            (Format::Png, rendered) => put_rendered(id, &rendered, false),
         }
     }
 
@@ -290,15 +295,24 @@ impl ClipboardWriter for Clipboard {
     }
 }
 
+/// The formats to leave behind when we end, best first. The files go with us.
+fn worth_leaving(offer: &dyn Offered) -> Vec<Format> {
+    let all = offer.formats().iter().filter(|f| **f != Format::Files);
+    let mut stay: Vec<(Format, usize)> = all.map(|f| (*f, offer.weight(*f))).collect();
+    for heavy in LEFT_OUT_FIRST {
+        let weights = stay.iter().map(|(_, weight)| *weight);
+        if weights.fold(0, usize::saturating_add) > MOST_LEFT_BEHIND {
+            stay.retain(|(format, _)| *format != heavy);
+        }
+    }
+    stay.into_iter().map(|(format, _)| format).collect()
+}
+
 fn can_be_offered(what: &dyn Offered) -> Result<(), PortError> {
     if what.formats().is_empty() {
         return Err(PortError::NotOffered);
     }
     Ok(())
-}
-
-fn bytes_of(rendered: &Rendered) -> Result<&[u8], PortError> {
-    rendered.as_bytes().ok_or(PortError::BadPicture)
 }
 
 /// A promise returns a null handle even when it works, so only the error code tells.
@@ -410,6 +424,24 @@ fn put_with(
     let block = Block::new(len)?;
     block.fill(write)??;
     block.give(format)
+}
+
+/// What is plain bytes, or becomes that while it is written. When `end` is set at least one zero
+/// byte comes after it.
+fn put_rendered(format: u32, rendered: &Rendered, end: bool) -> Result<(), PortError> {
+    let Rendered::InPlace(content) = rendered else {
+        let bytes = rendered.as_bytes().ok_or(PortError::BadPicture)?;
+        return put_bytes(format, bytes, end);
+    };
+    let room = content.room();
+    let len = room
+        .checked_add(usize::from(end))
+        .ok_or(PortError::BadPicture)?;
+    // The block starts zeroed, so whatever is not used of it stays zero.
+    put_with(format, len, |out| {
+        let out = out.get_mut(..room).ok_or(PortError::BadPicture)?;
+        content.write_into(out).map(drop)
+    })
 }
 
 /// `data` as it is, and when `end` is set one zero byte after it.
@@ -663,6 +695,45 @@ mod tests {
         let mut short = vec![0; drop_list_len(&list).unwrap() - 1];
         assert!(write_drop_list(&mut short, &list).is_err());
         assert!(Block::new(0).is_err());
+    }
+
+    /// An offer that only knows how heavy its formats are.
+    struct Weighed(Vec<Format>, fn(Format) -> usize);
+
+    impl Offered for Weighed {
+        fn formats(&self) -> &[Format] {
+            &self.0
+        }
+
+        fn render(&self, _: Format) -> Result<Rendered, PortError> {
+            Err(PortError::NotOffered)
+        }
+
+        fn weight(&self, format: Format) -> usize {
+            (self.1)(format)
+        }
+    }
+
+    #[test]
+    fn what_is_too_heavy_to_leave_behind_goes_bitmap_first_and_never_the_last_two() {
+        use Format::*;
+        const MB: usize = 1024 * 1024;
+        let left = |formats: &[Format], weight| worth_leaving(&Weighed(formats.to_vec(), weight));
+        let all = [Rich, Html, Files, Png, Bitmap];
+        // The files never stay, and cost nothing.
+        assert_eq!(left(&all, |_| 32 * MB), [Rich, Html, Png, Bitmap]);
+        assert_eq!(left(&all, |_| 32 * MB + 1), [Rich, Html, Png]);
+        let thirty_screens = |format| match format {
+            Rich => 180 * MB,
+            Html => 120 * MB,
+            Png => 90 * MB,
+            Files => 0,
+            Bitmap => 286 * MB,
+        };
+        assert_eq!(left(&all, thirty_screens), [Rich, Png]);
+        assert_eq!(left(&all, |_| usize::MAX), [Rich, Png]);
+        assert_eq!(left(&[Png, Bitmap], thirty_screens), [Png]);
+        assert_eq!(left(&[Png, Bitmap], |_| 25 * MB), [Png, Bitmap]);
     }
 
     #[test]
