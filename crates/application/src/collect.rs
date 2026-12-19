@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Every PNG starts with these eight bytes. Anything else is not worth putting in a paste.
-const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+pub(crate) const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
 /// Pictures read for one paste may not add up to more than this. Beyond it the later pictures
 /// are left out and reported, which beats running the app out of memory.
@@ -196,79 +196,11 @@ impl Collect {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, collections::HashMap, sync::Arc};
+    use std::sync::Arc;
 
     use super::*;
+    use crate::testing::{Memory, WRONG};
     use domain::picture_set::MAX_PICTURES;
-
-    const WRONG: PortError = PortError::System {
-        what: "test store",
-        code: 5,
-    };
-
-    /// Keeps files in memory and fails on request.
-    #[derive(Default)]
-    struct Memory {
-        files: RefCell<HashMap<u64, Vec<u8>>>,
-        fail_keep: RefCell<bool>,
-        fail_read: RefCell<Vec<u64>>,
-        fail_clear: RefCell<bool>,
-    }
-
-    impl Memory {
-        fn count(&self) -> usize {
-            self.files.borrow().len()
-        }
-
-        fn has(&self, id: PictureId) -> bool {
-            self.files.borrow().contains_key(&id.get())
-        }
-    }
-
-    impl SetStore for Memory {
-        fn keep(&self, id: PictureId, png: &[u8]) -> Result<(), PortError> {
-            if *self.fail_keep.borrow() {
-                return Err(WRONG);
-            }
-            self.files.borrow_mut().insert(id.get(), png.to_vec());
-            Ok(())
-        }
-
-        fn read(&self, id: PictureId) -> Result<Vec<u8>, PortError> {
-            if self.fail_read.borrow().contains(&id.get()) {
-                return Err(WRONG);
-            }
-            self.files.borrow().get(&id.get()).cloned().ok_or(WRONG)
-        }
-
-        fn remove(&self, id: PictureId) -> Result<(), PortError> {
-            self.files.borrow_mut().remove(&id.get());
-            Ok(())
-        }
-
-        fn clear(&self) -> Result<(), PortError> {
-            self.files.borrow_mut().clear();
-            if *self.fail_clear.borrow() {
-                return Err(WRONG);
-            }
-            Ok(())
-        }
-
-        fn export(
-            &self,
-            pictures: &[(usize, PictureId)],
-        ) -> Result<Vec<Option<std::path::PathBuf>>, PortError> {
-            let files = self.files.borrow();
-            Ok(pictures
-                .iter()
-                .map(|(number, id)| {
-                    files
-                        .contains_key(&id.get())
-                        .then(|| format!("SnapKub {number}.png").into())
-                })
-                .collect())
-        }
-    }
 
     /// A PNG signature followed by each pixel's lowest byte: enough to tell pictures apart.
     struct Fake;

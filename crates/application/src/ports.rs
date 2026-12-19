@@ -8,7 +8,10 @@ use domain::{
     picture::{Picture, PictureError},
     picture_set::PictureId,
     settings::Settings,
+    stack::StackError,
 };
+
+use crate::paste::PasteError;
 
 /// One monitor: where it sits on the desk and how large it draws things.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +31,10 @@ pub enum PortError {
     BadPicture,
     #[error("this format is not offered")]
     NotOffered,
+    #[error(transparent)]
+    Paste(#[from] PasteError),
+    #[error(transparent)]
+    Stack(#[from] StackError),
 }
 
 pub trait ScreenSource: Send + Sync {
