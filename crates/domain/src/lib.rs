@@ -12,4 +12,5 @@ pub mod scaling;
 pub mod selection;
 pub mod settings;
 pub mod stack;
+pub mod typing;
 pub mod zoom;

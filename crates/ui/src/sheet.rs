@@ -1,0 +1,398 @@
+//! A picture with everything people did to it. Marks are drawn here and nowhere else, so what people
+//! see while they work is what they get when they paste.
+
+use application::ports::PortError;
+use domain::{
+    document::{
+        ARROW_WIDTH, BACKGROUND_CORNER, BADGE_FONT_SIZE, Document, FRAME_WIDTH, HIGHLIGHTER_ALPHA,
+        HIGHLIGHTER_WIDTH, Mark, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch,
+        TEXT_LINE_HEIGHT, TEXT_SIZE, arrow_head, badge_circle,
+    },
+    geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
+    picture::{Picture, cut},
+};
+use platform::dib::Dib;
+
+use crate::{
+    painter::{Align, Ends, Painter, Studio, Type},
+    surface::Surface,
+    theme::Colour,
+};
+
+/// The finished picture is drawn in pieces of this size, so that its own pixels are the only large
+/// thing in memory.
+const PIECE: i32 = 1024;
+/// Numbers from 100 up need smaller digits to stay in their disc.
+const LONG_NUMBER: u32 = 100;
+const LONG_NUMBER_SIZE: f32 = 0.74;
+
+pub fn colour(swatch: Swatch) -> Colour {
+    Colour::rgb(swatch.argb() & 0x00ff_ffff)
+}
+
+pub fn text_style(density: f32) -> Type {
+    Type::medium(TEXT_SIZE * density)
+}
+
+/// Draws every mark, with one drawing unit for each pixel of the picture.
+pub fn draw_marks(p: &Painter, document: &Document) {
+    for mark in document.marks() {
+        draw_mark(p, document, mark);
+    }
+}
+
+fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
+    let density = document.density();
+    match &mark.shape {
+        Shape::Pen { stroke, colour: c } => {
+            p.line(
+                &points(stroke),
+                PEN_WIDTH * density,
+                Ends::Round,
+                colour(*c),
+            );
+        }
+        Shape::Highlighter { stroke, colour: c } => p.line(
+            &points(stroke),
+            HIGHLIGHTER_WIDTH * density,
+            Ends::Flat,
+            colour(*c).alpha(HIGHLIGHTER_ALPHA),
+        ),
+        Shape::Arrow {
+            from,
+            to,
+            colour: c,
+        } => {
+            let [a, b] = arrow_head(*from, *to, density);
+            let width = ARROW_WIDTH * density;
+            p.line(&[dip(*from), dip(*to)], width, Ends::Round, colour(*c));
+            p.line(&[dip(a), dip(*to), dip(b)], width, Ends::Round, colour(*c));
+        }
+        Shape::Frame { rect, colour: c } => {
+            p.outline(dip_rect(*rect), 0.0, FRAME_WIDTH * density, colour(*c));
+        }
+        Shape::Text {
+            at,
+            text,
+            colour: c,
+        } => {
+            let style = text_style(density);
+            for (line, row) in text.as_str().split('\n').zip(0u16..) {
+                let down = f32::from(row) * TEXT_LINE_HEIGHT * density;
+                let at = dip(at.offset(0.0, down));
+                p.words(line, at, style, Align::Left, colour(*c));
+            }
+        }
+        Shape::Step { at, colour: c } => {
+            let disc = badge_circle(*at, density);
+            p.dot(dip(disc.centre), disc.radius, colour(*c));
+            let number = document.step_number(mark.id).unwrap_or(1);
+            let size = if number < LONG_NUMBER {
+                BADGE_FONT_SIZE
+            } else {
+                BADGE_FONT_SIZE * LONG_NUMBER_SIZE
+            };
+            let ink = Colour::rgb(c.badge_label_argb() & 0x00ff_ffff);
+            let style = Type::medium(size * density);
+            // Digits are as high as 0.74 of their size, so this puts them in the middle.
+            let at = dip(at.offset(0.0, 0.37 * size * density));
+            p.words(&number.to_string(), at, style, Align::Centre, ink);
+        }
+        Shape::Cover { rect } => {
+            // Whole pixels, the same ones the finished picture loses.
+            if let Some(gone) = rect.pixels_within(document.picture().size()) {
+                p.fill(px_rect(gone), 0.0, colour(Swatch::Black));
+            }
+        }
+    }
+}
+
+fn points(stroke: &Stroke) -> Vec<DipPoint> {
+    stroke.points().iter().map(|p| dip(*p)).collect()
+}
+
+fn dip(p: PicPoint) -> DipPoint {
+    DipPoint { x: p.x, y: p.y }
+}
+
+fn dip_rect(r: PicRect) -> DipRect {
+    DipRect::new(r.left, r.top, r.width(), r.height())
+}
+
+fn px_rect(r: PxRect) -> DipRect {
+    Scale::ONE.rect_dip(r)
+}
+
+/// What leaves the editor: one flat picture. Nothing under a cover is in it, because the covered
+/// pixels are gone before anything is drawn.
+pub fn finished(studio: &Studio, document: &Document) -> Result<Picture, PortError> {
+    let size = document.output_size()?;
+    let picture = document.redacted_picture()?;
+    let crop = document.crop();
+    let picture = if crop.size() == picture.size() {
+        picture
+    } else {
+        let whole = PxRect::new(0, 0, picture.size().w, picture.size().h);
+        cut(crop, &[(whole, picture)])?
+    };
+    if document.marks().is_empty() && document.background().is_none() {
+        return Ok(picture);
+    }
+    let pad = document.padding();
+    let image = PxRect::new(pad, pad, crop.w, crop.h);
+    let mut pixels = match document.background() {
+        None => picture.argb().to_vec(),
+        Some(swatch) => {
+            let mut pixels = vec![swatch.argb(); size.area().unwrap_or(0)];
+            let corner = BACKGROUND_CORNER * document.density();
+            Surface {
+                pixels: &mut pixels,
+                size,
+            }
+            .lay_round(
+                picture.argb(),
+                picture.size(),
+                image.origin(),
+                image,
+                corner,
+            );
+            pixels
+        }
+    };
+    drop(picture);
+    let mut sheet = Surface {
+        pixels: &mut pixels,
+        size,
+    };
+    mark_pieces(studio, document, &mut sheet, image)?;
+    Ok(Picture::new(size, pixels)?)
+}
+
+fn mark_pieces(
+    studio: &Studio,
+    document: &Document,
+    sheet: &mut Surface,
+    image: PxRect,
+) -> Result<(), PortError> {
+    let crop = document.crop();
+    // From the picture to the sheet.
+    let (dx, dy) = (image.x - crop.x, image.y - crop.y);
+    let reach: Vec<PxRect> = document
+        .marks()
+        .iter()
+        .map(|m| m.shape.outer_bounds(document.density()).pixels())
+        .filter_map(|r| r.offset(dx, dy).intersect(image))
+        .collect();
+    let mut dib: Option<Dib> = None;
+    for piece in pieces(sheet.size) {
+        if !reach.iter().any(|r| r.intersect(piece).is_some()) {
+            continue;
+        }
+        let mut canvas = match dib.take().filter(|d| d.size() == piece.size()) {
+            Some(canvas) => canvas,
+            None => Dib::new(piece.size())?,
+        };
+        canvas.argb_mut().copy_from_slice(&sheet.copy(piece));
+        let origin = PxPoint::new(-piece.x, -piece.y);
+        studio.paint(&mut canvas, Scale::ONE, origin, |p| {
+            within(p, document, px_rect(image), 1.0, || {
+                let origin = DipPoint {
+                    x: dx as f32,
+                    y: dy as f32,
+                };
+                p.placed(origin, 1.0, || draw_marks(p, document));
+            });
+        })?;
+        let all = PxRect::new(0, 0, sheet.size.w, sheet.size.h);
+        sheet.lay(canvas.argb(), piece.size(), piece.origin(), all, 1.0);
+        dib = Some(canvas);
+    }
+    Ok(())
+}
+
+/// Keeps `draw` on the picture, whose corners are round when it lies on a backdrop. `zoom` is how many
+/// drawing units a picture pixel takes here.
+pub fn within(p: &Painter, document: &Document, image: DipRect, zoom: f32, draw: impl FnOnce()) {
+    if document.background().is_some() {
+        p.inside(image, BACKGROUND_CORNER * document.density() * zoom, draw);
+    } else {
+        p.clipped(image, draw);
+    }
+}
+
+fn pieces(size: PxSize) -> impl Iterator<Item = PxRect> {
+    let starts = |length: i32| (0..length).step_by(PIECE as usize);
+    starts(size.h).flat_map(move |y| {
+        starts(size.w).map(move |x| PxRect::new(x, y, PIECE.min(size.w - x), PIECE.min(size.h - y)))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::document::{COVER_ARGB, Text};
+
+    use super::*;
+
+    fn pt(x: f32, y: f32) -> PicPoint {
+        PicPoint::new(x, y)
+    }
+
+    /// No two pixels are alike and none is a colour anything is drawn in, so one that survives can be
+    /// told.
+    fn noise(w: i32, h: i32) -> Picture {
+        let pixels = (0..(w * h) as u32).map(|i| 0xFF00_0000 | (i * 7 + 1));
+        Picture::new(PxSize::new(w, h), pixels.collect()).unwrap()
+    }
+
+    fn with(document: &Document, shape: Shape) -> Document {
+        document.with_mark(shape).unwrap().0
+    }
+
+    #[test]
+    fn untouched_pictures_are_not_even_copied() {
+        let studio = Studio::new().unwrap();
+        let document = Document::new(noise(50, 40));
+        let out = finished(&studio, &document).unwrap();
+        assert!(std::ptr::eq(
+            out.argb().as_ptr(),
+            document.picture().argb().as_ptr()
+        ));
+    }
+
+    #[test]
+    fn nothing_under_a_cover_leaves_the_editor() {
+        let studio = Studio::new().unwrap();
+        let picture = noise(1300, 60);
+        // Across the border of two pieces, off the pixel grid, with a see-through line on top.
+        let rect = PicRect::new(1000.4, 10.6, 1050.2, 40.1);
+        let mut document = with(&Document::new(picture.clone()), Shape::Cover { rect });
+        let stroke = Stroke::new(&[pt(900.0, 25.0), pt(1200.0, 25.0)]).unwrap();
+        document = with(
+            &document,
+            Shape::Highlighter {
+                stroke,
+                colour: Swatch::White,
+            },
+        );
+        for crop in [None, Some(PxRect::new(990, 5, 200, 50))] {
+            for background in [None, Some(Swatch::Orange)] {
+                let document = document
+                    .with_crop(crop)
+                    .and_then(|d| d.with_background(background))
+                    .unwrap();
+                let out = finished(&studio, &document).unwrap();
+                let (crop, pad) = (document.crop(), document.padding());
+                for y in 10..41 {
+                    for x in 1000..1051 {
+                        let was = picture.pixel(PxPoint::new(x, y)).unwrap();
+                        let at = PxPoint::new(x - crop.x + pad, y - crop.y + pad);
+                        assert_ne!(out.pixel(at).unwrap(), was, "{x}, {y}");
+                    }
+                }
+                // And above the line it is the cover itself.
+                let at = PxPoint::new(1020 - crop.x + pad, 11 - crop.y + pad);
+                assert_eq!(out.pixel(at), Some(COVER_ARGB));
+            }
+        }
+    }
+
+    #[test]
+    fn marks_change_only_the_pixels_around_them() {
+        let studio = Studio::new().unwrap();
+        let picture = noise(300, 200);
+        let document = with(
+            &Document::new(picture.clone()),
+            Shape::Frame {
+                rect: PicRect::new(100.0, 50.0, 200.0, 150.0),
+                colour: Swatch::Blue,
+            },
+        );
+        let out = finished(&studio, &document).unwrap();
+        for p in [(0, 0), (90, 50), (150, 100), (299, 199), (150, 160)] {
+            let at = PxPoint::new(p.0, p.1);
+            assert_eq!(out.pixel(at), picture.pixel(at), "{p:?}");
+        }
+        assert_eq!(out.pixel(PxPoint::new(150, 50)), Some(Swatch::Blue.argb()));
+        assert!(out.argb().iter().all(|p| p >> 24 == 0xff));
+    }
+
+    #[test]
+    fn pieces_meet_without_a_seam() {
+        let studio = Studio::new().unwrap();
+        let size = PxSize::new(2100, 1060);
+        let grey = Picture::new(size, vec![0xFF80_8080; 2100 * 1060]).unwrap();
+        let stroke = Stroke::new(&[pt(900.0, 1024.0), pt(1200.0, 1024.0)]).unwrap();
+        let document = with(
+            &Document::new(grey),
+            Shape::Highlighter {
+                stroke,
+                colour: Swatch::Yellow,
+            },
+        );
+        let out = finished(&studio, &document).unwrap();
+        let middle = out.pixel(PxPoint::new(1000, 1024));
+        assert_ne!(middle, Some(0xFF80_8080));
+        for (x, y) in [(1023, 1023), (1024, 1023), (1023, 1024), (1024, 1024)] {
+            assert_eq!(out.pixel(PxPoint::new(x, y)), middle, "{x}, {y}");
+        }
+    }
+
+    #[test]
+    fn a_backdrop_goes_round_the_part_that_is_kept() {
+        let studio = Studio::new().unwrap();
+        let document = Document::new(noise(300, 200))
+            .at_density(1.5)
+            .with_crop(Some(PxRect::new(100, 50, 100, 80)))
+            .and_then(|d| d.with_background(Some(Swatch::Green)))
+            .unwrap();
+        let out = finished(&studio, &document).unwrap();
+        assert_eq!(out.size(), PxSize::new(100 + 108, 80 + 108));
+        let green = Some(Swatch::Green.argb());
+        assert_eq!(out.pixel(PxPoint::new(5, 5)), green);
+        // The round corner of the picture.
+        assert_eq!(out.pixel(PxPoint::new(54, 54)), green);
+        let middle = out.pixel(PxPoint::new(54 + 50, 54 + 40));
+        assert_eq!(middle, document.picture().pixel(PxPoint::new(150, 90)));
+    }
+
+    #[test]
+    fn text_and_numbers_are_really_drawn() {
+        let studio = Studio::new().unwrap();
+        let size = PxSize::new(300, 200);
+        let white = Picture::new(size, vec![0xFFFF_FFFF; 60_000]).unwrap();
+        let mut document = Document::new(white);
+        document = with(
+            &document,
+            Shape::Text {
+                at: pt(20.0, 60.0),
+                text: Text::new("กดปุ่มนี้\nแล้วรอ").unwrap(),
+                colour: Swatch::Black,
+            },
+        );
+        document = with(
+            &document,
+            Shape::Step {
+                at: pt(250.0, 100.0),
+                colour: Swatch::Orange,
+            },
+        );
+        let out = finished(&studio, &document).unwrap();
+        let ink = |r: PxRect, is: fn(u32) -> bool| {
+            (r.y..r.bottom())
+                .flat_map(|y| (r.x..r.right()).map(move |x| PxPoint::new(x, y)))
+                .filter(|p| out.pixel(*p).is_some_and(is))
+                .count()
+        };
+        let dark = |p: u32| p & 0xff < 0x60;
+        // Both lines, each standing on its own baseline.
+        assert!(ink(PxRect::new(20, 36, 120, 24), dark) > 100);
+        assert!(ink(PxRect::new(20, 72, 120, 24), dark) > 100);
+        // A white digit in the middle of an orange disc.
+        let white = |p: u32| p == 0xFFFF_FFFF;
+        let digit = PxRect::new(240, 90, 20, 20);
+        assert!(ink(digit, white) > 20);
+        let up = ink(PxRect::new(240, 83, 20, 17), white);
+        let down = ink(PxRect::new(240, 100, 20, 17), white);
+        assert!(up > 0 && down > 0);
+    }
+}

@@ -6,6 +6,7 @@
 //! Dragging a mark: keep the document from when the drag began and ask it for the result of the whole drag
 //! each time, rather than adding up small moves.
 
+mod fit;
 mod geom;
 mod history;
 mod mark;
@@ -16,6 +17,7 @@ mod stroke;
 
 use std::sync::Arc;
 
+pub use fit::Fit;
 pub use geom::{Circle, PicPoint, PicRect};
 pub use history::{History, MAX_UNDO_STEPS};
 pub use mark::{
@@ -41,10 +43,13 @@ pub const MIN_CROP_SIDE: i32 = 16;
 /// A drag shorter than this is a slip too, so it makes no arrow, frame or cover.
 pub const MIN_DRAG: f32 = 2.0;
 
-/// The backdrop reaches this far past the picture on every side, as the design shows it.
-pub const BACKGROUND_PADDING: i32 = 36;
-/// The picture's own corners are rounded by this much when it sits on a backdrop.
+/// The backdrop reaches this far past the picture on every side, in design units.
+pub const BACKGROUND_PADDING: f32 = 36.0;
+/// The picture's own corners are rounded by this much when it sits on a backdrop, in design units.
 pub const BACKGROUND_CORNER: f32 = 10.0;
+
+/// Windows scales screens from 100% up. Anything stranger than this is not a screen.
+const DENSITIES: std::ops::RangeInclusive<f32> = 0.5..=5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DocumentError {
@@ -78,6 +83,8 @@ pub struct Document {
     /// `None` keeps the whole picture.
     crop: Option<PxRect>,
     background: Option<Swatch>,
+    /// How many picture pixels a design unit takes, so that marks are as large as what they point at.
+    density: f32,
     next_id: u32,
 }
 
@@ -88,8 +95,22 @@ impl Document {
             marks: Arc::from(Vec::new()),
             crop: None,
             background: None,
+            density: 1.0,
             next_id: 0,
         }
+    }
+
+    /// For a picture of a screen that Windows scales: `1.5` at 150%.
+    pub fn at_density(self, density: f32) -> Self {
+        let density = if density.is_finite() { density } else { 1.0 };
+        Self {
+            density: density.clamp(*DENSITIES.start(), *DENSITIES.end()),
+            ..self
+        }
+    }
+
+    pub fn density(&self) -> f32 {
+        self.density
     }
 
     /// The original, never changed. Share it; do not copy it.
@@ -133,7 +154,15 @@ impl Document {
 
     /// The size of the finished image: the kept part, plus the backdrop. Refuses anything over the pixel limit.
     pub fn output_size(&self) -> Result<PxSize, PictureError> {
-        padded_size(self.crop().size(), self.background.is_some())
+        padded_size(self.crop().size(), self.padding())
+    }
+
+    /// How far the backdrop reaches past the picture on every side, in pixels. Zero without one.
+    pub fn padding(&self) -> i32 {
+        match self.background {
+            Some(_) => (BACKGROUND_PADDING * self.density).round() as i32,
+            None => 0,
+        }
     }
 
     /// The original with every covered pixel replaced for good. Anything that leaves the app
@@ -199,7 +228,7 @@ impl Document {
         self.marks
             .iter()
             .rev()
-            .find(|m| m.shape.is_under(at, tolerance))
+            .find(|m| m.shape.is_under(at, tolerance, self.density))
             .map(|m| m.id)
     }
 
@@ -424,14 +453,9 @@ fn whole(size: PxSize) -> PxRect {
     PxRect::new(0, 0, size.w, size.h)
 }
 
-/// `kept` with the backdrop's padding on every side if there is one, checked before anyone reserves memory for it.
-fn padded_size(kept: PxSize, with_background: bool) -> Result<PxSize, PictureError> {
-    let pad = if with_background {
-        2 * BACKGROUND_PADDING
-    } else {
-        0
-    };
-    let grown = |side: i32| side.checked_add(pad).ok_or(PictureError::TooLarge);
+/// `kept` with `padding` on every side, checked before anyone reserves memory for it.
+fn padded_size(kept: PxSize, padding: i32) -> Result<PxSize, PictureError> {
+    let grown = |side: i32| side.checked_add(2 * padding).ok_or(PictureError::TooLarge);
     let size = PxSize::new(grown(kept.w)?, grown(kept.h)?);
     checked_area(size)?;
     Ok(size)
@@ -1036,19 +1060,19 @@ mod tests {
     fn a_backdrop_that_would_push_the_image_over_the_limit_is_refused() {
         // 10,000 x 9,999 is just under the limit; the backdrop's 72 extra pixels each way push it over.
         let size = PxSize::new(10_000, 9_999);
-        assert_eq!(padded_size(size, false), Ok(size));
-        assert_eq!(padded_size(size, true), Err(PictureError::TooLarge));
+        assert_eq!(padded_size(size, 0), Ok(size));
+        assert_eq!(padded_size(size, 36), Err(PictureError::TooLarge));
         // A strip that is long but thin, and sizes whose sum would overflow, are refused without a panic.
         assert_eq!(
-            padded_size(PxSize::new(99_999_999, 1), true),
+            padded_size(PxSize::new(99_999_999, 1), 36),
             Err(PictureError::TooLarge)
         );
         assert_eq!(
-            padded_size(PxSize::new(i32::MAX, 1), true),
+            padded_size(PxSize::new(i32::MAX, 1), 36),
             Err(PictureError::TooLarge)
         );
         assert_eq!(
-            padded_size(PxSize::new(i32::MAX, i32::MAX), false),
+            padded_size(PxSize::new(i32::MAX, i32::MAX), 0),
             Err(PictureError::TooLarge)
         );
     }

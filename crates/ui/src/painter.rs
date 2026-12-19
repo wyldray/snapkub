@@ -17,20 +17,21 @@ use windows::{
                     D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
                 },
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
-                D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_NONE,
-                D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LAYER_PARAMETERS,
-                D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES,
-                D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget,
-                ID2D1Factory, ID2D1Geometry, ID2D1PathGeometry, ID2D1SolidColorBrush,
-                ID2D1StrokeStyle,
+                D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
+                D2D1_DASH_STYLE_CUSTOM, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+                D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND,
+                D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
+                D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry,
+                ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
             },
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT,
+                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
                 DWriteCreateFactory, IDWriteFactory5, IDWriteFontCollection1, IDWriteTextFormat,
                 IDWriteTextLayout,
@@ -43,6 +44,7 @@ use windows::{
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::{
+    letters::{self, Letters},
     svg_path::{Step, read},
     theme::Colour,
 };
@@ -95,6 +97,7 @@ pub struct Studio {
     factory: ID2D1Factory,
     target: ID2D1DCRenderTarget,
     round: ID2D1StrokeStyle,
+    flat: ID2D1StrokeStyle,
     write: IDWriteFactory5,
     fonts: IDWriteFontCollection1,
     formats: RefCell<Vec<(Type, IDWriteTextFormat)>>,
@@ -122,6 +125,13 @@ impl Workshop {
     pub fn close(&self) {
         self.0.take();
     }
+}
+
+/// How a line ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ends {
+    Round,
+    Flat,
 }
 
 /// Draws in design units on one bitmap.
@@ -156,6 +166,11 @@ impl Studio {
             lineJoin: D2D1_LINE_JOIN_ROUND,
             ..Default::default()
         };
+        let flat = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_FLAT,
+            endCap: D2D1_CAP_STYLE_FLAT,
+            ..round
+        };
         // SAFETY: ordinary COM calls on live objects. The font data is part of the program, so it
         // is valid for as long as anything can read it; DirectWrite also takes its own copy.
         unsafe {
@@ -177,6 +192,7 @@ impl Studio {
             Ok(Self {
                 target: factory.CreateDCRenderTarget(&properties)?,
                 round: factory.CreateStrokeStyle(&round, None)?,
+                flat: factory.CreateStrokeStyle(&flat, None)?,
                 factory,
                 write,
                 fonts,
@@ -235,7 +251,25 @@ impl Studio {
         done.map_or(0.0, |()| m.widthIncludingTrailingWhitespace)
     }
 
-    fn layout(&self, text: &str, style: Type) -> windows::core::Result<IDWriteTextLayout> {
+    /// A line of text that can be asked where its letters are.
+    pub fn letters(&self, text: &str, style: Type) -> Result<Letters, PortError> {
+        self.layout(text, style)
+            .and_then(|layout| Letters::new(text, layout))
+            .map_err(failed("lay out text"))
+    }
+
+    /// `text` with line breaks where it would be wider than `width`.
+    pub fn wrapped(&self, text: &str, style: Type, width: f32) -> Result<String, PortError> {
+        self.layout(text, style)
+            .and_then(|layout| letters::wrapped(text, &layout, width))
+            .map_err(failed("wrap text"))
+    }
+
+    pub(crate) fn layout(
+        &self,
+        text: &str,
+        style: Type,
+    ) -> windows::core::Result<IDWriteTextLayout> {
         let text: Vec<u16> = text.encode_utf16().collect();
         let format = self.format(style)?;
         // SAFETY: ordinary COM calls; the text is copied.
@@ -245,6 +279,7 @@ impl Studio {
                 .CreateTextLayout(&text, &format, ENDLESS, ENDLESS)?;
             // The shared format may be left centred by the last text that was drawn.
             layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
             Ok(layout)
         }
     }
@@ -367,6 +402,12 @@ impl Painter<'_> {
         self.seen_through(change, draw);
     }
 
+    /// Runs `draw` with its zero point at `origin` and everything `factor` times as large.
+    pub fn placed(&self, origin: DipPoint, factor: f32, draw: impl FnOnce()) {
+        let change = Matrix3x2::scale(factor, factor) * Matrix3x2::translation(origin.x, origin.y);
+        self.seen_through(change, draw);
+    }
+
     fn seen_through(&self, change: Matrix3x2, draw: impl FnOnce()) {
         let target = &self.studio.target;
         let mut before = Matrix3x2::identity();
@@ -456,6 +497,49 @@ impl Painter<'_> {
         }
     }
 
+    /// A line through all of `points`. Where it crosses itself it is no darker.
+    pub fn line(&self, points: &[DipPoint], width: f32, ends: Ends, colour: Colour) {
+        let steps: Vec<Step> = points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| match i {
+                0 => Step::Move(p.x, p.y),
+                _ => Step::Line(p.x, p.y),
+            })
+            .collect();
+        let style = match ends {
+            Ends::Round => &self.studio.round,
+            Ends::Flat => &self.studio.flat,
+        };
+        if let (Some(b), Ok(path)) = (self.brush(colour), self.studio.path(&steps)) {
+            // SAFETY: as in `fill`.
+            unsafe { self.studio.target.DrawGeometry(&path, &b, width, style) };
+        }
+    }
+
+    /// A dashed box. `dash` is how long a dash and a gap are.
+    pub fn dashes(&self, r: DipRect, width: f32, dash: [f32; 2], colour: Colour) {
+        let style = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_FLAT,
+            endCap: D2D1_CAP_STYLE_FLAT,
+            dashCap: D2D1_CAP_STYLE_FLAT,
+            dashStyle: D2D1_DASH_STYLE_CUSTOM,
+            ..Default::default()
+        };
+        // Windows counts dashes in line widths.
+        let dash = dash.map(|v| v / width);
+        // SAFETY: the description outlives the call.
+        let style = unsafe { self.studio.factory.CreateStrokeStyle(&style, Some(&dash)) };
+        if let (Some(b), Ok(style)) = (self.brush(colour), style) {
+            // SAFETY: as in `fill`.
+            unsafe {
+                self.studio
+                    .target
+                    .DrawRectangle(&area(r), &b, width, &style);
+            }
+        }
+    }
+
     pub fn dot(&self, centre: DipPoint, radius: f32, colour: Colour) {
         if let Some(b) = self.brush(colour) {
             let shape = D2D1_ELLIPSE {
@@ -489,6 +573,28 @@ impl Painter<'_> {
                 &b,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                 DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
+    /// One line of text that stands on `at`, its baseline.
+    pub fn words(&self, text: &str, at: DipPoint, style: Type, align: Align, colour: Colour) {
+        let (Some(b), Ok(letters)) = (self.brush(colour), self.studio.letters(text, style)) else {
+            return;
+        };
+        let left = match align {
+            Align::Left => 0.0,
+            Align::Centre => letters.width() / 2.0,
+            Align::Right => letters.width(),
+        };
+        let corner = Vector2::new(at.x - left, at.y - letters.baseline());
+        // SAFETY: as in `fill`.
+        unsafe {
+            self.studio.target.DrawTextLayout(
+                corner,
+                letters.layout(),
+                &b,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
         }
     }

@@ -1,0 +1,729 @@
+//! Editing one picture: which tool is in the hand, and what a press, a drag and a colour do with it.
+//!
+//! There is no tool for moving things. Each tool takes hold of what it made itself: with the arrow
+//! in the hand an arrow can be moved or bent, and everything else is ground to draw on. So an arrow can
+//! start right on a step number, and nobody has to change tools to put something right.
+
+use domain::{
+    document::{
+        Document, DocumentError, Handle, History, MAX_RAW_STROKE_POINTS, MarkId, PicPoint, PicRect,
+        Shape, Stroke, Swatch, Text,
+    },
+    picture::Picture,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Pen,
+    Highlighter,
+    Arrow,
+    Frame,
+    Text,
+    Step,
+    Cover,
+    Crop,
+}
+
+/// What colours and the Delete key go to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picked {
+    /// Nothing that is there already: a colour is for what comes next.
+    Nothing,
+    Mark(MarkId),
+    Backdrop,
+}
+
+/// What a press at some spot would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Under {
+    /// Nothing is in the way.
+    Ground,
+    Mark(MarkId),
+    /// A grip of this mark.
+    Grip(MarkId, Handle),
+}
+
+/// A place where people want to type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    /// Where the first line stands.
+    pub at: PicPoint,
+    /// The text that is there already, if any.
+    pub mark: Option<MarkId>,
+}
+
+/// What came of letting go.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Released {
+    Nothing,
+    Cropped,
+    Write(Spot),
+}
+
+/// What the hand is doing between a press and letting go. Every change is made to the document as it
+/// was at the press, so small moves never add up to something else.
+enum Grip {
+    Drawing {
+        before: Document,
+        points: Vec<PicPoint>,
+    },
+    Holding {
+        before: Document,
+        mark: MarkId,
+        /// None moves all of it.
+        handle: Option<Handle>,
+        from: PicPoint,
+        moved: bool,
+    },
+    Cropping {
+        from: PicPoint,
+        to: PicPoint,
+    },
+}
+
+pub struct Editing {
+    history: History,
+    tool: Tool,
+    colour: Swatch,
+    picked: Picked,
+    grip: Option<Grip>,
+}
+
+impl Editing {
+    /// `density` is how many picture pixels a design unit takes: `1.5` on a screen at 150%.
+    pub fn new(picture: Picture, density: f32) -> Self {
+        Self {
+            history: History::new(Document::new(picture).at_density(density)),
+            tool: Tool::Pen,
+            colour: Swatch::default(),
+            picked: Picked::Nothing,
+            grip: None,
+        }
+    }
+
+    /// The picture as it is now, with what is being drawn.
+    pub fn document(&self) -> &Document {
+        self.history.current()
+    }
+
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    pub fn colour(&self) -> Swatch {
+        self.colour
+    }
+
+    pub fn picked(&self) -> Picked {
+        self.picked
+    }
+
+    /// Between a press and letting go.
+    pub fn is_busy(&self) -> bool {
+        self.grip.is_some()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Something would be lost by closing now.
+    pub fn is_dirty(&self) -> bool {
+        self.history.is_dirty()
+    }
+
+    /// The picture was copied, saved or put where it belongs.
+    pub fn mark_safe(&mut self) {
+        self.history.mark_saved();
+    }
+
+    // Tools and colours
+
+    pub fn take(&mut self, tool: Tool) {
+        self.let_go();
+        self.tool = tool;
+        self.picked = Picked::Nothing;
+    }
+
+    /// Puts a backdrop behind the picture or takes it away. Colours go to it until something else is
+    /// touched.
+    pub fn toggle_backdrop(&mut self) -> Result<(), DocumentError> {
+        self.let_go();
+        let now = self.document();
+        let next = now.background().is_none().then_some(self.colour);
+        let document = now.with_background(next)?;
+        self.history.commit(document);
+        self.picked = match next {
+            Some(_) => Picked::Backdrop,
+            None => Picked::Nothing,
+        };
+        Ok(())
+    }
+
+    /// The colour for what comes next, and for what was touched last.
+    pub fn choose(&mut self, colour: Swatch) {
+        self.let_go();
+        self.colour = colour;
+        let now = self.document();
+        let next = match self.picked {
+            Picked::Nothing => return,
+            Picked::Mark(id) if now.mark(id).and_then(|m| m.shape.colour()) == Some(colour) => {
+                return;
+            }
+            Picked::Backdrop if now.background() == Some(colour) => return,
+            Picked::Mark(id) => now.with_colour(id, colour),
+            Picked::Backdrop => now.with_background(Some(colour)),
+        };
+        // A cover has no colour to change.
+        if let Ok(next) = next {
+            self.history.commit(next);
+        }
+    }
+
+    // The hand
+
+    /// What is at a spot, as far as the tool in the hand can take hold of it. `reach` is how far off
+    /// the pointer may be, in picture pixels.
+    pub fn under(&self, at: PicPoint, reach: f32) -> Under {
+        let document = self.document();
+        if let Picked::Mark(id) = self.picked
+            && let Some(handle) = document.handle_at(id, at, reach)
+        {
+            return Under::Grip(id, handle);
+        }
+        match document.hit(at, reach) {
+            Some(id) if self.holds(id) => match document.handle_at(id, at, reach) {
+                Some(handle) => Under::Grip(id, handle),
+                None => Under::Mark(id),
+            },
+            _ => Under::Ground,
+        }
+    }
+
+    /// Whether the tool in the hand made this mark. Lines drawn by hand stay as they are: going over
+    /// one again is how people draw.
+    fn holds(&self, id: MarkId) -> bool {
+        let shape = self.document().mark(id).map(|m| &m.shape);
+        matches!(
+            (self.tool, shape),
+            (Tool::Arrow, Some(Shape::Arrow { .. }))
+                | (Tool::Frame, Some(Shape::Frame { .. }))
+                | (Tool::Text, Some(Shape::Text { .. }))
+                | (Tool::Step, Some(Shape::Step { .. }))
+                | (Tool::Cover, Some(Shape::Cover { .. }))
+        )
+    }
+
+    /// The button went down. Answers with a spot when people want to type there.
+    pub fn press(&mut self, at: PicPoint, reach: f32) -> Option<Spot> {
+        self.let_go();
+        let (mark, handle) = match self.under(at, reach) {
+            Under::Grip(id, handle) => (id, Some(handle)),
+            Under::Mark(id) => (id, None),
+            Under::Ground => return self.press_ground(at),
+        };
+        self.picked = Picked::Mark(mark);
+        let shape = self.document().mark(mark).map(|m| &m.shape);
+        if let Some(colour) = shape.and_then(Shape::colour) {
+            self.colour = colour;
+        }
+        self.history.begin_drag();
+        self.grip = Some(Grip::Holding {
+            before: self.document().clone(),
+            mark,
+            handle,
+            from: at,
+            moved: false,
+        });
+        None
+    }
+
+    fn press_ground(&mut self, at: PicPoint) -> Option<Spot> {
+        self.picked = Picked::Nothing;
+        match self.tool {
+            Tool::Text => return Some(Spot { at, mark: None }),
+            Tool::Step => {
+                let colour = self.colour;
+                self.add(Shape::Step { at, colour });
+            }
+            Tool::Crop => self.grip = Some(Grip::Cropping { from: at, to: at }),
+            Tool::Pen | Tool::Highlighter | Tool::Arrow | Tool::Frame | Tool::Cover => {
+                self.history.begin_drag();
+                self.grip = Some(Grip::Drawing {
+                    before: self.document().clone(),
+                    points: vec![at],
+                });
+            }
+        }
+        None
+    }
+
+    /// The pointer moved with the button down. `constrain` is Shift: arrows turn in steps of 45
+    /// degrees and frames are square.
+    pub fn drag(&mut self, at: PicPoint, constrain: bool) {
+        let (tool, colour) = (self.tool, self.colour);
+        let next = match &mut self.grip {
+            None => return,
+            Some(Grip::Cropping { to, .. }) => {
+                *to = at;
+                return;
+            }
+            Some(Grip::Holding {
+                before,
+                mark,
+                handle,
+                from,
+                moved,
+            }) => {
+                *moved = true;
+                match handle {
+                    Some(handle) => before.with_reshaped(*mark, *handle, at, constrain),
+                    None => before.with_moved(*mark, at.x - from.x, at.y - from.y),
+                }
+            }
+            Some(Grip::Drawing { before, points }) => {
+                if points.len() < MAX_RAW_STROKE_POINTS {
+                    points.push(at);
+                }
+                drawn(before, tool, colour, points, at, constrain)
+                    .ok_or(DocumentError::TooSmall)
+                    .and_then(|shape| before.with_mark(shape))
+                    .map(|(document, _)| document)
+            }
+        };
+        match (next, &self.grip) {
+            (Ok(next), _) => self.history.commit(next),
+            // Dragged back to where it began: there is nothing to see yet.
+            (Err(_), Some(Grip::Drawing { .. })) => {
+                self.history.cancel_drag();
+                self.history.begin_drag();
+            }
+            // As far as it goes.
+            (Err(_), _) => {}
+        }
+    }
+
+    /// The button came up.
+    pub fn release(&mut self) -> Released {
+        self.history.end_drag();
+        match self.grip.take() {
+            Some(Grip::Cropping { from, to }) => self.crop(from, to),
+            Some(Grip::Holding {
+                before,
+                mark,
+                moved: false,
+                ..
+            }) => match before.mark(mark).map(|m| &m.shape) {
+                Some(Shape::Text { at, .. }) => Released::Write(Spot {
+                    at: *at,
+                    mark: Some(mark),
+                }),
+                _ => Released::Nothing,
+            },
+            _ => Released::Nothing,
+        }
+    }
+
+    /// Esc, or another window took the mouse away: as if the press never happened. Answers whether
+    /// there was anything to call off.
+    pub fn call_off(&mut self) -> bool {
+        self.history.cancel_drag();
+        self.grip.take().is_some()
+    }
+
+    /// Something else begins while the button is still down.
+    fn let_go(&mut self) {
+        self.history.end_drag();
+        self.grip = None;
+    }
+
+    /// What would be kept if people let go now.
+    pub fn cropping(&self) -> Option<PicRect> {
+        match &self.grip {
+            Some(Grip::Cropping { from, to }) => Some(PicRect::between(*from, *to)),
+            _ => None,
+        }
+    }
+
+    fn crop(&mut self, from: PicPoint, to: PicPoint) -> Released {
+        // Whole pixels, every one that the frame touches.
+        let wanted = PicRect::between(from, to).pixels();
+        match self.document().with_crop(Some(wanted)) {
+            Ok(next) if next.crop() != self.document().crop() => {
+                self.history.commit(next);
+                Released::Cropped
+            }
+            // Too small to be meant.
+            _ => Released::Nothing,
+        }
+    }
+
+    // Text
+
+    /// The words of a text mark, to go on typing.
+    pub fn words(&self, id: MarkId) -> Option<&str> {
+        match &self.document().mark(id)?.shape {
+            Shape::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    /// People finished typing. Without words there is no text, and one that was there goes.
+    pub fn write(&mut self, spot: &Spot, words: &str) {
+        let now = self.document();
+        let next = match (spot.mark, Text::new(words)) {
+            (Some(id), _) if self.words(id) == Some(words) && self.stands_at(id, spot.at) => return,
+            (Some(id), Some(_)) => now.with_text(id, words).and_then(|next| {
+                let at = self.place_of(id).unwrap_or(spot.at);
+                next.with_moved(id, spot.at.x - at.x, spot.at.y - at.y)
+            }),
+            (Some(id), None) => now.without_mark(id),
+            (None, Some(text)) => {
+                let (at, colour) = (spot.at, self.colour);
+                return self.add(Shape::Text { at, text, colour });
+            }
+            (None, None) => return,
+        };
+        if let Ok(next) = next {
+            self.history.commit(next);
+        }
+    }
+
+    fn place_of(&self, id: MarkId) -> Option<PicPoint> {
+        match &self.document().mark(id)?.shape {
+            Shape::Text { at, .. } => Some(*at),
+            _ => None,
+        }
+    }
+
+    fn stands_at(&self, id: MarkId, at: PicPoint) -> bool {
+        self.place_of(id) == Some(at)
+    }
+
+    // Changes
+
+    fn add(&mut self, shape: Shape) {
+        // The only way this fails is a picture that is full of marks.
+        if let Ok((next, _)) = self.document().with_mark(shape) {
+            self.history.commit(next);
+        }
+    }
+
+    /// The Delete key. Answers whether something went.
+    pub fn delete(&mut self) -> bool {
+        self.let_go();
+        let now = self.document();
+        let next = match self.picked {
+            Picked::Nothing => return false,
+            Picked::Mark(id) => now.without_mark(id),
+            Picked::Backdrop => now.with_background(None),
+        };
+        self.picked = Picked::Nothing;
+        let Ok(next) = next else {
+            return false;
+        };
+        self.history.commit(next);
+        true
+    }
+
+    /// Answers whether anything changed.
+    pub fn undo(&mut self) -> bool {
+        self.step(History::undo)
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.step(History::redo)
+    }
+
+    fn step(&mut self, to: fn(&mut History) -> bool) -> bool {
+        self.let_go();
+        self.picked = Picked::Nothing;
+        to(&mut self.history)
+    }
+}
+
+/// The mark that a drag makes, or `None` while there is nothing to see.
+fn drawn(
+    document: &Document,
+    tool: Tool,
+    colour: Swatch,
+    points: &[PicPoint],
+    to: PicPoint,
+    constrain: bool,
+) -> Option<Shape> {
+    let from = *points.first()?;
+    Some(match tool {
+        Tool::Pen => Shape::Pen {
+            stroke: Stroke::new(points)?,
+            colour,
+        },
+        Tool::Highlighter => Shape::Highlighter {
+            stroke: Stroke::new(&straightened(points, constrain))?,
+            colour,
+        },
+        Tool::Arrow => document.arrow_from_drag(from, to, colour, constrain),
+        Tool::Frame => document.frame_from_drag(from, to, colour, constrain),
+        Tool::Cover => Shape::Cover {
+            rect: PicRect::between(from, to),
+        },
+        Tool::Text | Tool::Step | Tool::Crop => return None,
+    })
+}
+
+/// With Shift the highlighter draws a level line, as along a line of text.
+fn straightened(points: &[PicPoint], constrain: bool) -> Vec<PicPoint> {
+    match (points, constrain) {
+        ([first, .., last], true) => vec![*first, PicPoint::new(last.x, first.y)],
+        _ => points.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::geometry::{PxRect, PxSize};
+
+    use super::*;
+
+    const REACH: f32 = 4.0;
+
+    fn pt(x: f32, y: f32) -> PicPoint {
+        PicPoint::new(x, y)
+    }
+
+    fn editing() -> Editing {
+        let size = PxSize::new(400, 300);
+        let picture = Picture::new(size, vec![0xFF11_2233; 120_000]).unwrap();
+        Editing::new(picture, 1.0)
+    }
+
+    fn drag(e: &mut Editing, from: PicPoint, to: PicPoint) -> Released {
+        assert_eq!(e.press(from, REACH), None);
+        e.drag(pt((from.x + to.x) / 2.0, (from.y + to.y) / 2.0), false);
+        e.drag(to, false);
+        e.release()
+    }
+
+    fn shapes(e: &Editing) -> Vec<Shape> {
+        let marks = e.document().marks();
+        marks.iter().map(|m| m.shape.clone()).collect()
+    }
+
+    #[test]
+    fn each_drag_is_one_mark_and_one_step_back() {
+        let mut e = editing();
+        for tool in [
+            Tool::Pen,
+            Tool::Highlighter,
+            Tool::Arrow,
+            Tool::Frame,
+            Tool::Cover,
+        ] {
+            e.take(tool);
+            drag(&mut e, pt(20.0, 20.0), pt(120.0, 90.0));
+        }
+        assert_eq!(e.document().marks().len(), 5);
+        for left in (0..5).rev() {
+            assert!(e.undo());
+            assert_eq!(e.document().marks().len(), left);
+        }
+        assert!(!e.undo());
+        assert!(!e.is_dirty());
+        assert!(e.redo());
+        assert!(e.is_dirty());
+    }
+
+    #[test]
+    fn a_click_with_a_drawing_tool_leaves_nothing() {
+        let mut e = editing();
+        e.take(Tool::Arrow);
+        e.press(pt(50.0, 50.0), REACH);
+        e.drag(pt(50.5, 50.0), false);
+        assert_eq!(e.release(), Released::Nothing);
+        e.press(pt(50.0, 50.0), REACH);
+        e.drag(pt(90.0, 50.0), false);
+        e.drag(pt(50.0, 50.0), false);
+        e.release();
+        assert!(shapes(&e).is_empty());
+        assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn a_tool_takes_hold_of_what_it_made_and_draws_over_the_rest() {
+        let mut e = editing();
+        e.take(Tool::Step);
+        e.press(pt(100.0, 100.0), REACH);
+        e.release();
+        // The arrow starts right on the number.
+        e.take(Tool::Arrow);
+        assert_eq!(e.under(pt(100.0, 100.0), REACH), Under::Ground);
+        drag(&mut e, pt(100.0, 100.0), pt(200.0, 100.0));
+        assert_eq!(e.document().marks().len(), 2);
+        // And now the arrow can be moved.
+        drag(&mut e, pt(150.0, 100.0), pt(150.0, 140.0));
+        assert_eq!(e.document().marks().len(), 2);
+        assert!(matches!(
+            shapes(&e)[1],
+            Shape::Arrow { from, to, .. } if from == pt(100.0, 140.0) && to == pt(200.0, 140.0)
+        ));
+        assert!(e.undo());
+        assert!(matches!(shapes(&e)[1], Shape::Arrow { from, .. } if from == pt(100.0, 100.0)));
+    }
+
+    #[test]
+    fn pulling_a_grip_bends_the_mark() {
+        let mut e = editing();
+        e.take(Tool::Arrow);
+        drag(&mut e, pt(100.0, 100.0), pt(200.0, 100.0));
+        assert!(matches!(
+            e.under(pt(199.0, 101.0), REACH),
+            Under::Grip(_, Handle::End)
+        ));
+        drag(&mut e, pt(200.0, 100.0), pt(200.0, 200.0));
+        assert!(matches!(
+            shapes(&e)[..],
+            [Shape::Arrow { from, to, .. }] if from == pt(100.0, 100.0) && to == pt(200.0, 200.0)
+        ));
+    }
+
+    #[test]
+    fn numbers_count_up_and_close_ranks() {
+        let mut e = editing();
+        e.take(Tool::Step);
+        for x in [50.0, 150.0, 250.0] {
+            e.press(pt(x, 50.0), REACH);
+            assert_eq!(e.release(), Released::Nothing);
+        }
+        e.press(pt(50.0, 50.0), REACH);
+        e.release();
+        assert!(e.delete());
+        let d = e.document();
+        let numbers: Vec<_> = d.marks().iter().map(|m| d.step_number(m.id)).collect();
+        assert_eq!(numbers, [Some(1), Some(2)]);
+        assert!(!e.delete());
+    }
+
+    #[test]
+    fn a_colour_is_for_the_next_mark_unless_one_was_touched() {
+        let mut e = editing();
+        e.take(Tool::Frame);
+        drag(&mut e, pt(50.0, 50.0), pt(150.0, 150.0));
+        e.choose(Swatch::Blue);
+        assert_eq!(shapes(&e)[0].colour(), Some(Swatch::Orange));
+        // Now touch it.
+        e.press(pt(50.0, 80.0), REACH);
+        e.release();
+        assert_eq!(e.colour(), Swatch::Orange);
+        e.choose(Swatch::Green);
+        assert_eq!(shapes(&e)[0].colour(), Some(Swatch::Green));
+        // The same colour again is no change to undo.
+        e.choose(Swatch::Green);
+        assert!(e.undo());
+        assert_eq!(shapes(&e)[0].colour(), Some(Swatch::Orange));
+    }
+
+    #[test]
+    fn the_backdrop_takes_colours_until_something_else_is_touched() {
+        let mut e = editing();
+        e.toggle_backdrop().unwrap();
+        assert_eq!(e.document().background(), Some(Swatch::Orange));
+        e.choose(Swatch::Yellow);
+        assert_eq!(e.document().background(), Some(Swatch::Yellow));
+        e.take(Tool::Pen);
+        e.choose(Swatch::Blue);
+        assert_eq!(e.document().background(), Some(Swatch::Yellow));
+        e.toggle_backdrop().unwrap();
+        assert_eq!(e.document().background(), None);
+        assert_eq!(e.picked(), Picked::Nothing);
+    }
+
+    #[test]
+    fn cropping_shows_itself_first_and_ignores_slips() {
+        let mut e = editing();
+        e.take(Tool::Crop);
+        e.press(pt(100.2, 100.2), REACH);
+        e.drag(pt(199.5, 180.0), false);
+        assert_eq!(e.cropping(), Some(PicRect::new(100.2, 100.2, 199.5, 180.0)));
+        assert!(!e.can_undo());
+        assert_eq!(e.release(), Released::Cropped);
+        assert_eq!(e.document().crop(), PxRect::new(100, 100, 100, 80));
+        assert_eq!(
+            drag(&mut e, pt(120.0, 120.0), pt(125.0, 125.0)),
+            Released::Nothing
+        );
+        assert!(e.undo());
+        assert_eq!(e.document().crop().size(), PxSize::new(400, 300));
+    }
+
+    #[test]
+    fn text_is_written_moved_and_written_again() {
+        let mut e = editing();
+        e.take(Tool::Text);
+        let spot = e.press(pt(50.0, 100.0), REACH).unwrap();
+        e.write(&spot, "  ");
+        assert!(!e.can_undo());
+        e.write(&spot, "สวัสดี");
+        assert_eq!(e.document().marks().len(), 1);
+        // A drag moves it.
+        drag(&mut e, pt(60.0, 95.0), pt(80.0, 135.0));
+        // A click opens it again where it is now.
+        e.press(pt(80.0, 135.0), REACH);
+        let Released::Write(spot) = e.release() else {
+            panic!("a click on text should open it");
+        };
+        assert_eq!(spot.at, pt(70.0, 140.0));
+        let id = spot.mark.unwrap();
+        assert_eq!(e.words(id), Some("สวัสดี"));
+        let before = e.history.clone();
+        e.write(&spot, "สวัสดี");
+        assert_eq!(e.history.can_undo(), before.can_undo());
+        e.write(&spot, "ลาก่อน");
+        assert_eq!(e.words(id), Some("ลาก่อน"));
+        e.write(&spot, "");
+        assert!(e.document().marks().is_empty());
+        assert!(e.undo());
+        assert_eq!(e.words(id), Some("ลาก่อน"));
+    }
+
+    #[test]
+    fn calling_off_a_drag_leaves_everything_as_it_was() {
+        let mut e = editing();
+        e.press(pt(10.0, 10.0), REACH);
+        e.drag(pt(90.0, 90.0), false);
+        assert!(e.is_busy());
+        assert!(e.call_off());
+        assert!(!e.call_off());
+        assert!(shapes(&e).is_empty());
+        e.drag(pt(95.0, 95.0), false);
+        assert_eq!(e.release(), Released::Nothing);
+        assert!(!e.is_dirty());
+    }
+
+    #[test]
+    fn a_safe_place_is_reached_by_undo_too() {
+        let mut e = editing();
+        drag(&mut e, pt(10.0, 10.0), pt(90.0, 90.0));
+        e.mark_safe();
+        assert!(!e.is_dirty());
+        drag(&mut e, pt(10.0, 60.0), pt(90.0, 60.0));
+        assert!(e.is_dirty());
+        e.undo();
+        assert!(!e.is_dirty());
+    }
+
+    #[test]
+    fn shift_levels_the_highlighter() {
+        let mut e = editing();
+        e.take(Tool::Highlighter);
+        e.press(pt(10.0, 50.0), REACH);
+        e.drag(pt(100.0, 70.0), true);
+        e.release();
+        let Shape::Highlighter { stroke, .. } = &shapes(&e)[0] else {
+            panic!("not a highlighter");
+        };
+        assert_eq!(stroke.points(), [pt(10.0, 50.0), pt(100.0, 50.0)]);
+    }
+}
