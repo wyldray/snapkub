@@ -148,6 +148,11 @@ pub trait Offered {
     fn render(&self, format: Format) -> Result<Rendered, PortError>;
     /// About how many bytes a format takes once it is built. Nothing is built to find out.
     fn weight(&self, format: Format) -> usize;
+    /// Whether Win+V and the cloud may keep it. Only what people copied on purpose may stay there,
+    /// because everything else can show things they have not covered yet.
+    fn may_be_remembered(&self) -> bool {
+        false
+    }
 }
 
 /// About how many bytes a picture takes as a plain bitmap, at three to a pixel.

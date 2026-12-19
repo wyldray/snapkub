@@ -22,7 +22,7 @@ use crate::{
     collect::{Collect, CollectError},
     ports::{Badge, ClipboardWriter, PictureCodec, PortError, SetStore},
     set_offer::SetOffer,
-    shelf::Shelf,
+    shelf::{Chosen, Shelf},
 };
 
 /// How large the small pictures of a set are at most: sharp on the board of a screen at 200%.
@@ -77,7 +77,8 @@ struct Waiting {
 enum Offer {
     Latest,
     Set(Rc<SetOffer>),
-    Other,
+    /// One picture that is not the latest, kept here so that it can be packed.
+    Other(Rc<Shelf>),
 }
 
 pub struct Pictures {
@@ -116,7 +117,7 @@ impl Pictures {
 
     /// Takes a new capture in and makes it ready to paste, with its set if one is open.
     pub fn take(&mut self, picture: Picture, dpi: u32) -> Taken {
-        let shelf = Shelf::new(self.tools.codec.clone(), picture);
+        let shelf = self.shelve(picture);
         self.dpi = dpi;
         let (id, taken) = if self.is_open {
             match self.join(&shelf) {
@@ -140,12 +141,22 @@ impl Pictures {
         // Packed once for the set and for the shelf.
         shelf.pack()?;
         let id = self.collect.add_png(shelf.size(), &shelf.png()?)?;
-        let size = scaling::fit(picture.size(), THUMB);
-        if let Ok(small) = scaling::scaled(&picture, size) {
-            let thumb = Shelf::new(self.tools.codec.clone(), small);
-            self.thumbs.insert(id, thumb);
-        }
+        self.keep_thumb(id, &picture);
         Ok(id)
+    }
+
+    fn keep_thumb(&mut self, id: PictureId, picture: &Picture) {
+        let size = scaling::fit(picture.size(), THUMB);
+        match scaling::scaled(picture, size) {
+            Ok(small) => self.thumbs.insert(id, self.shelve(small)),
+            // None is better than one that shows what is no longer there.
+            Err(_) => self.thumbs.remove(&id),
+        };
+    }
+
+    /// A picture from elsewhere, kept the way all pictures are kept.
+    pub fn shelve(&self, picture: Picture) -> Rc<Shelf> {
+        Shelf::new(self.tools.codec.clone(), picture)
     }
 
     /// A small version of a picture of the set.
@@ -166,14 +177,28 @@ impl Pictures {
 
     /// Whether the latest picture belongs to the set people can open again.
     pub fn latest_is_in_set(&self) -> bool {
-        let id = self.latest.as_ref().and_then(|l| l.id);
-        id.is_some_and(|id| self.collect.set().get(id).is_some())
+        self.latest_step().is_some()
+    }
+
+    /// Which picture of the set the latest one is.
+    pub fn latest_step(&self) -> Option<PictureId> {
+        let id = self.latest.as_ref().and_then(|l| l.id)?;
+        self.collect.set().get(id).map(|item| item.id)
+    }
+
+    /// How dense the screen was that the latest picture came from.
+    pub fn dpi(&self) -> u32 {
+        self.dpi
     }
 
     /// Frees the raw pixels of all pictures. Where that fails they simply stay as they are.
     pub fn rest(&self) {
         let latest = self.latest.iter().map(|l| &l.shelf);
-        for shelf in latest.chain(self.thumbs.values()) {
+        let offered = match &self.offer {
+            Some(Offer::Other(shelf)) => Some(shelf),
+            _ => None,
+        };
+        for shelf in latest.chain(self.thumbs.values()).chain(offered) {
             let _ = shelf.pack();
         }
     }
@@ -201,16 +226,18 @@ impl Pictures {
     /// Copies one picture alone, such as one on a pin.
     pub fn copy_other(&mut self, shelf: &Rc<Shelf>) -> Result<(), PortError> {
         let done = self.tools.clipboard.offer(shelf.clone());
-        let is_latest = self
-            .latest()
-            .is_some_and(|latest| Rc::ptr_eq(latest, shelf));
-        let offer = if is_latest {
+        let offer = if self.is_latest(shelf) {
             Offer::Latest
         } else {
-            Offer::Other
+            Offer::Other(shelf.clone())
         };
         self.offer = done.is_ok().then_some(offer);
         done
+    }
+
+    pub fn is_latest(&self, shelf: &Rc<Shelf>) -> bool {
+        self.latest()
+            .is_some_and(|latest| Rc::ptr_eq(latest, shelf))
     }
 
     pub fn copied(&self) -> Copied {
@@ -221,6 +248,49 @@ impl Pictures {
             }
             _ => Copied::No,
         }
+    }
+
+    // Editing
+
+    /// A picture of the set as it is now, to edit it.
+    pub fn picture_of(&self, id: PictureId) -> Result<Picture, CollectError> {
+        self.collect.picture(id)
+    }
+
+    /// Copies what people made of `old` in the editor. If `old` is still the latest picture the new
+    /// one takes its place. Answers where the new one is kept.
+    pub fn copy_edited(
+        &mut self,
+        old: &Rc<Shelf>,
+        picture: Picture,
+    ) -> Result<Rc<Shelf>, PortError> {
+        let was_latest = self.is_latest(old);
+        let shelf = self.copy_chosen(picture)?;
+        if was_latest && let Some(latest) = &mut self.latest {
+            latest.shelf = shelf.clone();
+            self.offer = Some(Offer::Latest);
+        }
+        Ok(shelf)
+    }
+
+    /// Copies a picture from the editor alone, whatever set or pin it belongs to.
+    pub fn copy_chosen(&mut self, picture: Picture) -> Result<Rc<Shelf>, PortError> {
+        let shelf = self.shelve(picture);
+        let done = self.tools.clipboard.offer(Rc::new(Chosen(shelf.clone())));
+        self.offer = done.is_ok().then(|| Offer::Other(shelf.clone()));
+        done.map(|()| shelf)
+    }
+
+    /// Puts an edited picture in the place of the one in the set.
+    pub fn replace(&mut self, id: PictureId, picture: Picture) -> Result<(), CollectError> {
+        self.collect.replace(id, &picture)?;
+        self.keep_thumb(id, &picture);
+        let shelf = self.shelve(picture);
+        if let Some(latest) = self.latest.as_mut().filter(|l| l.id == Some(id)) {
+            latest.shelf = shelf;
+        }
+        self.follow();
+        Ok(())
     }
 
     // The set
@@ -458,6 +528,11 @@ mod tests {
             picture.argb().to_vec()
         }
 
+        fn may_be_remembered(&self) -> bool {
+            let offer = self.offer.borrow().clone().unwrap();
+            offer.may_be_remembered()
+        }
+
         fn is_whole_set(&self) -> bool {
             let offer = self.offer.borrow().clone().unwrap();
             offer.formats().contains(&Format::Rich)
@@ -570,6 +645,82 @@ mod tests {
         assert!(!r.pictures.is_set_copied());
         assert_eq!(r.take(4), Taken::Step(3));
         assert!(r.pictures.is_set_copied());
+    }
+
+    #[test]
+    fn an_edited_picture_takes_the_place_of_the_latest_and_win_v_may_keep_it() {
+        let mut r = rig();
+        r.take(7);
+        assert!(!r.board.may_be_remembered());
+        let old = r.pictures.latest().unwrap().clone();
+        let new = r.pictures.copy_edited(&old, one(0xff00_0070)).unwrap();
+        assert_eq!(r.board.pasted(Format::Bitmap), [0xff00_0070]);
+        assert!(r.board.may_be_remembered());
+        assert_eq!(r.pictures.copied(), Copied::Picture);
+        assert!(r.pictures.is_latest(&new) && !r.pictures.is_latest(&old));
+        // It can be edited and copied again and again.
+        r.pictures.copy_edited(&new, one(0xff00_0700)).unwrap();
+        let latest = r.pictures.latest().unwrap().picture().unwrap();
+        assert_eq!(latest.argb(), [0xff00_0700]);
+    }
+
+    #[test]
+    fn a_newer_capture_stays_the_latest_when_an_older_one_is_copied_from_the_editor() {
+        let mut r = rig();
+        r.take(1);
+        let old = r.pictures.latest().unwrap().clone();
+        r.take(2);
+        let new = r.pictures.copy_edited(&old, one(0xff00_0010)).unwrap();
+        assert_eq!(r.board.pasted(Format::Bitmap), [0xff00_0010]);
+        assert_eq!(r.pictures.copied(), Copied::No);
+        let latest = r.pictures.latest().unwrap().picture().unwrap();
+        assert_eq!(latest.argb(), [0xff00_0002]);
+        // What is on the clipboard rests as a PNG like everything else.
+        r.pictures.rest();
+        assert!(new.is_packed());
+    }
+
+    #[test]
+    fn a_copy_from_the_editor_that_fails_changes_nothing_else() {
+        let mut r = rig();
+        r.take(7);
+        let old = r.pictures.latest().unwrap().clone();
+        r.board.refuses.set(true);
+        assert!(r.pictures.copy_edited(&old, one(0xff00_0070)).is_err());
+        assert!(r.pictures.is_latest(&old));
+        assert_eq!(r.pictures.copied(), Copied::No);
+    }
+
+    #[test]
+    fn an_edited_picture_stays_in_its_place_in_the_set_and_is_copied_with_it() {
+        let mut r = rig().with_set(3);
+        let ids = r.ids();
+        let picture = r.pictures.picture_of(ids[1]).unwrap();
+        assert_eq!(picture.argb(), [0xff00_0002]);
+        let offers = r.board.offers.get();
+        r.pictures.replace(ids[1], one(0xff00_0020)).unwrap();
+        assert_eq!(r.ids(), ids);
+        assert_eq!(r.board.offers.get(), offers + 1);
+        assert_eq!(r.pictures.copied(), Copied::Set(3));
+        let small = r.pictures.thumb(ids[1]).unwrap().picture().unwrap();
+        assert_eq!(small.argb(), [0xff00_0020]);
+        let kept = r.pictures.picture_of(ids[1]).unwrap();
+        assert_eq!(kept.argb(), [0xff00_0020]);
+        // The latest picture is one of the set. It may not show what was covered there.
+        r.pictures.replace(ids[2], one(0xff00_0030)).unwrap();
+        let latest = r.pictures.latest().unwrap().picture().unwrap();
+        assert_eq!(latest.argb(), [0xff00_0030]);
+    }
+
+    #[test]
+    fn a_picture_that_left_the_set_cannot_be_edited_there() {
+        let mut r = rig().with_set(2);
+        let ids = r.ids();
+        r.pictures.remove(ids[0], Instant::now());
+        let gone = CollectError::Set(SetError::NotFound);
+        assert_eq!(r.pictures.picture_of(ids[0]).unwrap_err(), gone);
+        assert_eq!(r.pictures.replace(ids[0], one(9)).unwrap_err(), gone);
+        assert_eq!(r.pictures.copied(), Copied::Set(1));
     }
 
     #[test]

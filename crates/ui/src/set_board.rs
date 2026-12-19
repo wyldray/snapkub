@@ -469,6 +469,12 @@ impl SetBoard {
 
     // Places
 
+    /// Where people see a picture on the board.
+    pub fn picture_place(&self, id: PictureId) -> Option<DipRect> {
+        let tile = self.index_of(id).and_then(|i| self.tiles.get(i))?;
+        Some(self.tile_place(tile))
+    }
+
     fn tile_place(&self, tile: &Tile) -> DipRect {
         let grid = self.grid();
         let at = tile.at.at;

@@ -199,8 +199,7 @@ impl View for Strip {
         vec![
             off(self.can_shrink, key(PinCommand::Shrink, PAD, words::SHRINK)),
             off(self.can_grow, key(PinCommand::Grow, grow, words::GROW)),
-            // Editing comes later.
-            off(false, key(PinCommand::Edit, after_line, words::EDIT)),
+            key(PinCommand::Edit, after_line, words::EDIT),
             key(
                 PinCommand::Copy,
                 after_line + KEY,

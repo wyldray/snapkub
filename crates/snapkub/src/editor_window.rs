@@ -72,10 +72,6 @@ impl EditorWindow {
         })
     }
 
-    pub fn home(&self) -> Home {
-        self.panel.view.home()
-    }
-
     /// A number that only this state of the picture has.
     pub fn revision(&self) -> u64 {
         self.panel.view.revision()
@@ -102,6 +98,14 @@ impl EditorWindow {
         self.panel.view.is_asking()
     }
 
+    pub fn is_active(&self) -> bool {
+        self.panel.is_active()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.panel.view.is_dirty()
+    }
+
     /// Nobody works in it right now.
     pub fn is_still(&self) -> bool {
         self.panel.is_still() && !self.panel.is_active() && !self.panel.view.is_writing()
@@ -118,13 +122,15 @@ impl EditorWindow {
 
     /// Closes the window, or asks in it first if something would be lost.
     pub fn leave(&mut self) {
-        match self.panel.view.leave() {
-            Some(_) => self.close(),
-            None => {
-                self.show(false);
-                self.raise();
+        let was_asking = self.is_asking();
+        if let Ok(studio) = self.kit.studio() {
+            let command = EditorCommand::Close;
+            if self.panel.view.choose(command, &studio).is_some() {
+                return self.close();
             }
         }
+        self.show(was_asking);
+        self.raise();
     }
 
     /// Something worked for the picture as it was at `revision`.
@@ -260,6 +266,14 @@ impl EditorWindow {
             self.show(self.is_asking());
         }
         Ok(next.sooner(self.panel.tick(now)?))
+    }
+}
+
+/// Puts `panel` behind the editor while people work there, and above everything again after that.
+pub fn make_way<V: View>(panel: &Panel<V>, editor: Option<&EditorWindow>) {
+    match editor {
+        Some(editor) => panel.give_way(&editor.panel),
+        None => panel.come_forward(),
     }
 }
 

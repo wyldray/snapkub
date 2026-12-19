@@ -388,6 +388,18 @@ impl<V: View> Panel<V> {
         self.layer.raise();
     }
 
+    /// Lies behind `front`, which people are working in, even if it was above everything before.
+    pub fn give_way<W: View>(&self, front: &Panel<W>) {
+        self.layer.lie_behind(&front.shade);
+        self.shade.lie_behind(&self.layer);
+    }
+
+    /// Lies above all ordinary windows again.
+    pub fn come_forward(&self) {
+        self.shade.go_on_top();
+        self.layer.go_on_top();
+    }
+
     /// Puts words that people copied on the panel on the clipboard.
     pub fn copy_words(&self, text: &str) -> Result<(), PortError> {
         words::put(self.layer.handle(), text)

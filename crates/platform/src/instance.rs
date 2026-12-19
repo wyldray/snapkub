@@ -8,7 +8,7 @@ use windows::{
             Threading::CreateMutexW,
         },
     },
-    core::w,
+    core::HSTRING,
 };
 
 /// Loads libraries from the Windows folder only, never from the folder the app lies in.
@@ -22,10 +22,11 @@ pub fn trust_only_windows_libraries() {
 pub struct OnlyOne(HANDLE);
 
 impl OnlyOne {
-    /// `None` when another copy already runs for this person.
-    pub fn claim() -> Option<Self> {
-        // SAFETY: the name is a constant string.
-        let handle = unsafe { CreateMutexW(None, false, w!(r"Local\SnapKub.Running")) }.ok()?;
+    /// `None` when another copy already runs for this person under this name.
+    pub fn claim(name: &str) -> Option<Self> {
+        let name = HSTRING::from(format!(r"Local\{name}"));
+        // SAFETY: the name outlives the call.
+        let handle = unsafe { CreateMutexW(None, false, &name) }.ok()?;
         // SAFETY: read straight after the call it belongs to.
         let taken = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         let claim = Self(handle);

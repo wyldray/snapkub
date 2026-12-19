@@ -18,7 +18,10 @@ use ui::{
     switch::Switch,
 };
 
-use crate::asks::Ask;
+use crate::{
+    asks::Ask,
+    editor_window::{EditorWindow, make_way},
+};
 
 pub struct BoardWindow {
     panel: Panel<SetBoard>,
@@ -27,6 +30,8 @@ pub struct BoardWindow {
     is_moving: bool,
     /// When the pictures were copied last.
     copied: Option<Instant>,
+    /// The picture people want to edit, and where they see it.
+    picked: Option<(PictureId, PxRect)>,
 }
 
 /// A board that shows the set as it is now.
@@ -58,11 +63,21 @@ impl BoardWindow {
             is_moving: false,
             panel: Panel::open(board, kit, stand)?,
             copied: None,
+            picked: None,
         })
     }
 
     pub fn place(&self) -> PxRect {
         self.panel.place()
+    }
+
+    pub fn picked(&mut self) -> Option<(PictureId, PxRect)> {
+        self.picked.take()
+    }
+
+    /// Lies behind the editor while people work there, and above everything again after that.
+    pub fn make_way(&self, editor: Option<&EditorWindow>) {
+        make_way(&self.panel, editor);
     }
 
     pub fn close(&mut self) {
@@ -160,8 +175,7 @@ impl BoardWindow {
                     asks.push(Ask::Tell(notice::COPY_FAILED.to_owned()));
                 }
             }
-            // Editing comes later.
-            BoardCommand::Picture(_) => {}
+            BoardCommand::Picture(id) => self.pick(id),
             BoardCommand::Remove(id) => self.take_out(id, pictures),
             BoardCommand::BringBack => self.bring_back(pictures, asks),
             BoardCommand::Steps => {
@@ -178,6 +192,15 @@ impl BoardWindow {
             }
             BoardCommand::More => asks.push(Ask::Capture),
         }
+    }
+
+    fn pick(&mut self, id: PictureId) {
+        let corner = self.panel.place().origin();
+        let place = self.panel.view.picture_place(id);
+        self.picked = place.map(|place| {
+            let place = self.panel.scale().rect_px(place);
+            (id, place.offset(corner.x, corner.y))
+        });
     }
 
     /// What can be done with the keyboard alone, besides going to a button and pressing it.
@@ -252,7 +275,7 @@ impl BoardWindow {
     }
 
     /// Shows the set as it is now, and that the clipboard has kept up with it.
-    fn show(&mut self, pictures: &Pictures) {
+    pub fn show(&mut self, pictures: &Pictures) {
         self.copied = pictures.is_set_copied().then(Instant::now);
         self.change(|board| fill(board, pictures));
     }

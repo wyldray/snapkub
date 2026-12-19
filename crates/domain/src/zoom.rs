@@ -66,6 +66,11 @@ impl Zoom {
         }
     }
 
+    /// As much larger or smaller as `other`, which another picture has.
+    pub fn follow(&mut self, other: &Self) {
+        self.set(other.factor);
+    }
+
     pub fn to_full_size(&mut self) {
         self.set(1.0);
     }
@@ -103,6 +108,18 @@ mod tests {
         }
         assert_eq!(zoom.percent(), 100);
         assert_eq!(zoom.size(), PxSize::new(901, 601));
+    }
+
+    #[test]
+    fn another_picture_takes_over_how_large_the_first_was() {
+        let mut first = Zoom::new(PxSize::new(901, 601), ROOM);
+        first.turn(-2.0);
+        let mut second = Zoom::new(PxSize::new(400, 300), ROOM);
+        second.follow(&first);
+        assert_eq!(second.percent(), first.percent());
+        let mut same = Zoom::new(PxSize::new(901, 601), ROOM);
+        same.follow(&first);
+        assert_eq!(same.size(), first.size());
     }
 
     #[test]

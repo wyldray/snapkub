@@ -82,6 +82,28 @@ impl Offered for Shelf {
     }
 }
 
+/// A picture that people finished in the editor and copied themselves. It pastes like any other,
+/// but Win+V may remember it.
+pub struct Chosen(pub Rc<Shelf>);
+
+impl Offered for Chosen {
+    fn formats(&self) -> &[Format] {
+        self.0.formats()
+    }
+
+    fn render(&self, format: Format) -> Result<Rendered, PortError> {
+        self.0.render(format)
+    }
+
+    fn weight(&self, format: Format) -> usize {
+        self.0.weight(format)
+    }
+
+    fn may_be_remembered(&self) -> bool {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

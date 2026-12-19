@@ -17,14 +17,12 @@ use ui::{
 };
 
 use crate::{
-    asks::Ask,
+    asks::{Ask, Notice, tell},
     card_window::{CardWindow, Contents},
-    pin_window::PinWindow,
+    easel::{Around, Easel, Order, Subject},
+    pins::Pins,
     set_corner::SetCorner,
 };
-
-/// More than anybody can look at. Each one takes memory.
-const MOST_PINS: usize = 20;
 
 /// A picture that was just cut out of the frozen screens.
 pub struct Cut {
@@ -43,7 +41,8 @@ pub struct Bench {
     flight: Option<Flight>,
     card: Option<CardWindow>,
     set: SetCorner,
-    pins: Vec<PinWindow>,
+    pins: Pins,
+    easel: Easel,
     /// Where the latest picture was taken.
     area: Option<PxRect>,
     kit: Kit,
@@ -60,7 +59,8 @@ impl Bench {
             flight: None,
             card: None,
             set: SetCorner::new(kit.clone()),
-            pins: Vec::new(),
+            pins: Pins::new(kit.clone()),
+            easel: Easel::new(kit.clone()),
             area: None,
             kit,
             pictures,
@@ -75,12 +75,14 @@ impl Bench {
         self.flight.is_none()
             && self.card.is_none()
             && self.set.is_still()
-            && self.pins.iter().all(PinWindow::is_still)
+            && self.pins.is_still()
+            && self.easel.is_still()
     }
 
     /// Gives back what only people who are looking need.
     pub fn rest(&mut self) {
-        self.pins.iter_mut().for_each(PinWindow::rest);
+        self.pins.rest();
+        self.easel.rest();
         self.set.rest();
         self.pictures.rest();
     }
@@ -89,8 +91,13 @@ impl Bench {
         self.pictures.latest().is_some()
     }
 
-    /// The screen is about to be captured: nothing may be in the way. Pins stay where they are, under
-    /// the frozen screen.
+    /// Whether the app can end now. If not, `Ask::Quit` follows once people have answered.
+    pub fn may_quit(&mut self) -> bool {
+        self.easel.may_quit()
+    }
+
+    /// The screen is about to be captured: nothing may be in the way. Pins and the editor stay where
+    /// they are, under the frozen screen.
     pub fn make_room(&mut self) {
         self.flight = None;
         self.drop_card();
@@ -178,23 +185,22 @@ impl Bench {
     pub fn pasted(&mut self) {
         let left_out = self.pictures.newly_left_out();
         if !left_out.is_empty() {
-            self.tell(&notice::left_out(&left_out));
+            self.asks.push(Ask::Tell(notice::left_out(&left_out)));
         }
     }
 
     /// Monitors changed. What has a fixed place may now be out of reach.
     pub fn screens_changed(&mut self) {
         self.make_room();
-        self.pins.iter_mut().for_each(PinWindow::screens_changed);
+        self.pins.screens_changed();
+        self.easel.screens_changed();
     }
 
     pub fn set_preferences(&mut self, preferences: Preferences) {
         self.kit.preferences = preferences;
         self.set.set_preferences(preferences);
-        for pin in &mut self.pins {
-            // A pin that cannot be drawn now keeps its old look.
-            let _ = pin.set_preferences(preferences);
-        }
+        self.pins.set_preferences(preferences);
+        self.easel.set_preferences(preferences);
         if let Some(card) = &mut self.card
             && card.set_preferences(preferences).is_err()
         {
@@ -207,8 +213,8 @@ impl Bench {
         self.set.show_key(hotkey);
     }
 
-    fn tell(&mut self, words: &str) {
-        self.asks.push(Ask::Tell(words.to_owned()));
+    fn tell(&mut self, words: Notice) {
+        tell(&mut self.asks, words);
     }
 
     /// Takes in what happened and moves everything on. While people choose what to capture, nothing
@@ -219,14 +225,69 @@ impl Bench {
         for command in commands.into_iter().flatten() {
             self.follow_card(command);
         }
-        let next = self
-            .run_flight(now)
-            .sooner(self.run_card(now))
-            .sooner(self.run_pins(now, is_choosing));
-        let has_room = !is_choosing && self.card.is_none();
-        let set = &mut self.set;
-        let next = next.sooner(set.turn(now, has_room, &mut self.pictures, &mut self.asks));
+        let next = self.run_flight(now).sooner(self.run_card(now));
+        let (pictures, asks) = (&mut self.pictures, &mut self.asks);
+        let next = next.sooner(self.pins.turn(now, is_choosing, pictures, asks));
+        let has_room = !is_choosing && self.card.is_none() && self.easel.in_use().is_none();
+        let next = next.sooner(self.set.turn(now, has_room, pictures, asks));
+        self.edit_picked();
+        let next = next.sooner(self.run_easel(now));
+        // Any of them may have copied something else.
+        self.clipboard_taken();
         (std::mem::take(&mut self.asks), next)
+    }
+
+    // Editing
+
+    fn edit_picked(&mut self) {
+        let on_pin = self.pins.picked();
+        let on_pin = on_pin.map(|(id, from)| (Subject::Pin(id), from));
+        let on_board = self.set.picked();
+        let on_board = on_board.map(|(id, from)| (Subject::Step(id), from));
+        if let Some((subject, from)) = on_pin.or(on_board) {
+            self.edit(Order {
+                subject,
+                from,
+                taken: None,
+            });
+        }
+    }
+
+    fn edit_latest(&mut self) {
+        let (Some(latest), Some(card)) = (self.pictures.latest().cloned(), &mut self.card) else {
+            return;
+        };
+        let from = card.landing();
+        card.close();
+        let step = self.pictures.latest_step();
+        self.edit(Order {
+            subject: step.map_or(Subject::Alone(latest), Subject::Step),
+            from,
+            taken: self.area,
+        });
+    }
+
+    fn edit(&mut self, order: Order) {
+        let (easel, mut around) = self.easel();
+        easel.edit(order, &mut around);
+    }
+
+    fn run_easel(&mut self, now: Instant) -> Next {
+        let (easel, mut around) = self.easel();
+        let next = easel.turn(now, &mut around);
+        self.set.make_way(self.easel.in_use());
+        next
+    }
+
+    fn easel(&mut self) -> (&mut Easel, Around<'_>) {
+        let around = Around {
+            pictures: &mut self.pictures,
+            pins: &mut self.pins,
+            set: &mut self.set,
+            saver: &mut self.saver,
+            asks: &mut self.asks,
+        };
+        (&mut self.easel, around)
     }
 
     fn run_flight(&mut self, now: Instant) -> Next {
@@ -266,7 +327,9 @@ impl Bench {
                 self.clipboard_taken();
             }
             CardCommand::Pin => self.pin_latest(),
-            CardCommand::Edit | CardCommand::Read => {}
+            CardCommand::Edit => self.edit_latest(),
+            // Comes later.
+            CardCommand::Read => {}
         }
     }
 
@@ -276,44 +339,14 @@ impl Bench {
         let Some(latest) = self.pictures.latest().cloned() else {
             return;
         };
-        if self.pins.len() >= MOST_PINS {
-            return self.tell(notice::TOO_MANY_PINS);
-        }
-        match PinWindow::open(self.kit.clone(), latest, self.area) {
-            Ok(pin) => {
-                self.pins.push(pin);
+        match self.pins.add(latest, self.area) {
+            Ok(()) => {
                 if let Some(card) = &mut self.card {
                     card.close();
                 }
             }
-            Err(_) => self.tell(notice::PIN_FAILED),
+            Err(words) => self.tell(words),
         }
-    }
-
-    fn run_pins(&mut self, now: Instant, is_choosing: bool) -> Next {
-        let mut next = Next::Wait;
-        for i in 0..self.pins.len() {
-            let wanted = self
-                .pins
-                .get_mut(i)
-                .and_then(|pin| pin.events().then(|| pin.shelf().clone()));
-            if let Some(shelf) = wanted {
-                let done = self.pictures.copy_other(&shelf);
-                match self.pins.get_mut(i) {
-                    Some(pin) if done.is_ok() => pin.show_copied(),
-                    _ => self.tell(notice::COPY_FAILED),
-                }
-                self.clipboard_taken();
-            }
-            if let Some(pin) = self.pins.get_mut(i) {
-                match pin.tick(now, is_choosing) {
-                    Ok(soon) => next = next.sooner(soon),
-                    Err(_) => pin.close(),
-                }
-            }
-        }
-        self.pins.retain(|pin| !pin.is_closed());
-        next
     }
 
     // Saving
@@ -336,6 +369,10 @@ impl Bench {
         let Some(answer) = self.saver.answer() else {
             return;
         };
+        match answer {
+            Answer::Saved => self.easel.saved(),
+            Answer::Failed | Answer::Cancelled => self.easel.not_saved(),
+        }
         let on_card = std::mem::take(&mut self.saving_card);
         match (answer, &mut self.card) {
             (Answer::Saved, Some(card)) if on_card => card.show_saved(),

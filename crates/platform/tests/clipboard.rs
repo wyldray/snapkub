@@ -18,7 +18,7 @@ use application::{
     collect::Collect,
     ports::{Badge, ClipboardWriter, Format, Offered, PictureCodec, PortError, Rendered},
     set_offer::SetOffer,
-    shelf::Shelf,
+    shelf::{Chosen, Shelf},
 };
 use domain::{
     geometry::{PxPoint, PxSize},
@@ -26,6 +26,7 @@ use domain::{
     stack::{self, GROUND, LINE, Metrics},
 };
 use platform::{
+    clipboard::words,
     codec::PngCodec,
     event_loop::{self, Next},
     host::{Host, HostEvent},
@@ -41,7 +42,7 @@ use windows::{
                 SetClipboardData,
             },
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-            Ole::{CF_DIB, CF_HDROP, CF_TEXT},
+            Ole::{CF_DIB, CF_HDROP, CF_TEXT, CF_UNICODETEXT},
             StationsAndDesktops::{
                 CreateDesktopW, CreateWindowStationW, DESKTOP_CONTROL_FLAGS, HDESK,
                 SetProcessWindowStation, SetThreadDesktop,
@@ -611,6 +612,57 @@ fn what_is_copied_during_a_change_stays(desktop: isize, host: &Host, offer: &Rc<
     while host.next_event().is_some() {}
 }
 
+fn only_what_people_chose_may_be_remembered(host: &Host) {
+    let clipboard = host.clipboard().unwrap();
+    let shelf = Shelf::new(Rc::new(PngCodec), single_picture());
+    clipboard.offer(Rc::new(Chosen(shelf.clone()))).unwrap();
+    let flags = [
+        format(w!("CanIncludeInClipboardHistory")),
+        format(w!("CanUploadToCloudClipboard")),
+    ];
+    assert!(flags.iter().all(|flag| !is_there(*flag)));
+    assert!(is_there(format(w!("PNG"))));
+    // The next one is private again.
+    clipboard.offer(shelf).unwrap();
+    assert!(flags.iter().all(|flag| is_there(*flag)));
+}
+
+fn words_come_back_as_they_were(desktop: isize, host: &Host) {
+    let ours = host.handle();
+    for text in ["กรุณากดปุ่มนี้ก่อน ✂️", "a", ""] {
+        words::put(ours, text).unwrap();
+        assert_eq!(words::get(ours, 100).unwrap(), text);
+    }
+    words::put(ours, "ตัดให้สั้นลง").unwrap();
+    assert_eq!(words::get(ours, 3).unwrap(), "ตัด");
+    // Half of a pair is not a letter, and not a reason to fail either.
+    words::put(ours, "a✂😀").unwrap();
+    assert_eq!(words::get(ours, 3).unwrap(), "a✂\u{fffd}");
+    // A picture is not text.
+    let shelf = Shelf::new(Rc::new(PngCodec), single_picture());
+    host.clipboard().unwrap().offer(shelf).unwrap();
+    assert!(words::get(ours, 100).is_none());
+    // Another program may leave out the zero at the end, and half a letter there.
+    as_another_program(desktop, host, copy_bad_text);
+    assert_eq!(words::get(ours, 100).unwrap(), "ab");
+    // Copied words take the place of a picture, which its windows have to know.
+    assert!(!no_clipboard_was_taken(host));
+}
+
+fn copy_bad_text() {
+    unsafe {
+        OpenClipboard(None).unwrap();
+        EmptyClipboard().unwrap();
+        let bytes = [b'a', 0, b'b', 0, 0xFF];
+        let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
+        let at = GlobalLock(block).cast::<u8>();
+        at.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        let _ = GlobalUnlock(block);
+        SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(block.0))).unwrap();
+        CloseClipboard().unwrap();
+    }
+}
+
 #[test]
 fn another_program_gets_every_format_while_we_run_and_what_can_stay_after_we_end() {
     let desktop = own_station().0 as isize;
@@ -620,6 +672,8 @@ fn another_program_gets_every_format_while_we_run_and_what_can_stay_after_we_end
     let host = Host::new().unwrap();
 
     one_picture_on_the_shelf(desktop, &host);
+    only_what_people_chose_may_be_remembered(&host);
+    words_come_back_as_they_were(desktop, &host);
 
     // A set of three pictures, kept the way the app keeps them.
     let wanted = pictures();

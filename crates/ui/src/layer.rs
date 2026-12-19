@@ -14,10 +14,11 @@ use windows::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM},
         Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION},
         UI::WindowsAndMessaging::{
-            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
-            WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+            SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+            ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE,
+            WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::w,
@@ -92,6 +93,31 @@ impl Layer {
     /// Puts the window in front and gives it the keyboard.
     pub fn raise(&self) {
         focus::take(self.handle());
+    }
+
+    /// Lies right behind `front`, and no longer above everything if `front` does not either.
+    pub fn lie_behind(&self, front: &Self) {
+        self.lie_after(front.handle());
+    }
+
+    /// Lies above all ordinary windows again.
+    pub fn go_on_top(&self) {
+        self.lie_after(HWND_TOPMOST);
+    }
+
+    fn lie_after(&self, after: HWND) {
+        // SAFETY: the window is ours. `after` is one of ours too, or a constant that Windows knows.
+        unsafe {
+            let _ = SetWindowPos(
+                self.handle(),
+                Some(after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+            );
+        }
     }
 
     /// Moves the window with the picture it shows.

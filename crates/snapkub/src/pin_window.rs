@@ -20,7 +20,7 @@ use platform::{
 };
 use ui::{
     inbox::KeyPress,
-    panel::{Keyboard, Kit, Panel, PanelEvent, Stand, View},
+    panel::{Keyboard, Kit, Panel, PanelEvent, Stand},
     pin::{FRAME, PinCommand, Pinned, Strip},
 };
 
@@ -46,33 +46,62 @@ pub struct PinWindow {
     ground: Option<Picture>,
 }
 
+/// What people want with the picture on a pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinWish {
+    Copy,
+    Edit,
+}
+
+/// Where a pin stood, and how large it was.
+pub struct Spot {
+    middle: PxPoint,
+    zoom: Zoom,
+}
+
 impl PinWindow {
     /// Right where the picture was taken, if that is known and leaves something of the screen.
     pub fn open(kit: Kit, shelf: Rc<Shelf>, taken: Option<PxRect>) -> Result<Self, PortError> {
         let near = taken.map_or_else(pointer, PxRect::middle);
         let (free, scale) = work_area(near).ok_or(PortError::BadPicture)?;
-        let frame = scale.px(FRAME);
-        let room = PxSize::new(free.w - 2 * frame, free.h - 2 * frame);
-        let zoom = Zoom::new(shelf.size(), room);
-        let view = Pinned::new(shelf.clone(), zoom.size(), scale);
-        let size = scale.size_px(view.size());
+        let zoom = Zoom::new(shelf.size(), room_in(free, scale));
+        let outer = outer_size(&zoom, scale);
         let corner = match taken {
             Some(area) if area.size() == zoom.size() => {
+                let frame = scale.px(FRAME);
                 PxPoint::new(area.x - frame, area.y - frame)
             }
             _ => {
-                let c = taken.map_or_else(|| free.middle(), PxRect::middle);
-                PxRect::new(c.x - size.w / 2, c.y - size.h / 2, size.w, size.h)
-                    .kept_in(free)
-                    .origin()
+                let middle = taken.map_or_else(|| free.middle(), PxRect::middle);
+                centred(middle, outer).kept_in(free).origin()
             }
         };
+        Self::stand(kit, shelf, zoom, Stand::new(corner, scale))
+    }
+
+    /// In the spot where another pin was, and as much larger or smaller as that one.
+    pub fn open_at(kit: Kit, shelf: Rc<Shelf>, spot: &Spot) -> Result<Self, PortError> {
+        let (free, scale) = work_area(spot.middle).ok_or(PortError::BadPicture)?;
+        let mut zoom = Zoom::new(shelf.size(), room_in(free, scale));
+        zoom.follow(&spot.zoom);
+        let place = centred(spot.middle, outer_size(&zoom, scale));
+        // People may have hung it over the edge on purpose.
+        let place = if free.contains(spot.middle) {
+            place
+        } else {
+            place.kept_in(free)
+        };
+        Self::stand(kit, shelf, zoom, Stand::new(place.origin(), scale))
+    }
+
+    fn stand(kit: Kit, shelf: Rc<Shelf>, zoom: Zoom, stand: Stand) -> Result<Self, PortError> {
+        let view = Pinned::new(shelf.clone(), zoom.size(), stand.scale);
         let stand = Stand {
             on_top: true,
             keyboard: Keyboard::WhenClicked,
             arrives: motion::PIN_ARRIVES,
             leaves: motion::PIN_LEAVES,
-            ..Stand::new(corner, scale)
+            ..stand
         };
         Ok(Self {
             strip: None,
@@ -88,6 +117,17 @@ impl PinWindow {
 
     pub fn shelf(&self) -> &Rc<Shelf> {
         &self.shelf
+    }
+
+    pub fn place(&self) -> PxRect {
+        self.panel.place()
+    }
+
+    pub fn spot(&self) -> Spot {
+        Spot {
+            middle: self.middle(),
+            zoom: self.zoom,
+        }
     }
 
     pub fn close(&mut self) {
@@ -146,15 +186,15 @@ impl PinWindow {
         self.renew_strip();
     }
 
-    /// Handles what people did. Answers whether they want the picture copied.
-    pub fn events(&mut self) -> bool {
-        let mut copy = false;
+    /// Handles what people did. Answers what it cannot do itself.
+    pub fn events(&mut self) -> Option<PinWish> {
+        let mut wish = None;
         let mut turned = 0.0;
         for event in self.panel.events() {
             match event {
                 PanelEvent::Wheel(notches) => turned += notches,
                 PanelEvent::Moved => self.drop_strip(),
-                PanelEvent::Key(key) => copy |= self.press(key),
+                PanelEvent::Key(key) => wish = self.press(key).or(wish),
                 PanelEvent::Dismissed => self.close(),
                 _ => {}
             }
@@ -167,17 +207,18 @@ impl PinWindow {
             match event {
                 PanelEvent::Chosen(PinCommand::Shrink) => self.zoom_under_strip(-1.0),
                 PanelEvent::Chosen(PinCommand::Grow) => self.zoom_under_strip(1.0),
-                PanelEvent::Chosen(PinCommand::Copy) => copy = true,
+                PanelEvent::Chosen(PinCommand::Copy) => wish = Some(PinWish::Copy),
+                PanelEvent::Chosen(PinCommand::Edit) => wish = Some(PinWish::Edit),
                 PanelEvent::Chosen(PinCommand::Unpin) | PanelEvent::Dismissed => self.close(),
                 PanelEvent::Wheel(notches) => self.zoom_under_strip(notches),
                 _ => {}
             }
         }
-        copy
+        wish
     }
 
-    /// Answers whether the key asks for a copy.
-    fn press(&mut self, key: KeyPress) -> bool {
+    fn press(&mut self, key: KeyPress) -> Option<PinWish> {
+        const ENTER: u16 = 0x0D;
         const LEFT: u16 = 0x25;
         const UP: u16 = 0x26;
         const RIGHT: u16 = 0x27;
@@ -188,7 +229,8 @@ impl PinWindow {
         const ZERO: [u16; 2] = [0x30, 0x60];
         let step = if key.shift { FAST_NUDGE } else { NUDGE };
         match key.code {
-            C if key.ctrl => return true,
+            C if key.ctrl => return Some(PinWish::Copy),
+            ENTER if !key.repeat => return Some(PinWish::Edit),
             LEFT => self.nudge(-step, 0),
             UP => self.nudge(0, -step),
             RIGHT => self.nudge(step, 0),
@@ -202,7 +244,7 @@ impl PinWindow {
             }
             _ => {}
         }
-        false
+        None
     }
 
     fn middle(&self) -> PxPoint {
@@ -397,4 +439,20 @@ impl PinWindow {
             }
         }
     }
+}
+
+/// How large a picture may start out on this part of a screen.
+fn room_in(free: PxRect, scale: Scale) -> PxSize {
+    let frame = scale.px(FRAME);
+    PxSize::new(free.w - 2 * frame, free.h - 2 * frame)
+}
+
+/// The picture and the frame around it.
+fn outer_size(zoom: &Zoom, scale: Scale) -> PxSize {
+    let (size, frame) = (zoom.size(), scale.px(FRAME));
+    PxSize::new(size.w + 2 * frame, size.h + 2 * frame)
+}
+
+fn centred(middle: PxPoint, size: PxSize) -> PxRect {
+    PxRect::new(middle.x - size.w / 2, middle.y - size.h / 2, size.w, size.h)
 }

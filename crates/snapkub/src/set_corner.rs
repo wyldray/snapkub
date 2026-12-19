@@ -4,7 +4,10 @@
 use std::time::Instant;
 
 use application::{pictures::Pictures, ports::PortError};
-use domain::geometry::{DipSize, PxPoint, PxRect};
+use domain::{
+    geometry::{DipSize, PxPoint, PxRect},
+    picture_set::PictureId,
+};
 use platform::{event_loop::Next, preferences::Preferences};
 use ui::{
     panel::{Keyboard, Kit, Panel, PanelEvent, Stand, View},
@@ -15,6 +18,7 @@ use ui::{
 use crate::{
     asks::Ask,
     board_window::{BoardWindow, board_of},
+    editor_window::{EditorWindow, make_way},
     placing,
 };
 
@@ -26,6 +30,8 @@ pub struct SetCorner {
     board: Option<BoardWindow>,
     /// The lower right corner of the spot people moved it to.
     spot: Option<PxPoint>,
+    /// The editor is in use, so both lie behind it.
+    is_behind: bool,
 }
 
 /// Out of the lower edge, where the spot is.
@@ -39,6 +45,7 @@ impl SetCorner {
             bar: None,
             board: None,
             spot: None,
+            is_behind: false,
         }
     }
 
@@ -78,6 +85,36 @@ impl SetCorner {
         self.hotkey = hotkey;
         if let Some(board) = &mut self.board {
             board.show_key(&self.hotkey);
+        }
+    }
+
+    /// The picture on the board that people want to edit, and where they see it.
+    pub fn picked(&mut self) -> Option<(PictureId, PxRect)> {
+        self.board.as_mut().and_then(BoardWindow::picked)
+    }
+
+    /// Lies behind the editor while people work there, and above everything again after that.
+    pub fn make_way(&mut self, editor: Option<&EditorWindow>) {
+        if self.is_behind == editor.is_some() {
+            return;
+        }
+        self.is_behind = editor.is_some();
+        if let Some(bar) = &self.bar {
+            make_way(bar, editor);
+        }
+        if let Some(board) = &self.board {
+            board.make_way(editor);
+        }
+    }
+
+    /// A picture of the set was edited.
+    pub fn show_changes(&mut self, pictures: &Pictures) {
+        if let Some(board) = self.board.as_mut().filter(|b| !b.is_closing()) {
+            board.show(pictures);
+        }
+        // It shows the last picture. A new one comes up where it was.
+        if let Some(bar) = self.bar.take() {
+            self.spot = self.spot.or(Some(lower_right(bar.place())));
         }
     }
 

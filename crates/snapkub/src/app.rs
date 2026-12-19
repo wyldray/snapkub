@@ -307,7 +307,7 @@ impl App {
                 self.menu = None;
                 self.open_settings();
             }
-            MenuCommand::Quit => self.is_quitting = true,
+            MenuCommand::Quit => self.is_quitting = self.bench.may_quit(),
             MenuCommand::Latest => {
                 let stand = placing::in_the_corner(card::SIZE).map(card_stand);
                 self.bench.show_latest(stand);
@@ -481,6 +481,7 @@ impl App {
             match ask {
                 Ask::Capture => self.capture(),
                 Ask::Tell(words) => self.tray.tell(&words),
+                Ask::Quit => self.is_quitting = true,
             }
         }
         next

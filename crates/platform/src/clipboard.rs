@@ -230,7 +230,9 @@ impl Clipboard {
     /// The flags first, then the drop effect when files are offered, which are real data, and
     /// then a promise for each format in the order the offer names them.
     fn promise_all(&self, offer: &dyn Offered) -> Result<(), PortError> {
-        self.put_flags()?;
+        if !offer.may_be_remembered() {
+            self.put_flags()?;
+        }
         if offer.formats().contains(&Format::Files) {
             put_bytes(
                 self.formats.drop_effect,

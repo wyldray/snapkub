@@ -70,7 +70,7 @@ pub mod set {
     pub const AGAIN: &str = "คัดลอกอีกครั้ง";
     pub const REMOVE: &str = "เอาออก";
     pub const BRING_BACK: &str = "เอากลับมา";
-    pub const ORDER: &str = "ลากเพื่อสลับลำดับ";
+    pub const ORDER: &str = "คลิกเพื่อแก้ไข ลากเพื่อสลับลำดับ";
     pub const EMPTY: &str = "ชุดนี้ยังไม่มีภาพ";
     pub const EMPTY_HINT: &str = "กด \"แคปต่อ\" เพื่อเพิ่มภาพแรก";
     pub const STEPS: &str = "ใส่เลขขั้นตอน";
@@ -158,6 +158,10 @@ pub mod notice {
     pub const COPY_FAILED: &str = "คัดลอกไม่ได้ เพราะแอปอื่นใช้คลิปบอร์ดอยู่ ลองกดอีกครั้ง";
     pub const BRING_BACK_FULL: &str =
         "ชุดครบ 30 ภาพแล้ว เอาภาพที่เอาออกกลับมาไม่ได้ แคปภาพนั้นใหม่ในชุดใหม่ได้เลย";
+    pub const EDIT_FAILED: &str = "เปิดภาพนี้แก้ไขไม่ได้ ลองอีกครั้ง";
+    pub const TOO_LARGE: &str = "ภาพนี้ใหญ่เกินกว่าจะใส่พื้นหลัง ลองครอปให้เล็กลงก่อน";
+    pub const NOT_IN_SET: &str = "ภาพนี้ไม่อยู่ในชุดแล้ว กดเซฟ หรือกด Ctrl+C เพื่อคัดลอกแทน";
+    pub const KEEP_FAILED: &str = "เก็บภาพที่แก้แล้วไม่ได้ ดูว่าที่ว่างในเครื่องเหลือพอไหม";
     pub const TOO_MANY_PINS: &str = "ปักครบ 20 ภาพแล้ว เลิกปักบางภาพก่อน";
     pub const PIN_FAILED: &str = "ปักภาพไม่ได้ ลองอีกครั้ง";
 

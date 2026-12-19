@@ -167,6 +167,15 @@ impl Collect {
         }
     }
 
+    /// Reads one picture back, so that people can edit it.
+    pub fn picture(&self, id: PictureId) -> Result<Picture, CollectError> {
+        if self.set.get(id).is_none() {
+            return Err(SetError::NotFound.into());
+        }
+        let png = self.store.read(id, self.byte_budget)?;
+        Ok(self.codec.decode(&png)?)
+    }
+
     /// Stores an edited picture in place of the old one. The id and the place stay.
     pub fn replace(&mut self, id: PictureId, picture: &Picture) -> Result<(), CollectError> {
         if self.set.get(id).is_none() {

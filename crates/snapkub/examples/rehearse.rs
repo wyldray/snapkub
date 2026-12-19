@@ -31,5 +31,6 @@ fn colour_at(x: i32, y: i32) -> u32 {
 }
 
 fn main() -> ExitCode {
-    snapkub::run(Arc::new(Painted))
+    // Next to the copy that people use.
+    snapkub::run(Arc::new(Painted), "SnapKub.Rehearsal")
 }

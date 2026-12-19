@@ -220,9 +220,9 @@ impl View for Card {
                 let place = DipRect::new(x, BUTTONS.y, share * unit, BUTTONS.h);
                 x = place.right();
                 Control {
-                    // Editing and reading text come later.
+                    // Reading text comes later.
                     kind: match command {
-                        CardCommand::Edit | CardCommand::Read => Kind::Off,
+                        CardCommand::Read => Kind::Off,
                         _ => Kind::Plain,
                     },
                     ..Control::plain(*command, place)
