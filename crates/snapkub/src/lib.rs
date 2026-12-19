@@ -2,10 +2,13 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod asks;
 mod bench;
+mod board_window;
 mod card_window;
 mod pin_window;
 mod placing;
+mod set_corner;
 mod settings_window;
 
 use std::{process::ExitCode, sync::Arc};

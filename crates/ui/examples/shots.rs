@@ -2,13 +2,20 @@
 //! `cargo run --release -p ui --example shots -- <folder>`
 #![allow(clippy::unwrap_used)]
 
-use std::{fs, path::Path, rc::Rc, time::Instant};
+use std::{
+    fs,
+    path::Path,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use application::{ports::PictureCodec, shelf::Shelf};
 use domain::{
-    geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
+    geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     hotkey::Hotkey,
     picture::Picture,
+    picture_set::PictureSet,
+    scaling::{fit, scaled},
 };
 use platform::{codec::PngCodec, dib::Dib};
 use ui::{
@@ -18,8 +25,11 @@ use ui::{
     painter::{Align, Painter, Studio, Type},
     panel::{Face, Touch, View},
     pin::{Pinned, Strip},
+    set_bar::SetBar,
+    set_board::SetBoard,
     settings_page::{KeyState, SettingsPage},
     surface::Surface,
+    switch::Switch,
     theme::{Colour, Theme},
 };
 
@@ -173,6 +183,66 @@ fn pins(studio: &Studio, dir: &Path) {
     }
 }
 
+/// An open set: small, and with all of its pictures.
+fn sets(studio: &Studio, dir: &Path) {
+    let scale = Scale::from_dpi(144);
+    let mut set = PictureSet::new();
+    let shapes = [
+        (400.0, 270.0),
+        (616.0, 368.0),
+        (616.0, 176.0),
+        (320.0, 92.0),
+    ];
+    let pictures: Vec<_> = (0..9)
+        .map(|i| {
+            let (w, h) = shapes[i % shapes.len()];
+            let picture = report(studio, scale, w, h);
+            let size = fit(picture.size(), PxSize::new(284, 168));
+            let thumb = Shelf::new(Rc::new(PngCodec), scaled(&picture, size).unwrap());
+            (set.add(picture.size()).unwrap(), Some(thumb))
+        })
+        .collect();
+    let touch = |hover| Touch {
+        hover: Some(hover),
+        ..Touch::default()
+    };
+    for (name, count, dark, dpi, copied) in [
+        ("set-board", 4, false, 144, true),
+        ("set-board-dark", 4, true, 144, true),
+        ("set-board-125", 9, false, 120, true),
+        ("set-board-again", 3, false, 144, false),
+        ("set-board-one", 1, false, 144, true),
+        ("set-board-empty", 0, false, 144, false),
+    ] {
+        let mut board = SetBoard::new("PrtScn".into());
+        board.show(pictures.iter().take(count).cloned());
+        board.is_copied = copied;
+        board.steps = Switch::new(true);
+        board.taken_out = (!copied).then_some(2);
+        shot(studio, dir, name, &board, dark, dpi, touch(8));
+        let top = pictures.get(count.max(1) - 1).and_then(|(_, t)| t.clone());
+        let bar = SetBar::new(top, count, copied, studio);
+        let name = name.replace("board", "bar");
+        shot(studio, dir, &name, &bar, dark, dpi, Touch::default());
+    }
+    let mut board = SetBoard::new("Ctrl + Shift + S".into());
+    board.show(pictures.iter().cloned());
+    board.is_copied = true;
+    board.joined = Switch::new(true);
+    let by = DipPoint { x: 120.0, y: 60.0 };
+    board.carry(pictures[0].0, by, DipPoint { x: 210.0, y: 210.0 });
+    board.step(Instant::now() + Duration::from_secs(1), true);
+    shot(
+        studio,
+        dir,
+        "set-board-carry",
+        &board,
+        false,
+        144,
+        Touch::default(),
+    );
+}
+
 /// The overlay over a wallpaper with two plain windows on it.
 fn overlay_shots(studio: &Studio, dir: &Path) {
     let scale = Scale::from_dpi(144);
@@ -293,8 +363,7 @@ fn main() {
         hotkey: Hotkey::PRINT_SCREEN,
         key_state: KeyState::Resting,
         snipping_tool,
-        autostart: welcome,
-        knob: if welcome { 1.0 } else { 0.0 },
+        autostart: Switch::new(welcome),
         welcome,
     };
     let rest = Touch::default();
@@ -318,6 +387,7 @@ fn main() {
     overlay_shots(&studio, dir);
     cards(&studio, dir);
     pins(&studio, dir);
+    sets(&studio, dir);
     shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
     shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
 }

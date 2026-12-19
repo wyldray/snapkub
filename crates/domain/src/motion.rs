@@ -195,6 +195,12 @@ pub const CARD_STAYS_SAVED: Duration = Duration::from_secs(1);
 pub const PRESS: Motion = Motion::new(120, Easing::OUT);
 pub const PRESS_SCALE: f32 = 0.94;
 pub const SWITCH: Motion = Motion::new(220, Easing::SNUG);
+/// A picture of the set on its way to another place, and the board scrolling.
+pub const TILE_SLIDE: Motion = Motion::new(140, Easing::OUT);
+/// How much larger a picture is while people carry it.
+pub const TILE_LIFT: f32 = 1.04;
+/// How long a picture that was taken out can come back.
+pub const UNDO_STAYS: Duration = Duration::from_secs(6);
 pub const TIP_FADE: Motion = Motion::new(120, Easing::OUT);
 
 #[cfg(test)]

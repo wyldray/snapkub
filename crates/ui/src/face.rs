@@ -2,7 +2,7 @@
 
 use application::ports::PortError;
 use domain::{
-    geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
+    geometry::{DipRect, DipSize, PxPoint, PxRect, PxSize, Scale},
     motion::{self, mix},
     picture::Picture,
 };
@@ -44,6 +44,22 @@ impl Stage<'_> {
     /// How wide a line of text is.
     pub fn measure(&self, text: &str, style: Type) -> f32 {
         self.studio.measure(text, style)
+    }
+
+    /// Draws something on a sheet of its own, to put down as a whole.
+    pub fn apart(
+        &self,
+        size: DipSize,
+        draw: impl FnOnce(&mut Stage),
+    ) -> Result<Picture, PortError> {
+        let mut dib = Dib::new(self.scale.size_px(size))?;
+        draw(&mut Stage {
+            studio: self.studio,
+            dib: &mut dib,
+            scale: self.scale,
+            theme: self.theme,
+        });
+        Ok(Picture::new(dib.size(), dib.argb().to_vec())?)
     }
 
     pub fn paint(&mut self, draw: impl FnOnce(&Painter)) -> Result<(), PortError> {
@@ -244,6 +260,7 @@ impl Face {
             scale: self.scale,
             theme,
         };
+        view.set_out(&mut stage);
         for (i, c) in controls.iter().enumerate() {
             if c.kind == Kind::Main {
                 stage.gloss(shrunk(c.place, size(i)), c.radius);
@@ -253,14 +270,28 @@ impl Face {
             view.paint(p, &theme);
             for (i, c) in controls.iter().enumerate() {
                 let hover = touch.hover == Some(i);
-                p.turned(c.place.centre(), size(i), 0.0, || {
-                    if c.kind == Kind::Plain && hover {
-                        p.fill(c.place, c.radius, theme.ink.alpha(0.09));
+                let draw = || {
+                    p.turned(c.place.centre(), size(i), 0.0, || {
+                        if c.kind == Kind::Plain && hover {
+                            p.fill(c.place, c.radius, theme.ink.alpha(0.09));
+                        }
+                        view.paint_control(c, hover, p, &theme);
+                    });
+                };
+                let outline = || {
+                    if touch.focus == Some(i) {
+                        p.outline(c.place.inset(-3.0), c.radius + 3.0, 2.0, theme.ink);
                     }
-                    view.paint_control(c, hover, p, &theme);
-                });
-                if touch.focus == Some(i) {
-                    p.outline(c.place.inset(-3.0), c.radius + 3.0, 2.0, theme.ink);
+                };
+                match c.within {
+                    Some(within) => {
+                        p.clipped(within, draw);
+                        p.clipped(within.inset(-4.0), outline);
+                    }
+                    None => {
+                        draw();
+                        outline();
+                    }
                 }
             }
         });

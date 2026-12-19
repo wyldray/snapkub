@@ -3,7 +3,6 @@
 use domain::{
     geometry::{DipPoint, DipRect, DipSize},
     hotkey::{Hotkey, HotkeyError, Modifiers},
-    motion::{self, mix},
 };
 use platform::hotkey::key_from_code;
 
@@ -14,7 +13,8 @@ use crate::{
     painter::{Align, Painter, Type},
     panel::{Control, Stage, View},
     strings::settings as words,
-    theme::{Colour, DARK_INK, KEY_SKIN, SNAP, Theme, WHITE, corner},
+    switch::Switch,
+    theme::{DARK_INK, KEY_SKIN, SNAP, Theme, WHITE, corner},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,9 +42,7 @@ pub struct SettingsPage {
     pub key_state: KeyState,
     /// Windows gives the key to Snipping Tool.
     pub snipping_tool: bool,
-    pub autostart: bool,
-    /// Where the switch's knob is, 0 to 1.
-    pub knob: f32,
+    pub autostart: Switch,
     pub welcome: bool,
 }
 
@@ -246,7 +244,10 @@ impl View for SettingsPage {
                     theme.ink,
                 );
             }
-            SettingsCommand::ToggleAutostart => self.paint_switch(c.place, p, theme),
+            SettingsCommand::ToggleAutostart => {
+                let track = DipRect::new(c.place.x + 6.0, c.place.y + 6.0, 64.0, 32.0);
+                self.autostart.paint(track, p, theme);
+            }
             SettingsCommand::TryNow => {
                 p.text(
                     words::TRY,
@@ -274,30 +275,6 @@ impl SettingsPage {
         };
         p.text(&label, r, Type::medium(size), Align::Centre, DARK_INK);
     }
-
-    fn paint_switch(&self, r: DipRect, p: &Painter, theme: &Theme) {
-        let track = DipRect::new(r.x + 6.0, r.y + 6.0, 64.0, 32.0);
-        let off = theme.ink.alpha(0.3);
-        let blend = |a: f32, b: f32| mix(a, b, self.knob.clamp(0.0, 1.0));
-        let colour = Colour {
-            r: blend(off.r, SNAP.r),
-            g: blend(off.g, SNAP.g),
-            b: blend(off.b, SNAP.b),
-            a: blend(off.a, 1.0),
-        };
-        p.fill(track, 16.0, colour);
-        let knob = DipRect::new(track.x + 3.0 + 22.0 * self.knob, track.y + 3.0, 36.0, 26.0);
-        let shadow = DARK_INK.alpha(0.12);
-        p.fill(knob.offset(0.0, 1.5).inset(-0.5), 13.5, shadow);
-        p.fill(knob, 13.0, WHITE);
-    }
-}
-
-/// Where the knob is `elapsed` after the switch was turned on or off.
-pub fn knob_at(elapsed: std::time::Duration, on: bool, calm: bool) -> (f32, bool) {
-    let t = motion::SWITCH.progress(elapsed, calm);
-    let place = if on { t } else { 1.0 - t };
-    (place, motion::SWITCH.is_over(elapsed, calm))
 }
 
 #[cfg(test)]
@@ -309,8 +286,7 @@ mod tests {
             hotkey: Hotkey::PRINT_SCREEN,
             key_state: KeyState::Listening,
             snipping_tool: true,
-            autostart: false,
-            knob: 0.0,
+            autostart: Switch::new(false),
             welcome: false,
         }
     }

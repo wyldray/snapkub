@@ -404,6 +404,17 @@ impl Painter<'_> {
         }
     }
 
+    /// Runs `draw` so that nothing lands outside `r`. Much cheaper than `inside`.
+    pub fn clipped(&self, r: DipRect, draw: impl FnOnce()) {
+        let target = &self.studio.target;
+        // SAFETY: the clip is taken back right after drawing.
+        unsafe {
+            target.PushAxisAlignedClip(&area(r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            draw();
+            target.PopAxisAlignedClip();
+        }
+    }
+
     fn brush(&self, c: Colour) -> Option<ID2D1SolidColorBrush> {
         let colour = D2D1_COLOR_F {
             r: c.r,

@@ -51,6 +51,8 @@ pub trait View {
     fn paint_control(&self, c: &Control<Self::Command>, hover: bool, p: &Painter, theme: &Theme);
     /// Things under the buttons that stay the same while the panel is open.
     fn dress(&self, _: &mut Stage) {}
+    /// Things under the buttons that move or change while the panel is open. Drawn every time.
+    fn set_out(&self, _: &mut Stage) {}
     /// Where the panel can be held to move it.
     fn can_drag(&self, _: DipPoint) -> bool {
         false
@@ -85,6 +87,8 @@ pub struct Control<C> {
     pub within: Option<DipRect>,
     /// Can be picked up and moved.
     pub carry: bool,
+    /// The keyboard passes it by, because a key on another button does the same.
+    pub mouse_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +112,7 @@ impl<C> Control<C> {
             tip: None,
             within: None,
             carry: false,
+            mouse_only: false,
         }
     }
 
@@ -662,13 +667,14 @@ impl<V: View> Panel<V> {
 
     /// Follows the order of the buttons. The first step only shows where the focus is.
     fn step_focus(&mut self, forward: bool) -> Option<PanelEvent<V::Command>> {
-        let n = self.view.controls().len().max(1);
-        let to = if self.touch.focus.is_none() {
-            self.focus
-        } else {
-            (self.focus + if forward { 1 } else { n - 1 }) % n
-        };
-        self.focus_on(to)
+        let controls = self.view.controls();
+        let n = controls.len().max(1);
+        let step = if forward { 1 } else { n - 1 };
+        let first = usize::from(self.touch.focus.is_some());
+        let to = (first..first + n)
+            .map(|steps| (self.focus + steps * step) % n)
+            .find(|i| controls.get(*i).is_some_and(|c| !c.mouse_only))?;
+        self.focus_at(to)
     }
 
     /// Goes to the nearest button in that direction, or on in order when there is none.
@@ -676,16 +682,25 @@ impl<V: View> Panel<V> {
         let controls = self.view.controls();
         let here = controls.get(self.focus).map(|c| c.place.centre());
         let (Some(here), Some(_)) = (here, self.touch.focus) else {
-            return self.focus_on(self.focus);
+            return self.step_focus(true);
         };
-        match nearest(here, way, controls.iter().map(|c| c.place.centre())) {
-            Some(to) => self.focus_on(to),
+        let spots = controls.iter().map(|c| c.place.centre()).enumerate();
+        let spots = spots.filter(|(i, _)| controls.get(*i).is_some_and(|c| !c.mouse_only));
+        match nearest(here, way, spots) {
+            Some(to) => self.focus_at(to),
             None => self.step_focus(way.0 + way.1 > 0.0),
         }
     }
 
-    /// Moves the keyboard to the button at `i`.
-    pub fn focus_on(&mut self, i: usize) -> Option<PanelEvent<V::Command>> {
+    /// Moves the keyboard to the button that does `command`.
+    pub fn focus_on(&mut self, command: V::Command) {
+        let controls = self.view.controls();
+        if let Some(i) = controls.iter().position(|c| c.command == command) {
+            self.focus_at(i);
+        }
+    }
+
+    fn focus_at(&mut self, i: usize) -> Option<PanelEvent<V::Command>> {
         let command = self.view.controls().get(i)?.command;
         self.focus = i;
         self.touch.focus = Some(i);
@@ -887,11 +902,10 @@ fn place_of<V: View>(view: &V, stand: &Stand) -> PxRect {
 fn nearest(
     here: DipPoint,
     way: (f32, f32),
-    spots: impl Iterator<Item = DipPoint>,
+    spots: impl Iterator<Item = (usize, DipPoint)>,
 ) -> Option<usize> {
     const SIDEWAYS_COSTS: f32 = 2.0;
     spots
-        .enumerate()
         .filter_map(|(i, p)| {
             let (dx, dy) = (p.x - here.x, p.y - here.y);
             let ahead = dx * way.0 + dy * way.1;
@@ -913,7 +927,7 @@ mod tests {
             x: (i % 2) as f32 * 170.0,
             y: (i / 2) as f32 * 112.0,
         };
-        let from = |i, way| nearest(spot(i), way, (0..6).map(spot));
+        let from = |i, way| nearest(spot(i), way, (0..6).map(spot).enumerate());
         let (left, up, right, down) = ((-1.0, 0.0), (0.0, -1.0), (1.0, 0.0), (0.0, 1.0));
         assert_eq!(from(0, right), Some(1));
         assert_eq!(from(0, down), Some(2));

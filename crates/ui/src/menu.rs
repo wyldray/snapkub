@@ -88,12 +88,17 @@ impl Menu {
         icons::scissors(p, square, 2.4, 0.0, WHITE);
         let text = rest_of(r, square.right() + GAP);
         p.text(words::CAPTURE, text, Type::medium(19.0), Align::Left, WHITE);
-        let style = Type::regular(14.0);
-        let w = p.measure(&self.hotkey, style) + 24.0;
-        let chip = DipRect::new(r.right() - 12.0 - w, r.centre().y - 12.5, w, 25.0);
-        p.fill(chip, corner::SMALL, WHITE);
-        p.text(&self.hotkey, chip, style, Align::Centre, DARK_INK);
+        paint_key(p, r, &self.hotkey, 14.0);
     }
+}
+
+/// The capture key at the right end of a main button, in letters of `size`.
+pub fn paint_key(p: &Painter, button: DipRect, key: &str, size: f32) {
+    let style = Type::regular(size);
+    let (w, h) = (p.measure(key, style) + 24.0, size + 11.0);
+    let chip = DipRect::new(button.right() - 12.0 - w, button.centre().y - h / 2.0, w, h);
+    p.fill(chip, corner::SMALL, WHITE);
+    p.text(key, chip, style, Align::Centre, DARK_INK);
 }
 
 fn rest_of(r: DipRect, from: f32) -> DipRect {

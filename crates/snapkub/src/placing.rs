@@ -54,6 +54,19 @@ pub fn in_the_corner(size: DipSize) -> Option<Stand> {
     })
 }
 
+/// With its lower right corner at `spot`, or as near as the screen allows.
+pub fn up_from(spot: PxPoint, size: DipSize) -> Option<Stand> {
+    // The corner itself lies just outside of what stands there.
+    let (free, scale) = work_area(PxPoint::new(spot.x - 1, spot.y - 1))?;
+    let size = scale.size_px(size);
+    let place = PxRect::new(spot.x - size.w, spot.y - size.h, size.w, size.h).kept_in(free);
+    Some(Stand {
+        on_top: true,
+        keyboard: Keyboard::Never,
+        ..Stand::new(place.origin(), scale)
+    })
+}
+
 fn menu_corner(icon: PxRect, size: DipSize, free: PxRect, scale: Scale) -> PxPoint {
     let size = scale.size_px(size);
     let margin = scale.px(MARGIN);

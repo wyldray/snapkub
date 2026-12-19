@@ -369,8 +369,7 @@ fn panels(kit: &Kit, screens: &[Screen], dir: &Path) {
             hotkey: Default::default(),
             key_state: KeyState::Resting,
             snipping_tool: true,
-            autostart: true,
-            knob: 1.0,
+            autostart: ui::switch::Switch::new(true),
             welcome: false,
         };
         let stand = |dx: i32| Stand {

@@ -284,6 +284,10 @@ impl Scale {
         PxRect::new(x, y, self.px(r.right()) - x, self.px(r.bottom()) - y)
     }
 
+    pub fn rect_dip(self, r: PxRect) -> DipRect {
+        DipRect::new(self.dip(r.x), self.dip(r.y), self.dip(r.w), self.dip(r.h))
+    }
+
     pub fn point_dip(self, p: PxPoint) -> DipPoint {
         DipPoint {
             x: self.dip(p.x),

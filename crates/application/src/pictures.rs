@@ -4,12 +4,13 @@
 //! The clipboard follows the set. The one exception: once another program has put something there,
 //! it stays until people ask for the pictures again or capture a new one.
 
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use domain::{
     geometry::PxSize,
     picture::Picture,
     picture_set::{PictureId, PictureSet, RemovedPicture, SetError},
+    scaling,
 };
 
 use crate::{
@@ -18,6 +19,9 @@ use crate::{
     set_offer::SetOffer,
     shelf::Shelf,
 };
+
+/// How large the small pictures of a set are at most: sharp on the board of a screen at 200%.
+const THUMB: PxSize = PxSize::new(284, 168);
 
 /// Everything this needs from the outside.
 pub struct Tools {
@@ -67,6 +71,8 @@ enum Offer {
 pub struct Pictures {
     tools: Tools,
     collect: Collect,
+    /// A small one for each picture of the set. One that could not be made is missing.
+    thumbs: HashMap<PictureId, Rc<Shelf>>,
     /// New captures join the set.
     is_open: bool,
     latest: Option<Latest>,
@@ -84,6 +90,7 @@ impl Pictures {
         Self {
             collect: Collect::new(tools.codec.clone(), tools.store.clone()),
             tools,
+            thumbs: HashMap::new(),
             is_open: false,
             latest: None,
             removed: None,
@@ -117,9 +124,28 @@ impl Pictures {
         if self.collect.set().is_full() {
             return Err(SetError::Full.into());
         }
+        let picture = shelf.picture()?;
         // Packed once for the set and for the shelf.
         shelf.pack()?;
-        self.collect.add_png(shelf.size(), &shelf.png()?)
+        let id = self.collect.add_png(shelf.size(), &shelf.png()?)?;
+        let size = scaling::fit(picture.size(), THUMB);
+        if let Ok(small) = scaling::scaled(&picture, size) {
+            let thumb = Shelf::new(self.tools.codec.clone(), small);
+            self.thumbs.insert(id, thumb);
+        }
+        Ok(id)
+    }
+
+    /// A small version of a picture of the set.
+    pub fn thumb(&self, id: PictureId) -> Option<&Rc<Shelf>> {
+        self.thumbs.get(&id)
+    }
+
+    /// Takes a picture that left the set off the disk too.
+    fn discard(&mut self, removed: RemovedPicture) {
+        self.thumbs.remove(&removed.id());
+        // A file that cannot be deleted now is swept up at the next start.
+        let _ = self.collect.discard(removed);
     }
 
     pub fn latest(&self) -> Option<&Rc<Shelf>> {
@@ -132,10 +158,11 @@ impl Pictures {
         id.is_some_and(|id| self.collect.set().get(id).is_some())
     }
 
-    /// Frees the raw pixels of the latest picture. If that fails it simply stays as it is.
+    /// Frees the raw pixels of all pictures. Where that fails they simply stay as they are.
     pub fn rest(&self) {
-        if let Some(latest) = &self.latest {
-            let _ = latest.shelf.pack();
+        let latest = self.latest.iter().map(|l| &l.shelf);
+        for shelf in latest.chain(self.thumbs.values()) {
+            let _ = shelf.pack();
         }
     }
 
@@ -154,7 +181,7 @@ impl Pictures {
     pub fn leave_out_latest(&mut self) {
         let id = self.latest.as_mut().and_then(|l| l.id.take());
         if let Some(removed) = id.and_then(|id| self.collect.remove(id).ok()) {
-            let _ = self.collect.discard(removed);
+            self.discard(removed);
         }
         self.copy_latest();
     }
@@ -195,6 +222,7 @@ impl Pictures {
         // Files that cannot be deleted now are swept up at the next start.
         let _ = self.collect.start_new();
         self.removed = None;
+        self.thumbs.clear();
         let id = self.join(&shelf)?;
         if let Some(latest) = &mut self.latest {
             latest.id = Some(id);
@@ -255,7 +283,7 @@ impl Pictures {
         let removed = self.removed.take()?;
         let id = removed.id();
         if self.collect.put_back(&removed).is_err() {
-            let _ = self.collect.discard(removed);
+            self.discard(removed);
             return None;
         }
         self.follow();
@@ -265,7 +293,7 @@ impl Pictures {
     /// The picture that was taken out last will not come back.
     pub fn settle(&mut self) {
         if let Some(removed) = self.removed.take() {
-            let _ = self.collect.discard(removed);
+            self.discard(removed);
         }
     }
 
@@ -439,6 +467,31 @@ mod tests {
         // Asking for more while a set is open changes nothing.
         r.pictures.start_set().unwrap();
         assert_eq!(r.ids().len(), 2);
+    }
+
+    #[test]
+    fn every_picture_of_the_set_has_a_small_one_until_it_is_gone_for_good() {
+        let mut r = rig().with_set(3);
+        let ids = r.ids();
+        let has = |r: &Rig| -> Vec<bool> {
+            ids.iter()
+                .map(|id| r.pictures.thumb(*id).is_some())
+                .collect()
+        };
+        assert_eq!(has(&r), [true; 3]);
+        r.pictures.remove(ids[1]);
+        assert_eq!(has(&r), [true; 3]);
+        r.pictures.settle();
+        assert_eq!(has(&r), [true, false, true]);
+        r.pictures.leave_out_latest();
+        assert_eq!(has(&r), [true, false, false]);
+        r.pictures.rest();
+        assert!(r.pictures.thumb(ids[0]).unwrap().is_packed());
+        // The next set starts with the latest picture and nothing of the old one.
+        r.pictures.end_set();
+        r.pictures.start_set().unwrap();
+        assert_eq!(has(&r), [false; 3]);
+        assert!(r.pictures.thumb(r.ids()[0]).is_some());
     }
 
     #[test]

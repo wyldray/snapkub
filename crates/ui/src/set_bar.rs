@@ -1,0 +1,143 @@
+//! What an open set looks like while people work on something else: how many pictures there are,
+//! that they can be pasted, and the way to the next one.
+
+use std::rc::Rc;
+
+use application::shelf::Shelf;
+use domain::{
+    geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect},
+    scaling,
+};
+
+use crate::{
+    card::pile,
+    icons,
+    painter::{Align, Painter, Studio, Type},
+    panel::{Control, Stage, View},
+    strings::set as words,
+    theme::{Theme, WHITE},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarCommand {
+    /// Opens the board, or copies the pictures again if they cannot be pasted right now.
+    All,
+    More,
+    End,
+}
+
+pub struct SetBar {
+    /// The picture that was added last.
+    top: Option<Rc<Shelf>>,
+    count: usize,
+    more_width: f32,
+    pub is_copied: bool,
+}
+
+const SIZE: DipSize = DipSize { w: 364.0, h: 76.0 };
+const LEFT: f32 = 10.0;
+const RIGHT: f32 = 12.0;
+const GAP: f32 = 6.0;
+const ALL_HEIGHT: f32 = 60.0;
+const BUTTON: f32 = 44.0;
+const MORE_STYLE: Type = Type::medium(17.0);
+/// Where the pile of pictures is.
+const PILE: DipRect = DipRect {
+    x: LEFT + GAP,
+    y: 8.0,
+    w: 68.0,
+    h: ALL_HEIGHT,
+};
+/// The top picture lies a little lower, to make room for the sheets behind it.
+const DROP: f32 = 4.0;
+const THUMB: DipSize = DipSize { w: 58.0, h: 40.0 };
+const TEXT_LEFT: f32 = PILE.x + PILE.w + 14.0;
+
+impl SetBar {
+    pub fn new(top: Option<Rc<Shelf>>, count: usize, is_copied: bool, studio: &Studio) -> Self {
+        Self {
+            top,
+            count,
+            more_width: studio.measure(words::MORE, MORE_STYLE) + 28.0,
+            is_copied,
+        }
+    }
+}
+
+impl View for SetBar {
+    type Command = BarCommand;
+
+    fn size(&self) -> DipSize {
+        SIZE
+    }
+
+    fn controls(&self) -> Vec<Control<BarCommand>> {
+        let top = (SIZE.h - BUTTON) / 2.0;
+        let end = DipRect::new(SIZE.w - RIGHT - BUTTON, top, BUTTON, BUTTON);
+        let w = self.more_width;
+        let more = DipRect::new(end.x - GAP - w, top, w, BUTTON);
+        let all = DipRect::new(LEFT, PILE.y, more.x - GAP - LEFT, ALL_HEIGHT);
+        let what = if self.is_copied {
+            words::SEE_ALL
+        } else {
+            words::AGAIN
+        };
+        vec![
+            Control::plain(BarCommand::All, all).tip(what),
+            Control::main(BarCommand::More, more),
+            Control::plain(BarCommand::End, end).tip(words::END),
+        ]
+    }
+
+    fn can_drag(&self, _: DipPoint) -> bool {
+        true
+    }
+
+    /// A picture that cannot be shown is no reason to hide that the set is there.
+    fn dress(&self, stage: &mut Stage) {
+        let scale = stage.scale();
+        let room = scale.size_px(THUMB);
+        let picture = self
+            .top
+            .as_ref()
+            .and_then(|top| top.picture().ok())
+            .and_then(|p| scaling::scaled(&p, scaling::fit(p.size(), room)).ok());
+        let Some(picture) = picture else {
+            return;
+        };
+        let (c, size) = (PILE.centre(), picture.size());
+        let at = PxPoint::new(
+            scale.px(c.x) - size.w / 2,
+            scale.px(c.y + DROP) - size.h / 2,
+        );
+        let sheet = scale.rect_dip(PxRect::new(at.x, at.y, size.w, size.h));
+        let theme = stage.theme();
+        let _ = stage.paint(|p| pile(p, sheet, 4.0, &theme));
+        stage.picture(&picture, at, DipRect::new(0.0, 0.0, SIZE.w, SIZE.h));
+    }
+
+    fn paint(&self, _: &Painter, _: &Theme) {}
+
+    fn paint_control(&self, c: &Control<BarCommand>, _: bool, p: &Painter, theme: &Theme) {
+        match c.command {
+            BarCommand::All => {
+                let line = |y, h| DipRect::new(TEXT_LEFT, y, c.place.right() - TEXT_LEFT, h);
+                let count = words::count(self.count);
+                let style = Type::medium(18.0);
+                p.text(&count, line(16.4, 24.3), style, Align::Left, theme.ink);
+                let (text, ink) = match self.count {
+                    _ if !self.is_copied => (words::AGAIN, theme.snap_text),
+                    0 | 1 => (words::READY_ONE, theme.muted),
+                    _ => (words::READY, theme.muted),
+                };
+                let style = Type::regular(14.0);
+                p.text(text, line(40.7, 18.9), style, Align::Left, ink);
+            }
+            BarCommand::More => p.text(words::MORE, c.place, MORE_STYLE, Align::Centre, WHITE),
+            BarCommand::End => {
+                let icon = c.place.inset(11.0);
+                p.icon(icons::CLOSE, icons::VIEW, icon, icons::STROKE, theme.ink);
+            }
+        }
+    }
+}

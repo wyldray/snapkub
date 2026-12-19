@@ -45,7 +45,8 @@ use ui::{
 };
 
 use crate::{
-    bench::{Ask, Bench, Cut},
+    asks::Ask,
+    bench::{Bench, Cut},
     placing,
     settings_window::{Opening, SettingsWindow, Wish},
 };
@@ -134,6 +135,7 @@ impl App {
             host,
         };
         app.show_tray(TRAY_TRIES);
+        app.bench.show_key(settings.hotkey.to_string());
         if !settings.welcomed || !key_works {
             app.open_settings();
         }
@@ -354,6 +356,7 @@ impl App {
                 let change = change_hotkey(&mut self.settings, hotkey, &self.keys, &self.store);
                 self.key_works = change.key_works();
                 let taken = matches!(change, KeyChange::Taken { .. });
+                self.bench.show_key(self.settings.hotkey.to_string());
                 if let Some(page) = &mut self.page {
                     page.show_key(self.settings.hotkey, !taken);
                 }
@@ -372,9 +375,13 @@ impl App {
 
     // Capturing
 
+    fn is_choosing(&self) -> bool {
+        let session = self.session.as_ref();
+        session.is_some_and(|s| s.overlay.is_choosing())
+    }
+
     fn capture(&mut self) {
-        let is_choosing = |s: &Session| s.overlay.is_choosing();
-        if self.session.as_ref().is_some_and(is_choosing) {
+        if self.is_choosing() {
             return;
         }
         // The last cut may still be showing. Nobody has to wait for it.
@@ -453,7 +460,7 @@ impl App {
     }
 
     fn run_bench(&mut self, now: Instant) -> Next {
-        let (asks, next) = self.bench.turn(now);
+        let (asks, next) = self.bench.turn(now, self.is_choosing());
         for ask in asks {
             match ask {
                 Ask::Capture => self.capture(),

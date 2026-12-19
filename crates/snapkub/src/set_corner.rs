@@ -1,0 +1,239 @@
+//! The open set on the screen: a small bar while people work on something else, or the board with
+//! all of its pictures. Both stand in the same spot, and only one of them at a time.
+
+use std::time::Instant;
+
+use application::{pictures::Pictures, ports::PortError};
+use domain::geometry::{DipSize, PxPoint, PxRect};
+use platform::{event_loop::Next, preferences::Preferences};
+use ui::{
+    panel::{Keyboard, Kit, Panel, PanelEvent, Stand, View},
+    set_bar::{BarCommand, SetBar},
+    strings::notice,
+};
+
+use crate::{
+    asks::Ask,
+    board_window::{BoardWindow, board_of},
+    placing,
+};
+
+pub struct SetCorner {
+    kit: Kit,
+    /// The capture key, as people read it.
+    hotkey: String,
+    bar: Option<Panel<SetBar>>,
+    board: Option<BoardWindow>,
+    /// The lower right corner of the spot people moved it to.
+    spot: Option<PxPoint>,
+}
+
+/// Out of the lower edge, where the spot is.
+const ANCHOR: (f32, f32) = (0.5, 1.0);
+
+impl SetCorner {
+    pub fn new(kit: Kit) -> Self {
+        Self {
+            kit,
+            hotkey: String::new(),
+            bar: None,
+            board: None,
+            spot: None,
+        }
+    }
+
+    pub fn is_still(&self) -> bool {
+        self.bar.as_ref().is_none_or(Panel::is_still)
+            && self.board.as_ref().is_none_or(BoardWindow::is_still)
+    }
+
+    /// Gives back what is only needed to draw.
+    pub fn rest(&mut self) {
+        if let Some(bar) = &mut self.bar {
+            bar.rest();
+        }
+        if let Some(board) = &mut self.board {
+            board.rest();
+        }
+    }
+
+    /// Takes both away at once. The set stays as it is.
+    pub fn clear(&mut self, pictures: &mut Pictures) {
+        self.bar = None;
+        if self.board.take().is_some() {
+            pictures.settle();
+        }
+    }
+
+    pub fn set_preferences(&mut self, preferences: Preferences) {
+        self.kit.preferences = preferences;
+        // One that cannot be drawn now keeps its old look.
+        if let Some(bar) = &mut self.bar {
+            let _ = bar.set_preferences(preferences);
+        }
+        if let Some(board) = &mut self.board {
+            let _ = board.set_preferences(preferences);
+        }
+    }
+
+    pub fn show_key(&mut self, hotkey: String) {
+        self.hotkey = hotkey;
+        if let Some(board) = &mut self.board {
+            board.show_key(&self.hotkey);
+        }
+    }
+
+    /// Opens the board, or brings it to the front.
+    pub fn open_board(&mut self, pictures: &Pictures) -> Result<(), PortError> {
+        if let Some(board) = self.board.as_ref().filter(|b| !b.is_closing()) {
+            board.raise();
+            return Ok(());
+        }
+        let view = board_of(pictures, &self.hotkey);
+        let near = self.bar.as_ref().map(Panel::place);
+        let stand = Stand {
+            keyboard: Keyboard::AtOnce,
+            ..self.stand(view.size(), near)?
+        };
+        self.board = Some(BoardWindow::open(self.kit.clone(), stand, view)?);
+        if let Some(bar) = &mut self.bar {
+            bar.close();
+        }
+        Ok(())
+    }
+
+    fn open_bar(&self, pictures: &Pictures) -> Result<Panel<SetBar>, PortError> {
+        let items = pictures.open_set().map_or(&[][..], |set| set.items());
+        let top = items.last().and_then(|item| pictures.thumb(item.id));
+        let is_copied = pictures.is_set_copied();
+        let studio = self.kit.studio()?;
+        let view = SetBar::new(top.cloned(), items.len(), is_copied, &studio);
+        let near = self.board.as_ref().map(BoardWindow::place);
+        let stand = self.stand(view.size(), near)?;
+        Panel::open(view, self.kit.clone(), stand)
+    }
+
+    /// Where people moved it to, or else where the other one is, or else in the corner.
+    fn stand(&self, size: DipSize, near: Option<PxRect>) -> Result<Stand, PortError> {
+        let spot = self.spot.or(near.map(lower_right));
+        let stand = match spot {
+            Some(spot) => placing::up_from(spot, size),
+            None => placing::in_the_corner(size),
+        };
+        let stand = stand.ok_or(PortError::BadPicture)?;
+        Ok(Stand {
+            anchor: ANCHOR,
+            ..stand
+        })
+    }
+
+    /// Takes in what happened and moves everything on. `has_room` says that nothing else stands in
+    /// the corner, so that the bar may come up.
+    pub fn turn(
+        &mut self,
+        now: Instant,
+        has_room: bool,
+        pictures: &mut Pictures,
+        asks: &mut Vec<Ask>,
+    ) -> Next {
+        self.hear_bar(pictures, asks);
+        self.hear_board(pictures, asks);
+        if has_room {
+            self.show_bar(pictures);
+        }
+        self.run_bar(now).sooner(self.run_board(now, pictures))
+    }
+
+    /// As long as a set is open, people see it somewhere. A set without pictures that nobody looks
+    /// at is over.
+    fn show_bar(&mut self, pictures: &mut Pictures) {
+        let is_board_open = self.board.as_ref().is_some_and(|b| !b.is_closing());
+        if is_board_open || self.bar.is_some() {
+            return;
+        }
+        match pictures.open_set().map(|set| set.is_empty()) {
+            Some(true) => pictures.end_set(),
+            // Without its bar the set still grows with every capture.
+            Some(false) => self.bar = self.open_bar(pictures).ok(),
+            None => {}
+        }
+    }
+
+    fn hear_bar(&mut self, pictures: &mut Pictures, asks: &mut Vec<Ask>) {
+        let Some(bar) = &mut self.bar else {
+            return;
+        };
+        let mut wants_board = false;
+        for event in bar.events() {
+            match event {
+                PanelEvent::Chosen(BarCommand::All) if bar.view.is_copied => wants_board = true,
+                PanelEvent::Chosen(BarCommand::All) => {
+                    pictures.copy_set();
+                    if !pictures.is_set_copied() {
+                        asks.push(Ask::Tell(notice::COPY_FAILED.to_owned()));
+                    }
+                }
+                PanelEvent::Chosen(BarCommand::More) => asks.push(Ask::Capture),
+                PanelEvent::Chosen(BarCommand::End) => {
+                    pictures.end_set();
+                    bar.close();
+                }
+                PanelEvent::Moved => self.spot = Some(lower_right(bar.place())),
+                _ => {}
+            }
+        }
+        let is_copied = pictures.is_set_copied();
+        if bar.view.is_copied != is_copied && !bar.is_closing() {
+            bar.view.is_copied = is_copied;
+            // A failed redraw leaves the old look; the next change tries again.
+            let _ = bar.refresh();
+        }
+        if wants_board {
+            // If it cannot open the bar is still there.
+            let _ = self.open_board(pictures);
+        }
+    }
+
+    fn hear_board(&mut self, pictures: &mut Pictures, asks: &mut Vec<Ask>) {
+        let Some(board) = &mut self.board else {
+            return;
+        };
+        if board.events(pictures, asks) {
+            self.spot = Some(lower_right(board.place()));
+        }
+        if !board.is_closing() {
+            board.look_at(pictures);
+        }
+    }
+
+    fn run_bar(&mut self, now: Instant) -> Next {
+        let Some(bar) = &mut self.bar else {
+            return Next::Wait;
+        };
+        match bar.tick(now) {
+            Ok(next) if !bar.is_closed() => next,
+            _ => {
+                self.bar = None;
+                Next::Wait
+            }
+        }
+    }
+
+    fn run_board(&mut self, now: Instant, pictures: &mut Pictures) -> Next {
+        let Some(board) = &mut self.board else {
+            return Next::Wait;
+        };
+        match board.tick(now, pictures) {
+            Ok(next) if !board.is_closed() => next,
+            _ => {
+                self.board = None;
+                pictures.settle();
+                Next::Wait
+            }
+        }
+    }
+}
+
+fn lower_right(place: PxRect) -> PxPoint {
+    PxPoint::new(place.right(), place.bottom())
+}

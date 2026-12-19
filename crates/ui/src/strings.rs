@@ -59,6 +59,44 @@ pub mod pin {
 }
 
 pub mod set {
+    pub const TITLE: &str = "ชุดภาพ";
+    pub const SHRINK: &str = "ย่อ";
+    pub const END: &str = "จบชุดนี้";
+    pub const MORE: &str = "แคปต่อ";
+    pub const SEE_ALL: &str = "ดูทั้งชุด";
+    pub const READY: &str = "วางทีเดียวได้เลย";
+    pub const READY_ONE: &str = "วางได้เลย";
+    pub const COPIED_ONE: &str = "คัดลอกแล้ว วางได้เลย";
+    pub const AGAIN: &str = "คัดลอกอีกครั้ง";
+    pub const REMOVE: &str = "เอาออก";
+    pub const BRING_BACK: &str = "เอากลับมา";
+    pub const ORDER: &str = "ลากเพื่อสลับลำดับ";
+    pub const EMPTY: &str = "ชุดนี้ยังไม่มีภาพ";
+    pub const EMPTY_HINT: &str = "กด \"แคปต่อ\" เพื่อเพิ่มภาพแรก";
+    pub const STEPS: &str = "ใส่เลขขั้นตอน";
+    pub const JOINED: &str = "ต่อเป็นภาพเดียว";
+    pub const JOINED_FOR: &str = "สำหรับแอปที่วางได้ทีละภาพ";
+
+    pub fn count(n: usize) -> String {
+        format!("{n} ภาพ")
+    }
+
+    pub fn copied(n: usize) -> String {
+        format!("คัดลอกแล้ว {n} ภาพ วางทีเดียวได้เลย")
+    }
+
+    pub fn joined(n: usize) -> String {
+        format!("ต่อ {n} ภาพเป็นภาพเดียวแล้ว วางได้เลย")
+    }
+
+    pub fn copy_again(n: usize) -> String {
+        format!("คัดลอก {n} ภาพอีกครั้ง")
+    }
+
+    pub fn taken_out(step: usize) -> String {
+        format!("เอาภาพที่ {step} ออกแล้ว")
+    }
+
     /// The line before each picture in a document.
     pub fn heading(step: usize) -> String {
         format!("ขั้นที่ {step}")

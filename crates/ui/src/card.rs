@@ -236,12 +236,7 @@ impl View for Card {
         let theme = stage.theme();
         let scale = stage.scale();
         let thumb = self.thumb_place(scale);
-        let sheet = DipRect::new(
-            scale.dip(thumb.x),
-            scale.dip(thumb.y),
-            scale.dip(thumb.w),
-            scale.dip(thumb.h),
-        );
+        let sheet = scale.rect_dip(thumb);
         // Without its mat the picture still shows, so a failed drawing is no reason to stop.
         let _ = stage.paint(|p| mat(p, MAT, &theme));
         stage.shadow(thumb, SHEET_SHADOW, MAT);
@@ -316,7 +311,7 @@ pub fn paint_chip(p: &Painter, chip: DipRect, words: &str, hover: bool, theme: &
 }
 
 /// Paper with a grid, for pictures to lie on.
-fn mat(p: &Painter, r: DipRect, theme: &Theme) {
+pub fn mat(p: &Painter, r: DipRect, theme: &Theme) {
     p.fill(r, corner::BUTTON, theme.mat);
     p.inside(r, corner::BUTTON, || {
         let lines = |length: f32| {
