@@ -8,11 +8,12 @@ use std::{
 
 use application::{
     change_settings::{KeyChange, change_hotkey},
-    ports::{Autostart, ClipboardWriter, HotkeyRegistrar, PictureCodec, PortError, SettingsStore},
-    shelf::Shelf,
+    pictures::{Pictures, Tools},
+    ports::{Autostart, HotkeyRegistrar, PortError, ScreenSource, SettingsStore},
 };
 use domain::{
     geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
+    motion,
     settings::Settings,
 };
 use platform::{
@@ -25,22 +26,26 @@ use platform::{
     hotkey::HotkeySlot,
     memory,
     preferences::Preferences,
-    screens::{Desk, work_area},
+    save::Saver,
+    screens::work_area,
+    set_store::SetFolder,
     settings_store::JsonFile,
     shell,
     tray::TrayIcon,
     windows_finder::Desktop,
 };
 use ui::{
-    icons,
+    badge::Disc,
+    card, icons,
     menu::{Menu, MenuCommand},
     overlay::{OverlayEvent, Session},
     painter::{Studio, Workshop},
-    panel::{Kit, Panel, PanelEvent, View},
+    panel::{Kit, Panel, PanelEvent, Stand, View},
     strings::{self, notice},
 };
 
 use crate::{
+    bench::{Ask, Bench, Cut},
     placing,
     settings_window::{Opening, SettingsWindow, Wish},
 };
@@ -62,8 +67,9 @@ pub struct App {
     menu: Option<Panel<Menu>>,
     menu_left: Option<Instant>,
     page: Option<SettingsWindow>,
+    bench: Bench,
+    /// Last of the windows: what comes after the cut already lies on top of it.
     session: Option<Session>,
-    latest: Option<Rc<Shelf>>,
     /// The drawing tools, kept only while a window is open.
     workshop: Rc<Workshop>,
     tidy_at: Option<Instant>,
@@ -75,8 +81,7 @@ pub struct App {
     key_works: bool,
     preferences: Preferences,
 
-    desk: Arc<Desk>,
-    codec: Rc<dyn PictureCodec>,
+    source: Arc<dyn ScreenSource>,
     store: JsonFile,
     autostart: RunKey,
     tray: TrayIcon,
@@ -86,33 +91,40 @@ pub struct App {
 }
 
 impl App {
-    pub fn start() -> Result<Self, PortError> {
+    pub fn start(source: Arc<dyn ScreenSource>) -> Result<Self, PortError> {
         let host = Host::new()?;
         let workshop = Rc::new(Workshop::default());
         let store = JsonFile::in_profile();
         let settings = store.load();
         let keys = HotkeySlot::new(host.handle());
         let key_works = keys.register(settings.hotkey).is_ok();
+        let clipboard = host.clipboard().ok_or(PortError::BadPicture)?;
+        let pictures = Pictures::new(Tools {
+            codec: Rc::new(PngCodec),
+            store: Rc::new(SetFolder::in_temp()),
+            clipboard: clipboard.clone(),
+            badge: Rc::new(Disc::new(workshop.clone())),
+            heading: strings::set::heading,
+        });
         let mut app = Self {
             menu: None,
             menu_left: None,
             page: None,
+            bench: Bench::new(pictures, Saver::new(host.waker())),
             session: None,
-            latest: None,
             tidy_at: Some(Instant::now()),
             is_quitting: false,
             tray_next: None,
             settings,
             key_works,
             preferences: Preferences::read(),
-            desk: Arc::new(Desk),
-            codec: Rc::new(PngCodec),
+            source,
             store,
             autostart: RunKey,
             tray: tray_icon(&host, &*workshop.studio()?)?,
             workshop,
             keys,
-            clipboard: host.clipboard().ok_or(PortError::BadPicture)?,
+            clipboard,
             host,
         };
         app.show_tray(TRAY_TRIES);
@@ -131,6 +143,7 @@ impl App {
         let next = self
             .run_menu(now)
             .sooner(self.run_settings(now))
+            .sooner(self.run_bench(now))
             .sooner(self.run_capture(now))
             .sooner(self.run_tray(now))
             .sooner(self.tidy(now));
@@ -151,11 +164,16 @@ impl App {
                 self.session = None;
                 self.menu = None;
                 self.page = None;
+                self.bench.screens_changed();
             }
             HostEvent::PreferencesChanged => self.follow_windows(),
             HostEvent::OpenedAgain => self.open_settings(),
             HostEvent::AskedToClose => self.is_quitting = true,
-            HostEvent::ClipboardTaken => {}
+            HostEvent::ClipboardTaken => self.bench.clipboard_taken(),
+            HostEvent::Pasted => {
+                self.bench.pasted();
+                self.tidy_at = Some(Instant::now() + TIDY_AFTER);
+            }
         }
     }
 
@@ -175,12 +193,13 @@ impl App {
         {
             self.page = None;
         }
+        self.bench.set_preferences(now);
     }
 
     fn kit(&self) -> Kit {
         Kit {
             workshop: self.workshop.clone(),
-            source: self.desk.clone(),
+            source: self.source.clone(),
             preferences: self.preferences,
         }
     }
@@ -221,8 +240,7 @@ impl App {
     fn open_menu(&mut self) -> Result<Panel<Menu>, PortError> {
         let menu = Menu {
             hotkey: self.settings.hotkey.to_string(),
-            // Opening a picture comes with the editor.
-            has_latest: false,
+            has_latest: self.bench.has_latest(),
         };
         let stand =
             placing::by_the_tray(self.tray.place(), menu.size()).ok_or(PortError::BadPicture)?;
@@ -268,7 +286,10 @@ impl App {
                 self.open_settings();
             }
             MenuCommand::Quit => self.is_quitting = true,
-            MenuCommand::Latest => {}
+            MenuCommand::Latest => {
+                let stand = placing::in_the_corner(card::SIZE).map(card_stand);
+                self.bench.show_latest(self.kit(), stand);
+            }
         }
     }
 
@@ -355,6 +376,7 @@ impl App {
         // Our own windows never show up in a picture, but they would lie above the frozen screen.
         self.menu = None;
         self.page = None;
+        self.bench.make_room();
         let eager_hints = self.settings.tips_left > 0;
         let waker = self.host.waker();
         match Session::start(self.kit(), &Desktop, waker, eager_hints) {
@@ -386,30 +408,58 @@ impl App {
 
     /// The picture is ready to paste before the cut is even shown.
     fn finish(&mut self, area: PxRect) {
+        let kit = self.kit();
         let Some(session) = &mut self.session else {
             return;
         };
-        match session.overlay.capture.finish(&*self.desk, area) {
-            Ok(picture) => {
-                let shelf = Shelf::new(self.codec.clone(), picture);
-                if self.clipboard.offer(shelf.clone()).is_err() {
-                    self.tray.tell(notice::COPY_FAILED);
-                }
-                self.latest = Some(shelf);
-                session.overlay.snip(area);
-            }
-            Err(_) => {
-                self.session = None;
-                self.tray.tell(notice::CAPTURE_FAILED);
+        let capture = &session.overlay.capture;
+        let Ok(picture) = capture.finish(&*self.source, area) else {
+            self.session = None;
+            self.tray.tell(notice::CAPTURE_FAILED);
+            return;
+        };
+        let middle = area.middle();
+        let home = capture.screens().iter().find(|s| s.place.contains(middle));
+        let cut = Cut {
+            picture,
+            from: Some(area),
+            dpi: home.map_or(Scale::ONE, |s| s.scale).dpi(),
+            // The desk still shows the frozen screens, so the card looks through to those.
+            card: placing::in_the_corner(card::SIZE).map(|stand| {
+                let size = stand.scale.size_px(card::SIZE);
+                let place = PxRect::new(stand.corner.x, stand.corner.y, size.w, size.h);
+                let behind = capture.finish(&*self.source, place).ok();
+                (card_stand(stand), behind)
+            }),
+        };
+        if self.clipboard.is_stuck() {
+            // Copying will have to wait for another program. Nobody should have to look at a
+            // frozen screen meanwhile.
+            self.session = None;
+            self.bench.receive(Cut { from: None, ..cut }, kit);
+            return;
+        }
+        self.bench.receive(cut, kit);
+        session.overlay.snip(area);
+    }
+
+    fn run_bench(&mut self, now: Instant) -> Next {
+        let (asks, next) = self.bench.turn(now);
+        for ask in asks {
+            match ask {
+                Ask::Capture => self.capture(),
+                Ask::Tell(words) => self.tray.tell(&words),
             }
         }
+        next
     }
 
     // Memory
 
     /// Once nothing is open, gives back everything that only windows need.
     fn tidy(&mut self, now: Instant) -> Next {
-        if self.menu.is_some() || self.page.is_some() || self.session.is_some() {
+        let looking = self.menu.is_some() || self.page.is_some() || self.session.is_some();
+        if looking || !self.bench.is_resting() {
             self.tidy_at = Some(now + TIDY_AFTER);
             return Next::Wait;
         }
@@ -421,12 +471,19 @@ impl App {
         }
         self.tidy_at = None;
         self.workshop.close();
-        if let Some(latest) = &self.latest {
-            // A picture that cannot be packed simply stays as it is.
-            let _ = latest.pack();
-        }
+        self.bench.rest();
         memory::give_back();
         Next::Wait
+    }
+}
+
+/// How the card comes and goes: out of the corner it stands in.
+fn card_stand(stand: Stand) -> Stand {
+    Stand {
+        anchor: (0.5, 0.8),
+        arrives: motion::CARD_ARRIVES,
+        leaves: motion::CARD_LEAVES,
+        ..stand
     }
 }
 

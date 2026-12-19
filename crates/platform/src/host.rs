@@ -54,6 +54,8 @@ pub enum HostEvent {
     /// Another program copied something over what we offered. It does not come when we replace
     /// our own offer with a new one.
     ClipboardTaken,
+    /// A program asked for what we offered. Building it may have taken memory and drawing tools.
+    Pasted,
 }
 
 /// Tells this window from the ones people see.
@@ -172,7 +174,10 @@ impl Handler for Inner {
                 let clipboard = self.clipboard.get()?;
                 // A failed paste leaves that format empty, which the other program handles.
                 match message {
-                    WM_RENDERFORMAT => drop(clipboard.render(w.0 as u32)),
+                    WM_RENDERFORMAT => {
+                        let _ = clipboard.render(w.0 as u32);
+                        self.events.borrow_mut().push_back(HostEvent::Pasted);
+                    }
                     WM_RENDERALLFORMATS => drop(clipboard.render_all()),
                     _ if clipboard.was_taken() => {
                         self.events

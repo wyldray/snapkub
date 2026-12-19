@@ -1,5 +1,7 @@
+pub mod badge;
 pub mod card;
 pub mod face;
+pub mod flight;
 pub mod glass;
 pub mod icons;
 pub mod inbox;

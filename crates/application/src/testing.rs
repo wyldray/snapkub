@@ -80,12 +80,14 @@ impl SetStore for Memory {
         Ok(())
     }
 
-    fn read(&self, id: PictureId) -> Result<Vec<u8>, PortError> {
+    fn read(&self, id: PictureId, most: usize) -> Result<Vec<u8>, PortError> {
         self.reads.set(self.reads.get() + 1);
         if self.fail_read.borrow().contains(&id.get()) {
             return Err(WRONG);
         }
-        self.files.borrow().get(&id.get()).cloned().ok_or(WRONG)
+        let files = self.files.borrow();
+        let file = files.get(&id.get()).filter(|png| png.len() <= most);
+        file.cloned().ok_or(WRONG)
     }
 
     fn remove(&self, id: PictureId) -> Result<(), PortError> {

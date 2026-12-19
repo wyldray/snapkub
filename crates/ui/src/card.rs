@@ -1,6 +1,7 @@
 //! The card that comes up after a capture: what was taken, that it is ready to paste, and what
 //! else can be done with it.
 
+pub use application::pictures::Copied;
 use application::ports::PortError;
 use domain::{
     geometry::{DipRect, DipSize, PxPoint, PxRect, PxSize, Scale},
@@ -27,15 +28,6 @@ pub enum CardCommand {
     /// Leaves this picture out of the set.
     Alone,
     CopyAgain,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Copied {
-    Picture,
-    /// This many pictures, ready to paste at once.
-    Set(usize),
-    /// Another program has the clipboard.
-    No,
 }
 
 pub struct Card {

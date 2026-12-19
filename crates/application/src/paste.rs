@@ -76,7 +76,14 @@ pub enum PasteError {
     BadPage,
 }
 
-/// A picture's size on the page, in twips (a twentieth of a point).
+/// The largest a picture may appear, in twips (a twentieth of a point).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A picture's size on the page, in twips.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Goal {
     w: u64,
@@ -94,13 +101,13 @@ struct Part<'a> {
 type Escape = fn(&str) -> Vec<u8>;
 
 /// RTF with one `\pict` per picture. `heading` makes the line before a picture from its step
-/// number; `page_width` (in twips) is the widest a picture may appear, and wider ones shrink.
+/// number. Pictures larger than `page` shrink to fit it.
 pub fn rtf(
     items: &[PasteItem<'_>],
     heading: &dyn Fn(usize) -> String,
-    page_width: u32,
+    page: Page,
 ) -> Result<Vec<u8>, PasteError> {
-    let parts = prepare(items, heading, page_width, rtf_text)?;
+    let parts = prepare(items, heading, page, rtf_text)?;
     let frame = RTF_OPEN.len() + RTF_CLOSE.len();
     let total = total_size(frame, &parts, rtf_part_size)?;
     let mut out = reserve(total)?;
@@ -117,9 +124,9 @@ pub fn rtf(
 pub fn html(
     items: &[PasteItem<'_>],
     heading: &dyn Fn(usize) -> String,
-    page_width: u32,
+    page: Page,
 ) -> Result<Vec<u8>, PasteError> {
-    let parts = prepare(items, heading, page_width, html_text)?;
+    let parts = prepare(items, heading, page, html_text)?;
     let frame = html_header_len() + HTML_OPEN.len() + HTML_CLOSE.len();
     let total = total_size(frame, &parts, html_part_size)?;
     let mut out = reserve(total)?;
@@ -144,7 +151,7 @@ pub fn html(
 fn prepare<'a>(
     items: &[PasteItem<'a>],
     heading: &dyn Fn(usize) -> String,
-    page_width: u32,
+    page: Page,
     escape: Escape,
 ) -> Result<Vec<Part<'a>>, PasteError> {
     if items.is_empty() {
@@ -153,7 +160,7 @@ fn prepare<'a>(
     if items.len() > MAX_PICTURES {
         return Err(PasteError::TooMany);
     }
-    if page_width == 0 {
+    if page.width == 0 || page.height == 0 {
         return Err(PasteError::BadPage);
     }
     items
@@ -163,7 +170,7 @@ fn prepare<'a>(
             Ok(Part {
                 png: item.png,
                 pixels,
-                goal: goal_size(pixels, item.dpi, page_width)?,
+                goal: goal_size(pixels, item.dpi, page)?,
                 heading: item.step.map(|step| escape(&heading(step))),
             })
         })
@@ -185,14 +192,19 @@ fn checked_pixels(item: &PasteItem<'_>) -> Result<(u64, u64), PasteError> {
 }
 
 /// How big the picture appears: its pixels at its own resolution, shrunk (never enlarged) to fit
-/// the page width while keeping its proportions.
-fn goal_size((w, h): (u64, u64), dpi: u32, page_width: u32) -> Result<Goal, PasteError> {
+/// the page while keeping its proportions.
+fn goal_size((w, h): (u64, u64), dpi: u32, page: Page) -> Result<Goal, PasteError> {
     let dpi = u128::from(dpi);
     let natural = |pixels: u64| round_div(u128::from(pixels) * TWIPS_PER_INCH, dpi);
     let (w, h) = (natural(w), natural(h));
-    let page = u128::from(page_width);
-    let (w, h) = if w > page {
-        (page, round_div(h * page, w))
+    let (widest, tallest) = (u128::from(page.width), u128::from(page.height));
+    let (w, h) = if w > widest {
+        (widest, round_div(h * widest, w))
+    } else {
+        (w, h)
+    };
+    let (w, h) = if h > tallest {
+        (round_div(w * tallest, h), tallest)
     } else {
         (w, h)
     };
@@ -447,7 +459,15 @@ fn html_text(text: &str) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const PAGE: u32 = 9_000;
+    const PAGE: Page = Page {
+        width: 9_000,
+        height: 12_500,
+    };
+    const TINY: Page = Page {
+        width: 1,
+        height: 1,
+    };
+    const NO_PAGE: Page = Page { width: 0, ..PAGE };
     const DPI: u32 = 96;
     /// Characters picked for what they do to an escaper.
     const AWKWARD: &str = "a\\b{c}d é 가 😀\n";
@@ -736,7 +756,7 @@ mod tests {
     fn a_picture_that_would_shrink_to_nothing_keeps_one_twip() {
         let png = [1];
         let items = [item(None, &png, 1, 1)];
-        let blocks = read_rtf(&rtf(&items, &heading, 1).unwrap());
+        let blocks = read_rtf(&rtf(&items, &heading, TINY).unwrap());
         let p = pictures(&blocks)[0];
         assert_eq!((p.goal_w, p.goal_h), (1, 1));
     }
@@ -886,7 +906,7 @@ mod tests {
             PasteError::EmptyPng
         );
         assert_eq!(
-            rtf(&[item(None, &png, 4, 4)], &heading, 0).unwrap_err(),
+            rtf(&[item(None, &png, 4, 4)], &heading, NO_PAGE).unwrap_err(),
             PasteError::BadPage
         );
     }

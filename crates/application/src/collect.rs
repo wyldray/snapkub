@@ -49,12 +49,12 @@ fn gather_within(set: &PictureSet, store: &dyn SetStore, byte_budget: usize) -> 
         skipped: Vec::new(),
         numbered: set.steps_on(),
     };
-    let mut bytes_so_far = 0usize;
+    let mut bytes_left = byte_budget;
     for (index, item) in set.items().iter().enumerate() {
         let number = index + 1;
-        match read_png(store, item.id, bytes_so_far, byte_budget) {
+        match read_png(store, item.id, bytes_left) {
             Some(png) => {
-                bytes_so_far += png.len();
+                bytes_left -= png.len();
                 gathered.pieces.push(Piece {
                     number,
                     size: item.size,
@@ -67,16 +67,10 @@ fn gather_within(set: &PictureSet, store: &dyn SetStore, byte_budget: usize) -> 
     gathered
 }
 
-/// A readable PNG that still fits in the budget, or nothing.
-pub(crate) fn read_png(
-    store: &dyn SetStore,
-    id: PictureId,
-    bytes_so_far: usize,
-    byte_budget: usize,
-) -> Option<Vec<u8>> {
-    let png = store.read(id).ok()?;
-    let total = bytes_so_far.checked_add(png.len())?;
-    (png.starts_with(&PNG_SIGNATURE) && total <= byte_budget).then_some(png)
+/// A readable PNG of at most `most` bytes, or nothing.
+pub(crate) fn read_png(store: &dyn SetStore, id: PictureId, most: usize) -> Option<Vec<u8>> {
+    let png = store.read(id, most).ok()?;
+    (png.starts_with(&PNG_SIGNATURE) && png.len() <= most).then_some(png)
 }
 
 /// What could be read of the set. A picture that could not be read is left out and listed,
@@ -141,9 +135,17 @@ impl Collect {
         if self.set.is_full() {
             return Err(SetError::Full.into());
         }
+        self.add_png(picture.size(), &self.codec.encode(picture)?)
+    }
+
+    /// As `add`, for a picture that is a PNG already.
+    pub fn add_png(&mut self, size: PxSize, png: &[u8]) -> Result<PictureId, CollectError> {
+        if self.set.is_full() {
+            return Err(SetError::Full.into());
+        }
         let id = self.set.next_id();
-        self.store.keep(id, &self.codec.encode(picture)?)?;
-        match self.set.add(picture.size()) {
+        self.store.keep(id, png)?;
+        match self.set.add(size) {
             Ok(added) => Ok(added),
             Err(e) => {
                 self.forget(id);
@@ -237,7 +239,7 @@ mod tests {
         assert!(memory.has(id));
         assert_eq!(c.set().step_number(id), Some(1));
         assert_eq!(c.set().get(id).map(|i| i.size), Some(PxSize::new(2, 1)));
-        let png = memory.read(id).unwrap();
+        let png = memory.read(id, MAX_SET_BYTES).unwrap();
         assert_eq!(png[PNG_SIGNATURE.len()..], [7, 7]);
     }
 
@@ -331,7 +333,7 @@ mod tests {
         assert_eq!(c.set().step_number(ids[1]), Some(2));
         assert_eq!(c.set().get(ids[1]).map(|i| i.size), Some(PxSize::new(3, 1)));
         assert_eq!(
-            memory.read(ids[1]).unwrap()[PNG_SIGNATURE.len()..],
+            memory.read(ids[1], MAX_SET_BYTES).unwrap()[PNG_SIGNATURE.len()..],
             [9, 9, 9]
         );
         *memory.fail_keep.borrow_mut() = true;
@@ -341,7 +343,7 @@ mod tests {
         );
         assert_eq!(c.set().get(ids[1]).map(|i| i.size), Some(PxSize::new(3, 1)));
         assert_eq!(
-            memory.read(ids[1]).unwrap()[PNG_SIGNATURE.len()..],
+            memory.read(ids[1], MAX_SET_BYTES).unwrap()[PNG_SIGNATURE.len()..],
             [9, 9, 9]
         );
     }

@@ -20,13 +20,16 @@ use domain::{
 
 use crate::{
     collect::{self, MAX_SET_BYTES, read_png},
-    paste,
+    paste::{self, Page},
     ports::{Badge, Format, Offered, PictureCodec, PortError, Rendered, SetStore},
 };
 
-/// The widest a picture may appear in a document, in twips: about the text of a page. Wider
-/// pictures are shrunk to fit; narrower ones keep their own size.
-const PAGE_WIDTH_TWIPS: u32 = 9_000;
+/// The room for text on an ordinary page, less a line for the heading. Larger pictures are shrunk
+/// to fit, because a word processor cuts off what does not. Smaller ones keep their own size.
+const PAGE: Page = Page {
+    width: 9_000,
+    height: 12_500,
+};
 
 const ALONE: &[Format] = &[Format::Png, Format::Bitmap];
 const JOINED_ONLY: &[Format] = ALONE;
@@ -99,22 +102,14 @@ impl SetOffer {
         let gathered = collect::gather(&self.set, &*self.store);
         self.note_left_out(gathered.skipped.iter().copied());
         let items = gathered.paste_items(self.dpi);
-        Ok(Rendered::Built(paste::rtf(
-            &items,
-            &*self.heading,
-            PAGE_WIDTH_TWIPS,
-        )?))
+        Ok(Rendered::Built(paste::rtf(&items, &*self.heading, PAGE)?))
     }
 
     fn html(&self) -> Result<Rendered, PortError> {
         let gathered = collect::gather(&self.set, &*self.store);
         self.note_left_out(gathered.skipped.iter().copied());
         let items = gathered.paste_items(self.dpi);
-        Ok(Rendered::Built(paste::html(
-            &items,
-            &*self.heading,
-            PAGE_WIDTH_TWIPS,
-        )?))
+        Ok(Rendered::Built(paste::html(&items, &*self.heading, PAGE)?))
     }
 
     fn files(&self) -> Result<Rendered, PortError> {
@@ -160,7 +155,7 @@ impl SetOffer {
     }
 
     fn alone_png(&self, item: PictureItem) -> Result<Vec<u8>, PortError> {
-        read_png(&*self.store, item.id, 0, MAX_SET_BYTES).ok_or_else(|| {
+        read_png(&*self.store, item.id, MAX_SET_BYTES).ok_or_else(|| {
             self.note_left_out([1]);
             PortError::BadPicture
         })
@@ -240,7 +235,7 @@ impl SetOffer {
     /// The picture of an item, if its file can be read and holds a picture of the size the set
     /// has on record.
     fn read_picture(&self, item: PictureItem) -> Option<Picture> {
-        let png = read_png(&*self.store, item.id, 0, MAX_SET_BYTES)?;
+        let png = read_png(&*self.store, item.id, MAX_SET_BYTES)?;
         let picture = self.codec.decode(&png).ok()?;
         (picture.size() == item.size).then_some(picture)
     }

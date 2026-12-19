@@ -49,9 +49,24 @@ pub mod card {
     }
 }
 
+pub mod set {
+    /// The line before each picture in a document.
+    pub fn heading(step: usize) -> String {
+        format!("ขั้นที่ {step}")
+    }
+}
+
 pub mod notice {
     pub const CAPTURE_FAILED: &str = "แคปจอไม่ได้ ลองกดอีกครั้ง";
-    pub const COPY_FAILED: &str = "คัดลอกภาพไม่ได้ เพราะแอปอื่นใช้คลิปบอร์ดอยู่ ลองแคปอีกครั้ง";
+    pub const SET_FULL: &str = "ชุดนี้ครบ 30 ภาพแล้ว ภาพนี้คัดลอกแยกให้ จบชุดนี้แล้วเริ่มชุดใหม่ได้เลย";
+    pub const NOT_KEPT: &str = "เก็บภาพนี้เข้าชุดไม่ได้ จึงคัดลอกแยกให้ ดูว่าที่ว่างในเครื่องเหลือพอไหม";
+    pub const SAVE_FAILED: &str = "เปิดหน้าเซฟไม่ได้ ลองกดเซฟอีกครั้ง";
+    pub const PLACE_FAILED: &str = "เซฟไว้ที่นี่ไม่ได้ ลองเลือกที่อื่น";
+
+    pub fn left_out(steps: &[usize]) -> String {
+        let steps: Vec<_> = steps.iter().map(usize::to_string).collect();
+        format!("วางภาพที่ {} ไม่ได้ ลองเอาออกจากชุดแล้วแคปใหม่", steps.join(", "))
+    }
     pub const CANNOT_START: &str = "เปิด SnapKub ไม่ได้ ลองเปิดเครื่องใหม่แล้วเปิดแอปอีกครั้ง";
 }
 

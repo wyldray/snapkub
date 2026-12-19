@@ -116,6 +116,10 @@ pub trait Badge {
 
 pub trait ClipboardWriter {
     fn offer(&self, what: Rc<dyn Offered>) -> Result<(), PortError>;
+    /// Whether what we offered last is still what people would paste.
+    fn is_ours(&self) -> bool;
+    /// Takes our offer back. What another program put there stays.
+    fn withdraw(&self) -> Result<(), PortError>;
 }
 
 /// Keeps the PNG of every picture in the current set outside the heap, so thirty pictures cost
@@ -123,7 +127,8 @@ pub trait ClipboardWriter {
 pub trait SetStore {
     /// Keeps `png` for `id`. A failure leaves whatever was kept for `id` before as it was.
     fn keep(&self, id: PictureId, png: &[u8]) -> Result<(), PortError>;
-    fn read(&self, id: PictureId) -> Result<Vec<u8>, PortError>;
+    /// Refuses a file of more than `most` bytes without reading it into memory.
+    fn read(&self, id: PictureId, most: usize) -> Result<Vec<u8>, PortError>;
     /// Forgetting a picture that is not there is not an error.
     fn remove(&self, id: PictureId) -> Result<(), PortError>;
     /// Forgets every picture of every set, and the files made by `export`.

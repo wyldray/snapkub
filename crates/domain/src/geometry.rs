@@ -238,6 +238,10 @@ impl Scale {
         Self((dpi as f32 / Self::BASE_DPI).clamp(1.0, 5.0))
     }
 
+    pub fn dpi(self) -> u32 {
+        (self.0 * Self::BASE_DPI).round() as u32
+    }
+
     pub const fn factor(self) -> f32 {
         self.0
     }

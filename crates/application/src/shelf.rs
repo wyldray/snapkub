@@ -2,12 +2,13 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use domain::picture::Picture;
+use domain::{geometry::PxSize, picture::Picture};
 
 use crate::ports::{Format, Offered, PictureCodec, PortError, Rendered};
 
 pub struct Shelf {
     codec: Rc<dyn PictureCodec>,
+    size: PxSize,
     kept: RefCell<Kept>,
 }
 
@@ -21,8 +22,13 @@ impl Shelf {
     pub fn new(codec: Rc<dyn PictureCodec>, picture: Picture) -> Rc<Self> {
         Rc::new(Self {
             codec,
+            size: picture.size(),
             kept: RefCell::new(Kept::Raw(picture)),
         })
+    }
+
+    pub fn size(&self) -> PxSize {
+        self.size
     }
 
     /// Frees the raw pixels. If packing fails the picture simply stays as it is.
@@ -36,7 +42,7 @@ impl Shelf {
         matches!(*self.kept.borrow(), Kept::Packed(_))
     }
 
-    fn picture(&self) -> Result<Picture, PortError> {
+    pub fn picture(&self) -> Result<Picture, PortError> {
         let kept = self.kept.borrow().clone();
         match kept {
             Kept::Raw(picture) => Ok(picture),
@@ -44,7 +50,7 @@ impl Shelf {
         }
     }
 
-    fn png(&self) -> Result<Arc<[u8]>, PortError> {
+    pub fn png(&self) -> Result<Arc<[u8]>, PortError> {
         let kept = self.kept.borrow().clone();
         match kept {
             Kept::Raw(picture) => self.codec.encode(&picture),
@@ -70,7 +76,6 @@ impl Offered for Shelf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use domain::geometry::PxSize;
 
     /// Stores each pixel's lowest byte; enough to see what went in and out.
     struct Bytes;

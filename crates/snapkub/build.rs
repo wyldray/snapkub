@@ -15,5 +15,6 @@ fn main() {
         "/DEPENDENTLOADFLAG:0x800".to_owned(),
     ] {
         println!("cargo:rustc-link-arg-bins={argument}");
+        println!("cargo:rustc-link-arg-examples={argument}");
     }
 }

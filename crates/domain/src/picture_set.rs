@@ -61,6 +61,8 @@ pub enum SetError {
 pub struct PictureSet {
     items: Vec<PictureItem>,
     next_id: u64,
+    /// The first id of this set. Older pictures went away with the set they belonged to.
+    first_id: u64,
     steps_on: bool,
     joined: bool,
 }
@@ -70,6 +72,7 @@ impl Default for PictureSet {
         Self {
             items: Vec::new(),
             next_id: 0,
+            first_id: 0,
             // Numbered steps are what a how-to writer wants most of the time.
             steps_on: true,
             joined: false,
@@ -136,6 +139,9 @@ impl PictureSet {
         }
         if self.position(removed.id()).is_some() {
             return Err(SetError::Duplicate);
+        }
+        if removed.id().0 < self.first_id {
+            return Err(SetError::NotFound);
         }
         let index = removed.index.min(self.items.len());
         self.items.insert(index, removed.item);
@@ -212,6 +218,7 @@ impl PictureSet {
     /// left them, because they describe the program being pasted into, not the pictures.
     pub fn clear(&mut self) {
         self.items.clear();
+        self.first_id = self.next_id;
     }
 }
 
@@ -236,6 +243,15 @@ mod tests {
         let (set, ids) = filled(3);
         assert_eq!(order(&set), ids);
         assert_eq!(set.step_number(ids[2]), Some(3));
+    }
+
+    #[test]
+    fn a_picture_does_not_come_back_into_the_next_set() {
+        let (mut set, ids) = filled(2);
+        let removed = set.remove(ids[0]).unwrap();
+        set.clear();
+        assert_eq!(set.put_back(&removed), Err(SetError::NotFound));
+        assert!(set.is_empty());
     }
 
     #[test]

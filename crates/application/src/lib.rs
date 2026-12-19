@@ -5,6 +5,7 @@ pub mod capture;
 pub mod change_settings;
 pub mod collect;
 pub mod paste;
+pub mod pictures;
 pub mod ports;
 pub mod set_offer;
 pub mod shelf;

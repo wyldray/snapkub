@@ -1,0 +1,168 @@
+//! The card at work: it counts down, waits while people point at it, and shows that saving worked.
+
+use std::time::{Duration, Instant};
+
+use application::ports::PortError;
+use domain::{
+    geometry::PxRect,
+    motion::{self, mix},
+    picture::Picture,
+};
+use platform::{event_loop::Next, preferences::Preferences};
+use ui::{
+    card::{Card, CardCommand, Copied},
+    panel::{Kit, Panel, PanelEvent, Stand},
+};
+
+/// How often the line that shows the time left is drawn. It moves half a pixel at a time.
+const LINE_STEP: Duration = Duration::from_millis(40);
+
+pub struct CardWindow {
+    panel: Panel<Card>,
+    calm: bool,
+    /// How long the card stays from now on.
+    left: Duration,
+    /// Since when the time runs, if it does.
+    running: Option<Instant>,
+    /// The time does not run before this moment, when the picture has landed.
+    starts: Instant,
+    drawn: Instant,
+    saved: Option<Instant>,
+}
+
+/// What goes on the card.
+pub struct Contents<'a> {
+    pub picture: &'a Picture,
+    /// Which picture of the set it is, if it belongs to one.
+    pub step: Option<usize>,
+    pub copied: Copied,
+}
+
+impl CardWindow {
+    /// `behind` is what the card covers, when the desk cannot show that yet.
+    pub fn open(
+        kit: Kit,
+        stand: Stand,
+        contents: Contents,
+        behind: Option<&Picture>,
+    ) -> Result<Self, PortError> {
+        let calm = kit.preferences.calm;
+        let Contents {
+            picture,
+            step,
+            copied,
+        } = contents;
+        let card = Card::new(picture, step, copied, stand.scale, &*kit.studio()?)?;
+        let panel = match behind {
+            Some(behind) => Panel::open_over(card, kit, stand, behind)?,
+            None => Panel::open(card, kit, stand)?,
+        };
+        let now = Instant::now();
+        Ok(Self {
+            panel,
+            calm,
+            left: motion::CARD_STAYS,
+            running: None,
+            starts: now + motion::FLIGHT.duration(),
+            drawn: now,
+            saved: None,
+        })
+    }
+
+    /// Where the small picture is on the desk.
+    pub fn landing(&self) -> PxRect {
+        let corner = self.panel.place().origin();
+        self.panel
+            .view
+            .thumb_place(self.panel.scale())
+            .offset(corner.x, corner.y)
+    }
+
+    pub fn close(&mut self) {
+        self.panel.close();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.panel.is_closed()
+    }
+
+    pub fn set_preferences(&mut self, preferences: Preferences) -> Result<(), PortError> {
+        self.calm = preferences.calm;
+        self.panel.set_preferences(preferences)
+    }
+
+    pub fn show_copied(&mut self, copied: Copied) {
+        if self.panel.view.copied != copied {
+            self.panel.view.copied = copied;
+            self.redraw();
+        }
+    }
+
+    /// The picture was saved. Nothing is left to do here, so the card soon goes.
+    pub fn show_saved(&mut self) {
+        self.saved = Some(Instant::now());
+        self.left = motion::CARD_STAYS_SAVED;
+    }
+
+    pub fn events(&mut self) -> Vec<CardCommand> {
+        let events = self.panel.events();
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                PanelEvent::Chosen(command) => Some(command),
+                PanelEvent::Dismissed => {
+                    self.close();
+                    None
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// While `held` people are busy with the card somewhere else, such as in the file dialog.
+    pub fn tick(&mut self, now: Instant, held: bool) -> Result<Next, PortError> {
+        let mut next = self.count_down(now, held);
+        if let Some(since) = self.saved {
+            let elapsed = now.saturating_duration_since(since);
+            let grown = motion::TICK.progress(elapsed, self.calm);
+            let size = mix(motion::TICK_FROM_SCALE, 1.0, grown);
+            if self.panel.view.saved != Some(size) {
+                self.panel.view.saved = Some(size);
+                self.redraw();
+                next = Next::Frame;
+            }
+        }
+        Ok(next.sooner(self.panel.tick(now)?))
+    }
+
+    fn count_down(&mut self, now: Instant, held: bool) -> Next {
+        if let Some(since) = self.running {
+            self.left = self
+                .left
+                .saturating_sub(now.saturating_duration_since(since));
+        }
+        let rests = held || self.panel.is_pointed() || self.panel.is_closing();
+        self.running = (!rests && now >= self.starts).then_some(now);
+        if rests {
+            return Next::Wait;
+        }
+        if now < self.starts {
+            return Next::WaitFor(self.starts - now);
+        }
+        if self.left.is_zero() {
+            self.close();
+            return Next::Frame;
+        }
+        if self.saved.is_none() && now.saturating_duration_since(self.drawn) >= LINE_STEP {
+            self.drawn = now;
+            self.panel.view.left = self.left.as_secs_f32() / motion::CARD_STAYS.as_secs_f32();
+            self.redraw();
+        }
+        Next::WaitFor(self.left.min(LINE_STEP))
+    }
+
+    /// A failed redraw leaves the last picture standing; the next change tries again.
+    fn redraw(&mut self) {
+        let _ = self.panel.refresh();
+    }
+}

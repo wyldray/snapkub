@@ -18,7 +18,9 @@ use application::ports::{ClipboardWriter, Format, Offered, PortError, Rendered};
 use domain::{geometry::PxSize, picture::Picture, picture_set::MAX_PICTURES};
 use windows::{
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, SetLastError, WIN32_ERROR},
+        Foundation::{
+            GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, SetLastError, WIN32_ERROR, WPARAM,
+        },
         System::{
             DataExchange::{
                 CloseClipboard, EmptyClipboard, GetClipboardOwner, OpenClipboard,
@@ -27,7 +29,10 @@ use windows::{
             Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
             Ole::{CF_DIB, CF_HDROP},
         },
-        UI::Shell::DROPFILES,
+        UI::{
+            Shell::DROPFILES,
+            WindowsAndMessaging::{IsWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL},
+        },
     },
     core::w,
 };
@@ -37,6 +42,8 @@ use crate::error::{Step, last_error};
 /// Another program may hold the clipboard for a moment.
 const TRIES: u32 = 8;
 const PAUSE: Duration = Duration::from_millis(15);
+/// A program that takes longer than this to say nothing is busy or has hung.
+const ANSWER_WITHIN: Duration = Duration::from_millis(50);
 const DIB_HEADER: usize = 40;
 /// What a paste of files starts with, before the list of names.
 const DROP_HEADER: usize = size_of::<DROPFILES>();
@@ -158,11 +165,29 @@ impl Clipboard {
         self.offer.replace(None).is_some()
     }
 
-    /// Whether what we offered is still what is on the clipboard.
-    pub fn is_ours(&self) -> bool {
-        let offered = self.offer.borrow().is_some();
+    /// Whether the program that filled the clipboard has stopped answering. Windows tells it when
+    /// the clipboard is emptied and waits for it, so the next offer may take seconds.
+    pub fn is_stuck(&self) -> bool {
         // SAFETY: takes no arguments.
-        offered && unsafe { GetClipboardOwner() }.ok() == Some(self.owner)
+        let Ok(before) = (unsafe { GetClipboardOwner() }) else {
+            return false;
+        };
+        if before == self.owner {
+            return false;
+        }
+        // SAFETY: an empty message to a window that may be gone by now. Nothing is passed on.
+        unsafe {
+            let answer = SendMessageTimeoutW(
+                before,
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                ANSWER_WITHIN.as_millis() as u32,
+                None,
+            );
+            answer == LRESULT(0) && IsWindow(Some(before)).as_bool()
+        }
     }
 
     /// Builds one format and writes it into the clipboard's memory. What was built is gone again
@@ -226,6 +251,22 @@ impl ClipboardWriter for Clipboard {
             self.offer.replace(None);
         }
         made
+    }
+
+    fn is_ours(&self) -> bool {
+        let offered = self.offer.borrow().is_some();
+        // SAFETY: takes no arguments.
+        offered && unsafe { GetClipboardOwner() }.ok() == Some(self.owner)
+    }
+
+    fn withdraw(&self) -> Result<(), PortError> {
+        if !self.is_ours() {
+            return Ok(());
+        }
+        let _open = Open::new(self.owner)?;
+        self.empty()?;
+        self.offer.replace(None);
+        Ok(())
     }
 }
 

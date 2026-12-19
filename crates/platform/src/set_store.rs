@@ -17,10 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use application::{
-    collect::MAX_SET_BYTES,
-    ports::{PortError, SetStore},
-};
+use application::ports::{PortError, SetStore};
 use domain::picture_set::{MAX_PICTURES, PictureId};
 use windows::{
     Win32::{
@@ -134,17 +131,20 @@ impl SetStore for SetFolder {
         told("keep a picture", written)
     }
 
-    fn read(&self, id: PictureId) -> Result<Vec<u8>, PortError> {
+    fn read(&self, id: PictureId, most: usize) -> Result<Vec<u8>, PortError> {
+        const WHAT: &str = "read a picture";
         let file = self.file(id).ok_or(PortError::BadPicture)?;
-        let mut png = Vec::new();
-        let most = MAX_SET_BYTES as u64 + 1;
-        told(
-            "read a picture",
-            fs::File::open(file).and_then(|f| f.take(most).read_to_end(&mut png)),
-        )?;
-        if png.len() > MAX_SET_BYTES {
+        let file = told(WHAT, fs::File::open(file))?;
+        let len = told(WHAT, file.metadata())?.len();
+        let len = usize::try_from(len).map_err(|_| PortError::BadPicture)?;
+        if len > most {
             return Err(PortError::BadPicture);
         }
+        let mut png = Vec::new();
+        png.try_reserve_exact(len)
+            .map_err(|_| PortError::BadPicture)?;
+        // Never more than was reserved, even if the file grows meanwhile.
+        told(WHAT, file.take(len as u64).read_to_end(&mut png))?;
         Ok(png)
     }
 
@@ -337,6 +337,7 @@ fn told<T>(what: &'static str, result: io::Result<T>) -> Result<T, PortError> {
 mod tests {
     use std::process::Command;
 
+    use application::collect::MAX_SET_BYTES;
     use domain::{geometry::PxSize, picture_set::PictureSet};
     use windows::{
         Win32::{
@@ -419,13 +420,13 @@ mod tests {
         let place = Place::new();
         let store = place.store();
         let id = ids(1)[0];
-        assert!(store.read(id).is_err());
+        assert!(store.read(id, MAX_SET_BYTES).is_err());
         store.keep(id, b"first").unwrap();
         store.keep(id, b"second").unwrap();
-        assert_eq!(store.read(id).unwrap(), b"second");
+        assert_eq!(store.read(id, MAX_SET_BYTES).unwrap(), b"second");
         store.remove(id).unwrap();
         store.remove(id).unwrap();
-        assert!(store.read(id).is_err());
+        assert!(store.read(id, MAX_SET_BYTES).is_err());
     }
 
     #[test]
@@ -523,7 +524,7 @@ mod tests {
             assert_eq!(fs::read(file).unwrap(), format!("png {at}").as_bytes());
         }
         // The pictures of the set are still where they were.
-        assert_eq!(store.read(ids[1]).unwrap(), b"png 1");
+        assert_eq!(store.read(ids[1], MAX_SET_BYTES).unwrap(), b"png 1");
         // Everything is inside the private folder of the set.
         let folder = store.folder().unwrap();
         assert!(
