@@ -115,7 +115,7 @@ fn grow(quad: &Quad, rules: &BoxRules) -> Option<Quad> {
     ]))
 }
 
-/// Finds the boxes of all lines in the picture, in the picture's pixels, upper left corner first.
+/// Finds the boxes of all lines in the picture, in the picture's pixels, from top to bottom.
 /// The detector is loaded when a tile needs it and gone again when this returns.
 pub fn detect(raster: &Raster, tuning: &Tuning) -> Result<Vec<Quad>, OcrError> {
     let (width, height) = (raster.width(), raster.height());
@@ -171,7 +171,11 @@ pub fn detect(raster: &Raster, tuning: &Tuning) -> Result<Vec<Quad>, OcrError> {
         attempted += 1;
         // A tile that fails is skipped. The others may still hold the text.
         match run_tile(loaded, raster, &window, &rules) {
-            Ok(quads) => found.extend(quads.into_iter().map(|quad| Found { quad, tile })),
+            Ok(quads) => found.extend(quads.into_iter().map(|quad| Found {
+                quad,
+                tile,
+                clearance: plan.clearance(tile, &quad.bounds()),
+            })),
             Err(_) => failed += 1,
         }
     }
@@ -195,6 +199,8 @@ pub fn detect(raster: &Raster, tuning: &Tuning) -> Result<Vec<Quad>, OcrError> {
             bounds.width() >= 2.0 && bounds.height() >= 2.0
         })
         .collect();
+    // When there are too many, the upper ones are kept.
+    lines.sort_by(|a, b| a.centre().y.total_cmp(&b.centre().y));
     lines.truncate(MAX_BOXES);
     Ok(lines)
 }
