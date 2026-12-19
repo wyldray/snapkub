@@ -3,5 +3,7 @@
 
 pub mod capture;
 pub mod change_settings;
+pub mod collect;
+pub mod paste;
 pub mod ports;
 pub mod shelf;

@@ -6,6 +6,7 @@ use domain::{
     geometry::{PxRect, Scale},
     hotkey::Hotkey,
     picture::{Picture, PictureError},
+    picture_set::PictureId,
     settings::Settings,
 };
 
@@ -51,6 +52,18 @@ pub trait Offered {
 
 pub trait ClipboardWriter {
     fn offer(&self, what: Rc<dyn Offered>) -> Result<(), PortError>;
+}
+
+/// Keeps the PNG of every picture in the current set outside the heap, so thirty pictures cost
+/// a little memory and not thirty screenfuls. Only the app's own files are ever touched.
+pub trait SetStore {
+    /// Keeps `png` for `id`. A failure leaves whatever was kept for `id` before as it was.
+    fn keep(&self, id: PictureId, png: &[u8]) -> Result<(), PortError>;
+    fn read(&self, id: PictureId) -> Result<Vec<u8>, PortError>;
+    /// Forgetting a picture that is not there is not an error.
+    fn remove(&self, id: PictureId) -> Result<(), PortError>;
+    /// Forgets every picture of every set.
+    fn clear(&self) -> Result<(), PortError>;
 }
 
 pub trait SettingsStore {
