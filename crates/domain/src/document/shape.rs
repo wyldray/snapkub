@@ -7,6 +7,7 @@ use super::mark::{
     PEN_WIDTH, Shape, Swatch, TEXT_SIZE, Text,
 };
 use super::stroke::Stroke;
+use crate::typing::hangs_on;
 
 /// Distance between the baselines of two lines of text.
 pub const TEXT_LINE_HEIGHT: f32 = 1.5 * TEXT_SIZE;
@@ -14,25 +15,52 @@ pub const TEXT_LINE_HEIGHT: f32 = 1.5 * TEXT_SIZE;
 /// Edges are soft, so a repaint reaches one pixel past what the shape strictly covers.
 const ANTIALIAS_MARGIN: f32 = 1.0;
 
-/// How big a line of text is taken to be, as shares of the text size.
-/// The renderer measures the real thing; the document cannot, so it guesses twice:
-/// wide, so a repaint never misses a letter, and snug, so a click lands near the words.
+/// How big a text is taken to be, as shares of the text size. The renderer measures the real thing;
+/// the document cannot, so it guesses twice: wide, so a repaint never misses a letter, and snug, so a
+/// click lands near the words.
 struct TextFit {
-    advance: f32,
+    advance: fn(char) -> f32,
+    before: f32,
     above: f32,
     below: f32,
+    /// For each mark that lies on top of two others.
+    piled: f32,
 }
 
+/// More than any sign took in the fonts of Windows.
 const WIDE_FIT: TextFit = TextFit {
-    advance: 1.0,
-    above: 1.4,
-    below: 0.7,
+    advance: widest,
+    before: 0.55,
+    above: 1.65,
+    below: 1.05,
+    piled: 0.35,
 };
 const SNUG_FIT: TextFit = TextFit {
-    advance: 0.6,
+    advance: |_| 0.6,
+    before: 0.0,
     above: 0.9,
     below: 0.3,
+    piled: 0.0,
 };
+
+/// How many marks on one letter fit into the height of an ordinary line.
+const ORDINARY_PILE: usize = 2;
+
+/// The most that fonts give to a sign of this kind.
+fn widest(c: char) -> f32 {
+    match c {
+        // Latin, Thai, and the square ones of Chinese, Japanese and Korean.
+        '\0'..='\u{036F}'
+        | '\u{0E00}'..='\u{0E7F}'
+        | '\u{1E00}'..='\u{1EFF}'
+        | '\u{3000}'..='\u{9FFF}'
+        | '\u{AC00}'..='\u{D7AF}'
+        | '\u{FF00}'..='\u{FFEF}' => 1.2,
+        // Greek, Cyrillic, signs and emoji.
+        '\u{0370}'..='\u{052F}' | '\u{2000}'..='\u{2BFF}' | '\u{1F000}'.. => 1.65,
+        _ => 5.0,
+    }
+}
 
 /// The two corners of the head of an arrow that ends at `to`.
 pub fn arrow_head(from: PicPoint, to: PicPoint, density: f32) -> [PicPoint; 2] {
@@ -214,21 +242,26 @@ fn near_line(stroke: &Stroke, p: PicPoint, reach: f32) -> bool {
 
 /// A box for the text. `at` is the left end of the first baseline.
 fn text_box(at: PicPoint, text: &Text, fit: &TextFit, density: f32) -> PicRect {
-    let (rows, widest) = text
-        .as_str()
-        .split('\n')
-        .fold((0usize, 0usize), |(rows, widest), line| {
-            (rows + 1, widest.max(line.chars().count()))
-        });
+    let lines = text.as_str().split('\n');
+    let width = lines
+        .clone()
+        .map(|line| line.chars().map(fit.advance).sum())
+        .fold(0.0, f32::max);
+    let last_baseline = lines.skip(1).count() as f32 * TEXT_LINE_HEIGHT * density;
+    let pile = highest_pile(text.as_str()).saturating_sub(ORDINARY_PILE) as f32 * fit.piled;
     let size = TEXT_SIZE * density;
-    let width = widest as f32 * fit.advance * size;
-    let last_baseline = rows.saturating_sub(1) as f32 * TEXT_LINE_HEIGHT * density;
     PicRect::new(
-        at.x,
-        at.y - fit.above * size,
-        at.x + width,
-        at.y + last_baseline + fit.below * size,
+        at.x - fit.before * size,
+        at.y - (fit.above + pile) * size,
+        at.x + width * size,
+        at.y + last_baseline + (fit.below + pile) * size,
     )
+}
+
+/// The most marks that lie on one letter.
+fn highest_pile(text: &str) -> usize {
+    let piles = text.split(|c| !hangs_on(c));
+    piles.map(|marks| marks.chars().count()).max().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -328,6 +361,19 @@ mod tests {
         assert!(one.outer_bounds(1.0).contains(past_the_word));
         assert!(!one.is_under(past_the_word, 0.0, 1.0));
         assert!(one.is_under(pt(20.0, 95.0), 0.0, 1.0));
+    }
+
+    #[test]
+    fn marks_that_pile_up_on_one_letter_are_inside_the_bounds() {
+        let bounds = |words: &str| {
+            let text = Text::new(words).unwrap();
+            let (at, colour) = (pt(0.0, 0.0), Swatch::Black);
+            Shape::Text { at, text, colour }.outer_bounds(1.0)
+        };
+        let plain = bounds("กี่");
+        let piled = bounds(&format!("ก{}", "\u{0E48}".repeat(30)));
+        assert!(piled.top < plain.top - 7.0 * TEXT_SIZE);
+        assert!(piled.bottom > plain.bottom);
     }
 
     #[test]

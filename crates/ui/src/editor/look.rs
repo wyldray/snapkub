@@ -5,7 +5,7 @@ use application::{
     ports::PortError,
 };
 use domain::{
-    document::{BACKGROUND_CORNER, PicPoint, PicRect, Swatch},
+    document::{BACKGROUND_CORNER, PicPoint, PicRect, Shape, Swatch},
     geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
     picture::{Picture, cut},
     scaling::{magnified, scaled},
@@ -451,7 +451,11 @@ impl Editor {
         if grips.is_empty()
             && let Some(mark) = document.mark(id)
         {
-            let around = mark.shape.outer_bounds(document.density());
+            let density = document.density();
+            let around = match &mark.shape {
+                Shape::Text { at, text, .. } => sheet::words_place(p, *at, text, density),
+                other => other.outer_bounds(density),
+            };
             let around = self.box_on_window(around).inset(-4.0);
             p.outline(around, corner::SMALL, 3.0, WHITE);
             p.outline(around, corner::SMALL, 1.5, SNAP);

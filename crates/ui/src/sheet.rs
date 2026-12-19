@@ -6,7 +6,7 @@ use domain::{
     document::{
         ARROW_WIDTH, BACKGROUND_CORNER, BADGE_FONT_SIZE, Document, FRAME_WIDTH, HIGHLIGHTER_ALPHA,
         HIGHLIGHTER_WIDTH, Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch,
-        TEXT_LINE_HEIGHT, TEXT_SIZE, arrow_head, badge_circle,
+        TEXT_LINE_HEIGHT, TEXT_SIZE, Text, arrow_head, badge_circle,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, checked_area},
@@ -78,11 +78,15 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
             colour: c,
         } => {
             let style = text_style(density);
-            for (line, row) in text.as_str().split('\n').zip(0u16..) {
-                let down = f32::from(row) * TEXT_LINE_HEIGHT * density;
-                let at = dip(at.offset(0.0, down));
-                p.words(line, at, style, Align::Left, colour(*c));
-            }
+            // Whoever repaints a part of the picture counts on these bounds, so nothing may stick out.
+            let bounds = dip_rect(mark.shape.outer_bounds(density));
+            p.clipped(bounds, || {
+                for (line, row) in text.as_str().split('\n').zip(0u16..) {
+                    let down = f32::from(row) * TEXT_LINE_HEIGHT * density;
+                    let at = dip(at.offset(0.0, down));
+                    p.words(line, at, style, Align::Left, colour(*c));
+                }
+            });
         }
         Shape::Step { at, colour: c } => {
             let disc = badge_circle(*at, density);
@@ -130,6 +134,20 @@ const ABOVE: f32 = 1.1;
 const BELOW: f32 = 0.42;
 /// Between text and the edge of the picture.
 const TEXT_MARGIN: f32 = 4.0;
+
+/// Where the words of a text are, as people see them.
+pub fn words_place(p: &Painter, at: PicPoint, text: &Text, density: f32) -> PicRect {
+    let style = text_style(density);
+    let lines = text.as_str().split('\n');
+    let more = lines.clone().skip(1).count() as f32 * TEXT_LINE_HEIGHT * density;
+    let widest = lines.map(|l| p.measure(l, style)).fold(0.0, f32::max);
+    PicRect::new(
+        at.x,
+        at.y - ABOVE * style.size,
+        at.x + widest,
+        at.y + more + BELOW * style.size,
+    )
+}
 
 /// Where words that people typed at `at` go so that all of them can be seen: what is too long for the
 /// right edge moves to the left, and what is too long for the picture goes on below.
@@ -286,9 +304,10 @@ fn pieces(size: PxSize) -> impl Iterator<Item = PxRect> {
 
 #[cfg(test)]
 mod tests {
-    use domain::document::{COVER_ARGB, Text};
+    use domain::document::COVER_ARGB;
 
     use super::*;
+    use crate::theme::SHADOW;
 
     fn pt(x: f32, y: f32) -> PicPoint {
         PicPoint::new(x, y)
@@ -474,5 +493,79 @@ mod tests {
         let up = ink(PxRect::new(240, 83, 20, 17), white);
         let down = ink(PxRect::new(240, 100, 20, 17), white);
         assert!(up > 0 && down > 0);
+    }
+
+    fn note(at: PicPoint, words: &str) -> Shape {
+        Shape::Text {
+            at,
+            text: Text::new(words).unwrap(),
+            colour: Swatch::Black,
+        }
+    }
+
+    const HARD_WORDS: [&str; 9] = [
+        "กี่ปู่ ฎีกา ๛ ฒ",
+        "ก\u{0E49}\u{0E49}\u{0E49}\u{0E49}\u{0E49}\u{0E49}น",
+        "WWWW@@@@",
+        "ฟ้า\nญี่ปุ่น",
+        "ЩЮЖ ΩΨ",
+        "\u{0301}Å ‱ ™",
+        "👨\u{200D}👩\u{200D}👧🇹🇭👍🏽",
+        "日本語 한국어",
+        "ﷺ",
+    ];
+
+    #[test]
+    fn letters_stay_inside_the_bounds_that_are_repainted_for_them() {
+        let studio = Studio::new().unwrap();
+        let density = 2.0;
+        let size = PxSize::new(1200, 700);
+        for words in HARD_WORDS {
+            let at = pt(200.0, 350.0);
+            let bounds = note(at, words).outer_bounds(density).pixels();
+            let mut canvas = Dib::new(size).unwrap();
+            studio
+                .paint(&mut canvas, Scale::ONE, PxPoint::default(), |p| {
+                    for (line, row) in words.split('\n').zip(0u16..) {
+                        let down = f32::from(row) * TEXT_LINE_HEIGHT * density;
+                        let at = dip(at.offset(0.0, down));
+                        p.words(line, at, text_style(density), Align::Left, SHADOW);
+                    }
+                })
+                .unwrap();
+            let inked = (0..).zip(canvas.argb()).filter(|(_, pixel)| **pixel != 0);
+            let mut inked = inked.map(|(i, _)| PxPoint::new(i % size.w, i / size.w));
+            let first = inked.next();
+            assert!(first.is_some_and(|p| bounds.contains(p)), "{words}");
+            assert!(inked.all(|p| bounds.contains(p)), "{words}");
+        }
+    }
+
+    #[test]
+    fn words_look_the_same_where_two_pieces_of_the_finished_picture_meet() {
+        let studio = Studio::new().unwrap();
+        let size = PxSize::new(1600, 300);
+        let white = vec![0xFFFF_FFFF; size.area().unwrap()];
+        let blank = Document::new(Picture::new(size, white).unwrap());
+        let written = |x: i32, words: &str| {
+            let at = pt(x as f32, 150.0);
+            let document = blank.with_mark(note(at, words)).unwrap().0;
+            finished(&studio, &document).unwrap()
+        };
+        for words in HARD_WORDS {
+            let whole = written(300, words);
+            // The seam goes through a letter, or comes right after the bounds would end if they were
+            // too tight.
+            for x in [PIECE - 4, PIECE - 37, PIECE - 90] {
+                let cut = written(x, words);
+                for y in 0..size.h {
+                    let row = |picture: &Picture, from: i32| {
+                        let from = from as usize - 40;
+                        picture.row(y)[from..from + 440].to_vec()
+                    };
+                    assert_eq!(row(&whole, 300), row(&cut, x), "{words} at {x}, row {y}");
+                }
+            }
+        }
     }
 }

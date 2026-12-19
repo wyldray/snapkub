@@ -225,7 +225,7 @@ pub(crate) fn is_unseen(c: char) -> bool {
 }
 
 /// Belongs to the character before it.
-fn hangs_on(c: char) -> bool {
+pub(crate) fn hangs_on(c: char) -> bool {
     is_thai_mark(c)
         || is_unseen(c)
         || matches!(
