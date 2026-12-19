@@ -28,7 +28,7 @@ pub use mark::{
 pub use redact::COVER_ARGB;
 pub use reshape::Handle;
 pub use shape::{TEXT_LINE_HEIGHT, arrow_head, badge_circle};
-pub use stroke::{MAX_RAW_STROKE_POINTS, MAX_STROKE_POINTS, Stroke};
+pub use stroke::{MAX_STROKE_POINTS, Stroke, StrokeBuilder};
 
 use crate::geometry::{PxRect, PxSize};
 use crate::picture::{Picture, PictureError, checked_area};
@@ -263,8 +263,14 @@ impl Document {
             .map(|(handle, _)| handle)
     }
 
-    /// Puts a mark on top. Strokes are thinned and capped, text is cleaned, and everything is pulled
-    /// inside the picture. Anything that is not a number, or too small to see, is refused.
+    /// A line for the pen or the highlighter, to be made one point at a time. Every point is pulled onto
+    /// the picture as it comes, so a line that is dragged off the picture runs along its edge.
+    pub fn stroke_builder(&self) -> StrokeBuilder {
+        StrokeBuilder::within(self.area())
+    }
+
+    /// Puts a mark on top. Text is cleaned, and everything is pulled inside the picture, a stroke along
+    /// its edge. Anything that is not a number, or too small to see, is refused.
     pub fn with_mark(&self, shape: Shape) -> Result<(Self, MarkId), DocumentError> {
         if self.marks.len() >= MAX_MARKS {
             return Err(DocumentError::TooManyMarks);

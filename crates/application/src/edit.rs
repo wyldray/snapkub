@@ -6,8 +6,8 @@
 
 use domain::{
     document::{
-        Document, DocumentError, Handle, History, MAX_RAW_STROKE_POINTS, Mark, MarkId, PicPoint,
-        PicRect, Shape, Stroke, Swatch, Text,
+        Document, DocumentError, Handle, History, Mark, MarkId, PicPoint, PicRect, Shape, Stroke,
+        StrokeBuilder, Swatch, Text,
     },
     picture::Picture,
 };
@@ -65,7 +65,11 @@ pub enum Released {
 enum Grip {
     Drawing {
         before: Document,
-        points: Vec<PicPoint>,
+        /// Where the press was.
+        from: PicPoint,
+        /// What the pen and the highlighter have drawn. Every other tool only needs `from` and where the
+        /// pointer is now, so it collects nothing.
+        line: Option<StrokeBuilder>,
     },
     Holding {
         before: Document,
@@ -275,9 +279,17 @@ impl Editing {
             Tool::Crop => self.grip = Some(Grip::Cropping { from: at, to: at }),
             Tool::Pen | Tool::Highlighter | Tool::Arrow | Tool::Frame | Tool::Cover => {
                 self.history.begin_drag();
+                let before = self.document().clone();
+                let by_hand = matches!(self.tool, Tool::Pen | Tool::Highlighter);
+                let line = by_hand.then(|| {
+                    let mut line = before.stroke_builder();
+                    line.push(at);
+                    line
+                });
                 self.grip = Some(Grip::Drawing {
-                    before: self.document().clone(),
-                    points: vec![at],
+                    before,
+                    from: at,
+                    line,
                 });
             }
         }
@@ -311,11 +323,11 @@ impl Editing {
                     None => before.with_moved(*mark, at.x - from.x, at.y - from.y),
                 }
             }
-            Some(Grip::Drawing { before, points }) => {
-                if points.len() < MAX_RAW_STROKE_POINTS {
-                    points.push(at);
+            Some(Grip::Drawing { before, from, line }) => {
+                if let Some(line) = line {
+                    line.push(at);
                 }
-                drawn(before, tool, colour, points, at, constrain)
+                drawn(before, tool, colour, *from, line.as_ref(), at, constrain)
                     .ok_or(DocumentError::TooSmall)
                     .and_then(|shape| before.with_mark(shape))
                     .map(|(document, _)| document)
@@ -480,23 +492,29 @@ impl Editing {
     }
 }
 
-/// The mark that a drag makes, or `None` while there is nothing to see.
+/// The mark that a drag makes, or `None` while there is nothing to see. `line` is what the pen and the
+/// highlighter have drawn so far; the other tools only look at where the drag began and where it is.
 fn drawn(
     document: &Document,
     tool: Tool,
     colour: Swatch,
-    points: &[PicPoint],
+    from: PicPoint,
+    line: Option<&StrokeBuilder>,
     to: PicPoint,
     constrain: bool,
 ) -> Option<Shape> {
-    let from = *points.first()?;
     Some(match tool {
         Tool::Pen => Shape::Pen {
-            stroke: Stroke::new(points)?,
+            stroke: line?.stroke()?,
             colour,
         },
         Tool::Highlighter => Shape::Highlighter {
-            stroke: Stroke::new(&straightened(points, constrain))?,
+            // With Shift the highlighter draws a level line, as along a line of text.
+            stroke: if constrain {
+                Stroke::new(&[from, PicPoint::new(to.x, from.y)])?
+            } else {
+                line?.stroke()?
+            },
             colour,
         },
         Tool::Arrow => document.arrow_from_drag(from, to, colour, constrain),
@@ -508,18 +526,10 @@ fn drawn(
     })
 }
 
-/// With Shift the highlighter draws a level line, as along a line of text.
-fn straightened(points: &[PicPoint], constrain: bool) -> Vec<PicPoint> {
-    match (points, constrain) {
-        ([first, .., last], true) => vec![*first, PicPoint::new(last.x, first.y)],
-        _ => points.to_vec(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use domain::{
-        document::MAX_MARKS,
+        document::{MAX_MARKS, MAX_STROKE_POINTS},
         geometry::{PxRect, PxSize},
     };
 
@@ -866,5 +876,116 @@ mod tests {
             &shapes(&e)[0],
             Shape::Highlighter { stroke, .. } if stroke.points() == level
         ));
+    }
+
+    /// The points of the pen line that was drawn last.
+    fn pen_points(e: &Editing) -> Vec<PicPoint> {
+        match shapes(e).last() {
+            Some(Shape::Pen { stroke, .. } | Shape::Highlighter { stroke, .. }) => {
+                stroke.points().to_vec()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_pen_line_of_fifty_thousand_events_still_ends_where_the_pointer_is() {
+        let mut e = editing();
+        e.press(pt(20.0, 20.0), REACH);
+        for i in 0..50_000 {
+            let t = i as f32;
+            e.drag(
+                pt(
+                    200.0 + 150.0 * (t * 0.05).sin(),
+                    150.0 + 100.0 * (t * 0.031).cos(),
+                ),
+                false,
+            );
+        }
+        let end = pt(390.0, 290.0);
+        e.drag(end, false);
+        e.release();
+        let line = pen_points(&e);
+        assert_eq!(line.first(), Some(&pt(20.0, 20.0)));
+        assert_eq!(line.last(), Some(&end));
+        assert!(line.len() > 100 && line.len() <= MAX_STROKE_POINTS);
+        assert!(e.undo() && shapes(&e).is_empty());
+    }
+
+    #[test]
+    fn a_pen_line_that_is_too_long_for_a_stroke_goes_on_to_the_pointer() {
+        let mut e = editing();
+        e.press(pt(200.0, 150.0), REACH);
+        // A tangle of small loops that has far more turns than a stroke may keep.
+        for i in 0..30_000 {
+            let (t, reach) = (i as f32 * 0.9, 20.0 + (i % 400) as f32 * 0.5);
+            e.drag(
+                pt(200.0 + reach * t.cos(), 150.0 + 0.7 * reach * t.sin()),
+                false,
+            );
+        }
+        let end = pt(60.0, 40.0);
+        e.drag(end, false);
+        assert_eq!(pen_points(&e).last(), Some(&end));
+        assert!(pen_points(&e).len() <= MAX_STROKE_POINTS);
+        // And the line is still drawn from there.
+        e.drag(pt(300.0, 40.0), false);
+        e.release();
+        assert_eq!(pen_points(&e).last(), Some(&pt(300.0, 40.0)));
+    }
+
+    #[test]
+    fn a_pen_dragged_far_outside_the_picture_runs_along_its_edge() {
+        let mut e = editing();
+        e.press(pt(350.0, 250.0), REACH);
+        for i in 1..=650 {
+            e.drag(pt(350.0 + i as f32, 250.0 - i as f32), false);
+        }
+        e.release();
+        let line = pen_points(&e);
+        assert_eq!(line.last(), Some(&pt(400.0, 0.0)));
+        // The picture is 400 wide: from the first turn on, the line is on the right edge and does not cut
+        // across the picture to the corner.
+        assert!(line[1..].iter().all(|p| p.x == 400.0), "{line:?}");
+        assert!(line[1].y > 150.0, "{line:?}");
+    }
+
+    #[test]
+    fn only_the_pen_and_the_highlighter_collect_the_points_of_a_drag() {
+        for (tool, collects) in [
+            (Tool::Pen, true),
+            (Tool::Highlighter, true),
+            (Tool::Arrow, false),
+            (Tool::Frame, false),
+            (Tool::Cover, false),
+        ] {
+            let mut e = editing();
+            e.take(tool);
+            e.press(pt(20.0, 20.0), REACH);
+            for i in 0..1_000 {
+                e.drag(pt(20.0 + i as f32 * 0.3, 20.0 + i as f32 * 0.2), false);
+            }
+            let drawing = matches!(e.grip, Some(Grip::Drawing { .. }));
+            let collected = matches!(e.grip, Some(Grip::Drawing { line: Some(_), .. }));
+            assert!(drawing, "{tool:?}");
+            assert_eq!(collected, collects, "{tool:?}");
+            e.release();
+            assert_eq!(e.document().marks().len(), 1, "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn shift_can_come_and_go_in_the_middle_of_a_highlighter_line() {
+        let mut e = editing();
+        e.take(Tool::Highlighter);
+        e.press(pt(10.0, 50.0), REACH);
+        e.drag(pt(50.0, 60.0), false);
+        e.drag(pt(100.0, 70.0), true);
+        assert_eq!(pen_points(&e), [pt(10.0, 50.0), pt(100.0, 50.0)]);
+        e.drag(pt(120.0, 80.0), false);
+        e.release();
+        let line = pen_points(&e);
+        assert!(line.len() >= 3, "{line:?}");
+        assert_eq!(line.last(), Some(&pt(120.0, 80.0)));
     }
 }
