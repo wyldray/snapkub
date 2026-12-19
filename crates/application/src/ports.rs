@@ -86,6 +86,13 @@ pub struct TextReading {
     pub is_partial: bool,
 }
 
+impl TextReading {
+    /// A reader stops at this many lines and at this many characters. More than these did not come
+    /// from one.
+    pub const MOST_LINES: usize = 3_000;
+    pub const MOST_CHARACTERS: usize = 200_000;
+}
+
 pub trait TextReader {
     /// Reads the Thai and English text in a picture. A picture without text gives no lines.
     fn read(&self, picture: &Picture) -> Result<TextReading, PortError>;

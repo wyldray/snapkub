@@ -7,7 +7,7 @@
 use std::{
     ffi::OsString,
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitCode, Stdio},
@@ -41,15 +41,15 @@ use windows::{
     core::{HSTRING, w},
 };
 
-use crate::{error::Step, host::Waker, shell};
+use crate::{
+    error::{Step, told},
+    host::Waker,
+    pipe::{receive_png, send_png},
+    shell,
+};
 
-/// Starts the program as the file dialog. The picture comes in through the standard input, after
-/// its length in eight bytes, lowest first.
+/// Starts the program as the file dialog. The picture comes in through the standard input.
 pub const FLAG: &str = "--save";
-
-/// No picture the app can make is this large. More than this did not come from us.
-const LARGEST_PNG: u64 = 512 * 1024 * 1024;
-const LENGTH_BYTES: usize = size_of::<u64>();
 
 const SAVED: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -123,7 +123,7 @@ fn wait_for(child: &mut Child, png: &[u8]) -> Answer {
     // app dies. Only the length that goes first tells the other side that the picture is whole, so
     // a failure here comes back as that side's answer.
     if let Some(pipe) = child.stdin.take() {
-        let _ = send(pipe, png);
+        let _ = send_png(pipe, png);
     }
     match child.wait().ok().and_then(|status| status.code()) {
         Some(code) if code == i32::from(SAVED) => Answer::Saved,
@@ -149,7 +149,7 @@ pub fn run_dialog(words: Words) -> ExitCode {
 }
 
 fn dialog(words: Words) -> Result<bool, PortError> {
-    let png = told("receive the picture", receive(io::stdin().lock()))?;
+    let png = told("receive the picture", receive_png(io::stdin().lock()))?;
     let _com = Com::start()?;
     let dialog = Dialog::new()?;
     loop {
@@ -161,34 +161,6 @@ fn dialog(words: Words) -> Result<bool, PortError> {
         }
         shell::alert(words.title, words.cannot_write);
     }
-}
-
-fn send(mut to: impl Write, png: &[u8]) -> io::Result<()> {
-    to.write_all(&(png.len() as u64).to_le_bytes())?;
-    to.write_all(png)
-}
-
-/// The picture, only if exactly as much arrives as was announced. Half a picture must never be
-/// saved as if it were whole.
-fn receive(mut from: impl Read) -> io::Result<Vec<u8>> {
-    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    let refused = || io::Error::from(io::ErrorKind::InvalidData);
-    let mut length = [0; LENGTH_BYTES];
-    from.read_exact(&mut length)?;
-    let length = u64::from_le_bytes(length);
-    if length > LARGEST_PNG {
-        return Err(refused());
-    }
-    let room = usize::try_from(length).map_err(|_| refused())?;
-    let mut png = Vec::new();
-    png.try_reserve_exact(room).map_err(|_| refused())?;
-    from.by_ref().take(length).read_to_end(&mut png)?;
-    // Waits for the pipe to close, so anything that follows the picture is noticed.
-    let more = from.take(1).read(&mut [0])?;
-    if png.len() != room || more > 0 || !png.starts_with(&SIGNATURE) {
-        return Err(refused());
-    }
-    Ok(png)
 }
 
 /// Written beside and then renamed, so a full disk never leaves half a picture or ruins the one
@@ -282,14 +254,6 @@ fn file_name(t: &SYSTEMTIME) -> String {
     )
 }
 
-fn told<T>(what: &'static str, result: io::Result<T>) -> Result<T, PortError> {
-    // The error's own text may name a file, so only its number goes on.
-    result.map_err(|e| PortError::System {
-        what,
-        code: e.raw_os_error().unwrap_or(-1),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,50 +270,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(file_name(&t), "SnapKub 2026-01-09 08.05.03.png");
-    }
-
-    const PNG: [u8; 10] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2];
-
-    fn sent(png: &[u8]) -> Vec<u8> {
-        let mut pipe = Vec::new();
-        send(&mut pipe, png).unwrap();
-        pipe
-    }
-
-    #[test]
-    fn a_picture_arrives_as_it_was_sent_and_only_a_png_is_taken() {
-        assert_eq!(receive(&sent(&PNG)[..]).unwrap(), PNG);
-        assert!(receive(&sent(b"MZ")[..]).is_err());
-        assert!(receive(&sent(b"")[..]).is_err());
-    }
-
-    #[test]
-    fn a_picture_that_stops_halfway_is_refused_wherever_it_stops() {
-        let whole = sent(&PNG);
-        for end in 0..whole.len() {
-            assert!(receive(&whole[..end]).is_err(), "cut off after {end}");
-        }
-    }
-
-    #[test]
-    fn more_bytes_than_announced_are_refused() {
-        let mut longer = sent(&PNG);
-        longer.push(3);
-        assert!(receive(&longer[..]).is_err());
-    }
-
-    #[test]
-    fn a_length_beyond_the_limit_is_refused_before_anything_is_read() {
-        struct Untouched;
-        impl Read for Untouched {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::ErrorKind::Other.into())
-            }
-        }
-        for length in [LARGEST_PNG + 1, u64::MAX] {
-            let refused = receive(length.to_le_bytes().chain(Untouched)).unwrap_err();
-            assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
-        }
     }
 
     #[test]

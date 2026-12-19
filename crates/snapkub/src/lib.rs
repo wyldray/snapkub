@@ -17,11 +17,12 @@ mod settings_window;
 use std::{process::ExitCode, sync::Arc};
 
 use application::ports::ScreenSource;
+use ocr::OpenThaiReader;
 use platform::{
     event_loop,
     host::greet_running_copy,
     instance::{OnlyOne, trust_only_windows_libraries},
-    save, shell,
+    reading, save, shell,
 };
 use ui::strings;
 
@@ -31,11 +32,15 @@ use crate::app::App;
 /// runs under each `name`.
 pub fn run(source: Arc<dyn ScreenSource>, name: &str) -> ExitCode {
     trust_only_windows_libraries();
-    if std::env::args_os().nth(1).is_some_and(|a| a == save::FLAG) {
+    let flag = std::env::args_os().nth(1).unwrap_or_default();
+    if flag == save::FLAG {
         return save::run_dialog(save::Words {
             title: strings::APP,
             cannot_write: strings::notice::PLACE_FAILED,
         });
+    }
+    if flag == reading::FLAG {
+        return reading::run(&OpenThaiReader::default());
     }
     let Some(_only) = OnlyOne::claim(name) else {
         greet_running_copy();

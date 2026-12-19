@@ -34,7 +34,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-use crate::error::Step;
+use crate::error::{Step, told};
 
 /// Nothing is inherited from the temp folder. Whoever owns a file may do anything with it, and
 /// nobody else is named. The same holds for every file made inside.
@@ -402,14 +402,6 @@ fn make_private(folder: &Path) -> Result<(), PortError> {
         LocalFree(Some(HLOCAL(rights.0)));
         made.step("make the set folder")
     }
-}
-
-fn told<T>(what: &'static str, result: io::Result<T>) -> Result<T, PortError> {
-    // The error's own text may name the file, so only its number goes on.
-    result.map_err(|e| PortError::System {
-        what,
-        code: e.raw_os_error().unwrap_or(-1),
-    })
 }
 
 #[cfg(test)]

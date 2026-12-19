@@ -1,0 +1,488 @@
+//! Reads the text in a picture.
+//!
+//! The reading runs in a process of its own, which is this same program started with `FLAG`. The
+//! models and all the memory they work in are gone the moment it ends, and whatever a picture may
+//! do to the reader, it cannot do to the app. Windows holds that process to the limits below.
+
+use std::{
+    ffi::OsStr,
+    io::{self, Read, Write},
+    os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
+    path::PathBuf,
+    process::{Child, Command, ExitCode, Stdio},
+    sync::{
+        Arc,
+        mpsc::{Receiver, TryRecvError, channel},
+    },
+    thread,
+    time::Duration,
+};
+
+use application::ports::{PictureCodec, PortError, TextLine, TextReader, TextReading};
+use domain::geometry::PxRect;
+use windows::Win32::{
+    Foundation::HANDLE,
+    System::{
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_LIMIT_PROCESS_TIME,
+            JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        },
+        Threading::BELOW_NORMAL_PRIORITY_CLASS,
+    },
+};
+
+use crate::{
+    codec::PngCodec,
+    error::{Step, told},
+    host::Waker,
+    pipe::{receive_png, send_png},
+};
+
+/// Starts the program as the reader. The picture comes in through the standard input, and the text
+/// goes out through the standard output.
+pub const FLAG: &str = "--read-text";
+
+/// The largest picture needs 400 MB for itself and the reader some 60 MB more.
+const MOST_MEMORY: usize = 1024 * 1024 * 1024;
+/// Time on the processor. A large screen full of text takes ten seconds. Whoever does not want to
+/// wait closes the panel, which ends the reading at once.
+const MOST_WORK: Duration = Duration::from_secs(120);
+/// No answer is longer: every character takes four bytes at most, and a line twenty more.
+const LONGEST_ANSWER: usize = 1024 * 1024;
+/// The network library takes settings from the environment under such names. Nobody who starts the
+/// app should be able to change how it reads.
+const LIBRARY_SETTINGS: &str = "TRACT_";
+
+/// Reads one picture at a time, without holding anything up.
+pub struct Reader {
+    waker: Waker,
+    /// This program, unless a test wants another one.
+    program: Option<PathBuf>,
+    running: Option<Running>,
+}
+
+struct Running {
+    answer: Receiver<Option<TextReading>>,
+    /// The process ends with it.
+    _job: Job,
+}
+
+impl Reader {
+    /// `waker` is told when there is an answer.
+    pub fn new(waker: Waker) -> Self {
+        Self {
+            waker,
+            program: None,
+            running: None,
+        }
+    }
+
+    pub fn with_program(self, program: PathBuf) -> Self {
+        Self {
+            program: Some(program),
+            ..self
+        }
+    }
+
+    pub fn is_reading(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Whatever is being read at the moment is given up.
+    pub fn read(&mut self, png: Arc<[u8]>) -> Result<(), PortError> {
+        self.stop();
+        let program = match &self.program {
+            Some(program) => program.clone(),
+            None => told("find the program", std::env::current_exe())?,
+        };
+        let mut command = Command::new(program);
+        command.arg(FLAG);
+        self.running = Some(start(command, png, self.waker)?);
+        Ok(())
+    }
+
+    /// Nobody wants to know any more.
+    pub fn stop(&mut self) {
+        self.running = None;
+    }
+
+    /// What the picture says, once. `None` inside means that it could not be read.
+    pub fn answer(&mut self) -> Option<Option<TextReading>> {
+        let answer = match self.running.as_ref()?.answer.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        self.running = None;
+        Some(answer)
+    }
+}
+
+fn start(mut command: Command, png: Arc<[u8]>, waker: Waker) -> Result<Running, PortError> {
+    for (name, _) in std::env::vars_os() {
+        if is_library_setting(&name) {
+            command.env_remove(name);
+        }
+    }
+    let job = Job::new()?;
+    let child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        // People go on working while it reads.
+        .creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0)
+        .spawn();
+    let mut child = told("start the reader", child)?;
+    // It waits for its picture, so it has done nothing yet when the limits begin to hold.
+    if let Err(e) = job.take_in(&child) {
+        let _ = child.kill();
+        return Err(e);
+    }
+    let (send, answer) = channel();
+    let worker = thread::Builder::new()
+        .name("read".to_owned())
+        .spawn(move || {
+            let _ = send.send(wait_for(child, png));
+            waker.wake();
+        });
+    told("wait for the reader", worker)?;
+    Ok(Running { answer, _job: job })
+}
+
+fn is_library_setting(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.get(..LIBRARY_SETTINGS.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(LIBRARY_SETTINGS))
+}
+
+fn wait_for(mut child: Child, png: Arc<[u8]>) -> Option<TextReading> {
+    // The pipe closes after this whether the writing worked or not. A reader that did not get all
+    // of the picture ends without an answer.
+    if let Some(pipe) = child.stdin.take() {
+        let _ = send_png(pipe, &png);
+    }
+    drop(png);
+    let mut answer = Vec::new();
+    let most = LONGEST_ANSWER as u64 + 1;
+    let arrived = child
+        .stdout
+        .take()
+        .map(|pipe| pipe.take(most).read_to_end(&mut answer));
+    if answer.len() > LONGEST_ANSWER {
+        let _ = child.kill();
+    }
+    let ended = child.wait().is_ok_and(|status| status.success());
+    if !ended || !matches!(arrived, Some(Ok(_))) {
+        return None;
+    }
+    unpacked(&answer)
+}
+
+/// The whole life of the process that `FLAG` starts.
+pub fn run(reader: &impl TextReader) -> ExitCode {
+    match read_one(reader) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn read_one(reader: &impl TextReader) -> Result<(), PortError> {
+    let png = told("receive the picture", receive_png(io::stdin().lock()))?;
+    let picture = PngCodec.decode(&png)?;
+    // Reading needs room, and the picture is there twice now.
+    drop(png);
+    let reading = reader.read(&picture)?;
+    let mut out = io::stdout().lock();
+    let sent = out.write_all(&packed(&reading)).and_then(|()| out.flush());
+    told("hand over the text", sent)
+}
+
+/// A process in it ends with it, and never takes more than the limits allow.
+struct Job(OwnedHandle);
+
+impl Job {
+    fn new() -> Result<Self, PortError> {
+        let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+            BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
+                // In steps of 100 nanoseconds.
+                PerProcessUserTimeLimit: MOST_WORK.as_millis() as i64 * 10_000,
+                LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                    | JOB_OBJECT_LIMIT_PROCESS_TIME
+                    | JOB_OBJECT_LIMIT_PROCESS_MEMORY
+                    // It has no reason to start anything.
+                    | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                    // After a crash nobody asks people about it, and no report with a part of
+                    // their screen in it is made.
+                    | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+                ActiveProcessLimit: 1,
+                ..Default::default()
+            },
+            ProcessMemoryLimit: MOST_MEMORY,
+            ..Default::default()
+        };
+        // SAFETY: the new handle has no other owner, and the limits outlive the call that reads
+        // them and have the size that is given.
+        unsafe {
+            let job = CreateJobObjectW(None, None).step("make a job")?;
+            let job = OwnedHandle::from_raw_handle(job.0);
+            SetInformationJobObject(
+                HANDLE(job.as_raw_handle()),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )
+            .step("set the limits of a job")?;
+            Ok(Self(job))
+        }
+    }
+
+    fn take_in(&self, child: &Child) -> Result<(), PortError> {
+        // SAFETY: both handles are open for as long as they are borrowed.
+        unsafe {
+            AssignProcessToJobObject(
+                HANDLE(self.0.as_raw_handle()),
+                HANDLE(child.as_raw_handle()),
+            )
+        }
+        .step("put the reader into its job")
+    }
+}
+
+// What goes through the pipe, all numbers in four bytes, lowest first: whether something is missing,
+// how many lines there are, and for each its place, the length of its text, and the text.
+
+fn packed(reading: &TextReading) -> Vec<u8> {
+    let mut out = Vec::new();
+    let head = [i32::from(reading.is_partial), reading.lines.len() as i32];
+    out.extend(head.iter().flat_map(|n| n.to_le_bytes()));
+    for TextLine { place, text } in &reading.lines {
+        let head = [place.x, place.y, place.w, place.h, text.len() as i32];
+        out.extend(head.iter().flat_map(|n| n.to_le_bytes()));
+        out.extend(text.as_bytes());
+    }
+    out
+}
+
+/// Nothing at all if this is not exactly one answer within the limits.
+fn unpacked(answer: &[u8]) -> Option<TextReading> {
+    let mut rest = Rest(answer);
+    let is_partial = rest.number()? != 0;
+    let count = rest.length()?;
+    if count > TextReading::MOST_LINES {
+        return None;
+    }
+    let mut left = TextReading::MOST_CHARACTERS;
+    let mut lines = Vec::new();
+    for _ in 0..count {
+        let [x, y, w, h] = [
+            rest.number()?,
+            rest.number()?,
+            rest.number()?,
+            rest.number()?,
+        ];
+        let length = rest.length()?;
+        let text = str::from_utf8(rest.bytes(length)?).ok()?;
+        left = left.checked_sub(text.chars().count())?;
+        lines.push(TextLine {
+            place: PxRect::new(x, y, w, h),
+            text: text.to_owned(),
+        });
+    }
+    rest.0
+        .is_empty()
+        .then_some(TextReading { lines, is_partial })
+}
+
+/// What has not been looked at yet.
+struct Rest<'a>(&'a [u8]);
+
+impl<'a> Rest<'a> {
+    fn bytes(&mut self, count: usize) -> Option<&'a [u8]> {
+        let (bytes, rest) = self.0.split_at_checked(count)?;
+        self.0 = rest;
+        Some(bytes)
+    }
+
+    fn number(&mut self) -> Option<i32> {
+        let (bytes, rest) = self.0.split_first_chunk()?;
+        self.0 = rest;
+        Some(i32::from_le_bytes(*bytes))
+    }
+
+    fn length(&mut self) -> Option<usize> {
+        usize::try_from(self.number()?).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::host::Host;
+
+    fn line(place: PxRect, text: &str) -> TextLine {
+        TextLine {
+            place,
+            text: text.to_owned(),
+        }
+    }
+
+    fn reading() -> TextReading {
+        TextReading {
+            lines: vec![
+                line(PxRect::new(1, 2, 300, 40), "ยอดขาย 12,500 บาท"),
+                line(PxRect::new(0, 0, 0, 0), ""),
+                line(PxRect::new(-5, 60, 7, 8), "👨\u{200D}👩\u{200D}👧 ok"),
+            ],
+            is_partial: true,
+        }
+    }
+
+    #[test]
+    fn an_answer_arrives_as_it_was_given() {
+        for reading in [reading(), TextReading::default()] {
+            assert!(unpacked(&packed(&reading)) == Some(reading));
+        }
+    }
+
+    #[test]
+    fn an_answer_that_stops_halfway_or_goes_on_is_refused() {
+        let whole = packed(&reading());
+        for end in 0..whole.len() {
+            assert!(unpacked(&whole[..end]).is_none(), "cut off after {end}");
+        }
+        let longer = [whole.as_slice(), &[0]].concat();
+        assert!(unpacked(&longer).is_none());
+    }
+
+    #[test]
+    fn counts_and_lengths_that_cannot_be_true_are_refused() {
+        let numbers = |n: &[i32]| -> Vec<u8> { n.iter().flat_map(|n| n.to_le_bytes()).collect() };
+        for count in [
+            -1,
+            1,
+            TextReading::MOST_LINES as i32 + 1,
+            i32::MAX,
+            i32::MIN,
+        ] {
+            assert!(unpacked(&numbers(&[0, count])).is_none(), "{count} lines");
+        }
+        for length in [-1, 5, i32::MAX, i32::MIN] {
+            let answer = [numbers(&[0, 1, 0, 0, 1, 1, length]), b"four".to_vec()].concat();
+            assert!(unpacked(&answer).is_none(), "{length} bytes");
+        }
+        let not_text = [numbers(&[0, 1, 0, 0, 1, 1, 2]), vec![0xC3, 0x28]].concat();
+        assert!(unpacked(&not_text).is_none());
+    }
+
+    #[test]
+    fn the_longest_answer_fits_and_a_longer_one_is_refused() {
+        // The most bytes for a character, spread over as many lines as there can be.
+        let each = TextReading::MOST_CHARACTERS / TextReading::MOST_LINES;
+        let text = "😀".repeat(each);
+        let mut most = TextReading {
+            lines: vec![line(PxRect::default(), &text); TextReading::MOST_LINES],
+            is_partial: false,
+        };
+        let packed_most = packed(&most);
+        assert!(packed_most.len() <= LONGEST_ANSWER);
+        assert!(unpacked(&packed_most).is_some());
+        most.lines[0].text = "a".repeat(each + TextReading::MOST_CHARACTERS % each + 2000);
+        assert!(unpacked(&packed(&most)).is_none());
+        most.lines = vec![line(PxRect::default(), ""); TextReading::MOST_LINES + 1];
+        assert!(unpacked(&packed(&most)).is_none());
+    }
+
+    #[test]
+    fn only_settings_of_the_library_are_kept_from_the_reader() {
+        for name in ["TRACT_X", "tract_linalg"] {
+            assert!(is_library_setting(OsStr::new(name)), "{name}");
+        }
+        for name in ["PATH", "TRACT", "ก", "TRAกT_"] {
+            assert!(!is_library_setting(OsStr::new(name)), "{name}");
+        }
+    }
+
+    /// A program of Windows in place of the reader.
+    fn reader_that(does: &str) -> Reader {
+        let host = Host::new().unwrap();
+        let mut command = Command::new("cmd.exe");
+        command.args(["/d", "/c", does]);
+        let mut reader = Reader::new(host.waker());
+        reader.running = Some(start(command, Arc::from(*b"png"), host.waker()).unwrap());
+        reader
+    }
+
+    fn answer_of(reader: &mut Reader) -> Option<TextReading> {
+        let since = Instant::now();
+        loop {
+            if let Some(answer) = reader.answer() {
+                return answer;
+            }
+            assert!(since.elapsed() < Duration::from_secs(20), "no answer");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_reader_that_fails_or_talks_nonsense_gives_no_text() {
+        for does in ["exit 1", "exit 0", "echo hello", "echo hello& exit 3"] {
+            let mut reader = reader_that(does);
+            assert!(answer_of(&mut reader).is_none(), "{does}");
+            assert!(!reader.is_reading());
+            // An answer comes only once.
+            assert!(reader.answer().is_none());
+        }
+    }
+
+    #[test]
+    fn a_reader_that_never_stops_talking_is_not_listened_to_for_ever() {
+        let mut reader =
+            reader_that("for /l %i in (0,0,1) do @echo on and on and on and on and on");
+        assert!(answer_of(&mut reader).is_none());
+    }
+
+    #[test]
+    fn giving_up_ends_the_process_at_once() {
+        let job = Job::new().unwrap();
+        // It waits for a word that never comes.
+        let mut child = Command::new("cmd.exe")
+            .args(["/d", "/c", "set /p word="])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        job.take_in(&child).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert!(child.try_wait().unwrap().is_none());
+        let since = Instant::now();
+        drop(job);
+        child.wait().unwrap();
+        assert!(since.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn the_reader_cannot_start_anything() {
+        let job = Job::new().unwrap();
+        // It starts the second one only after a word, so that the job holds by then.
+        let mut child = Command::new("cmd.exe")
+            .args(["/d", "/c", "set /p word=& cmd.exe /d /c exit 0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        job.take_in(&child).unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(b"go\r\n").unwrap();
+        drop(pipe);
+        assert!(!child.wait().unwrap().success());
+    }
+}
