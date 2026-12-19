@@ -17,14 +17,16 @@ const TWIPS_PER_CSS_PIXEL: u64 = 15;
 /// Upper bounds on the fixed text around one picture. A guess that is too high only wastes a few
 /// bytes, one that is too low makes the buffer grow, so these are generous.
 const RTF_PICTURE_OVERHEAD: usize = 160;
-const RTF_HEADING_OVERHEAD: usize = 24;
+const RTF_HEADING_OVERHEAD: usize = RTF_HEADING_OPEN.len() + RTF_HEADING_CLOSE.len();
 const HTML_PICTURE_OVERHEAD: usize = 200;
-const HTML_HEADING_OVERHEAD: usize = 16;
+const HTML_HEADING_OVERHEAD: usize = HTML_HEADING_OPEN.len() + HTML_HEADING_CLOSE.len();
 
 const RTF_OPEN: &[u8] = b"{\\rtf1\\ansi\\uc1\n";
 const RTF_CLOSE: &[u8] = b"}";
-const RTF_HEADING_OPEN: &[u8] = b"\\pard\\b ";
-const RTF_HEADING_CLOSE: &[u8] = b"\\b0\\par\n";
+/// Stays on the same page as its picture (`keepn`). Word keeps a weight of its own for Thai and
+/// other complex scripts (`ab`).
+const RTF_HEADING_OPEN: &[u8] = b"\\pard\\keepn\\b\\ab ";
+const RTF_HEADING_CLOSE: &[u8] = b"\\b0\\ab0\\par\n";
 const RTF_PICTURE_OPEN: &[u8] = b"\\pard{\\pict\\pngblip";
 const RTF_PICTURE_CLOSE: &[u8] = b"}\\par\n";
 
@@ -40,6 +42,9 @@ const HTML_OFFSET_DIGITS: usize = 10;
 const HTML_LINE_END: &[u8] = b"\r\n";
 const HTML_OPEN: &[u8] = b"<html><body>\r\n<!--StartFragment-->";
 const HTML_CLOSE: &[u8] = b"<!--EndFragment-->\r\n</body></html>";
+/// Stays on the same page as its picture.
+const HTML_HEADING_OPEN: &[u8] = b"<p style=\"page-break-after:avoid\"><b>";
+const HTML_HEADING_CLOSE: &[u8] = b"</b></p>";
 const HTML_IMAGE_SOURCE: &[u8] = b"<p><img src=\"data:image/png;base64,";
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -298,9 +303,9 @@ fn push_rtf_number(out: &mut Vec<u8>, word: &[u8], value: u64) {
 fn push_html_part(out: &mut Vec<u8>, part: &Part<'_>) {
     let alt = part.heading.as_deref().unwrap_or_default();
     if let Some(heading) = &part.heading {
-        out.extend_from_slice(b"<p>");
+        out.extend_from_slice(HTML_HEADING_OPEN);
         out.extend_from_slice(heading);
-        out.extend_from_slice(b"</p>");
+        out.extend_from_slice(HTML_HEADING_CLOSE);
     }
     out.extend_from_slice(HTML_IMAGE_SOURCE);
     push_base64(out, part.png);
@@ -801,7 +806,7 @@ mod tests {
         assert!(before.ends_with(b"<!--StartFragment-->"));
         assert!(out[h.end_fragment..].starts_with(b"<!--EndFragment-->"));
         let fragment = &out[h.start_fragment..h.end_fragment];
-        assert!(fragment.starts_with(b"<p>") && fragment.ends_with(b"</p>"));
+        assert!(fragment.starts_with(b"<p") && fragment.ends_with(b"</p>"));
         // Thai takes three bytes a letter, so offsets counted in letters would land elsewhere.
         assert!(fragment.len() > fragment.iter().filter(|b| b.is_ascii()).count());
     }
@@ -822,7 +827,7 @@ mod tests {
         assert_eq!(coded.len(), 2);
         assert_eq!(unbase64(coded[0]), a);
         assert_eq!(unbase64(coded[1]), b);
-        assert!(fragment.contains("<p>ขั้นที่ 1</p>"));
+        assert!(fragment.contains("<b>ขั้นที่ 1</b></p>"));
         assert!(!fragment.contains("ขั้นที่ 2"));
         assert!(fragment.contains("width=\"300\" height=\"200\""));
     }
@@ -831,15 +836,15 @@ mod tests {
     fn html_text_is_escaped_everywhere_it_appears() {
         let png = [1];
         let items = [item(Some(1), &png, 4, 4)];
-        let out = html(&items, &|_| "<b>\"a\" & 'b'</b>\n".to_owned(), PAGE).unwrap();
+        let out = html(&items, &|_| "<i>\"a\" & 'b'</i>\n".to_owned(), PAGE).unwrap();
         let text = String::from_utf8(out).unwrap();
-        let escaped = "&lt;b&gt;&quot;a&quot; &amp; &#39;b&#39;&lt;/b&gt; ";
+        let escaped = "&lt;i&gt;&quot;a&quot; &amp; &#39;b&#39;&lt;/i&gt; ";
         assert_eq!(
             text.matches(escaped).count(),
             2,
             "once as a line, once as alt"
         );
-        assert!(!text.contains("<b>"));
+        assert!(!text.contains("<i>"));
     }
 
     #[test]
