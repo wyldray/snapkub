@@ -31,6 +31,28 @@ impl std::fmt::Debug for Reading {
     }
 }
 
+impl Reading {
+    /// The reading of a line from those of its pieces, each with whether a space goes in front of
+    /// it. The confidence is the mean over all characters, as it is for a line read whole.
+    pub fn joined<'a>(pieces: impl IntoIterator<Item = (bool, &'a Self)>) -> Self {
+        let mut text = String::new();
+        let (mut total, mut count) = (0.0f32, 0usize);
+        for (after_space, piece) in pieces {
+            if after_space {
+                text.push(' ');
+            }
+            text.push_str(&piece.text);
+            let characters = piece.text.chars().count();
+            total += piece.confidence * characters as f32;
+            count += characters;
+        }
+        Self {
+            text,
+            confidence: total / count.max(1) as f32,
+        }
+    }
+}
+
 pub struct Reader {
     network: Network,
 }
@@ -210,6 +232,23 @@ mod tests {
             decode(&frames(&classes), &dictionary).text.chars().count(),
             MAX_LINE_CHARACTERS
         );
+    }
+
+    #[test]
+    fn pieces_are_joined_with_a_space_only_where_one_was_cut() {
+        let piece = |text: &str, confidence| Reading {
+            text: text.to_owned(),
+            confidence,
+        };
+        let pieces = [piece("one two", 0.9), piece("three", 0.5), piece("", 0.0)];
+        let spaces = [false, true, false];
+        let whole = Reading::joined(spaces.into_iter().zip(&pieces));
+        assert_eq!(whole.text, "one two three");
+        // Seven characters at 0.9 and five at 0.5. The empty piece does not count.
+        assert!((whole.confidence - 8.8 / 12.0).abs() < 1e-6);
+        let thai = Reading::joined([(false, &piece("ภา", 0.8)), (false, &piece("พ", 0.8))]);
+        assert_eq!(thai.text, "ภาพ");
+        assert_eq!(Reading::joined([]).confidence, 0.0);
     }
 
     #[test]
