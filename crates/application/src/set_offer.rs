@@ -6,6 +6,9 @@
 //! apart and in order, and as one joined picture for programs that take only one. With the joined
 //! switch on, only the joined picture is offered. One picture alone is offered as itself.
 //!
+//! When the joined picture would be too large, the pictures in it are made smaller together. The
+//! formats that hold them apart always keep them at full size.
+//!
 //! A picture that cannot be read is left out and the rest still paste. Which steps were left out
 //! can be asked afterwards, so the app can tell people.
 
@@ -13,8 +16,9 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use domain::{
     geometry::PxSize,
-    picture::Picture,
+    picture::{MAX_PIXELS, Picture},
     picture_set::{PictureItem, PictureSet},
+    scaling::scaled,
     stack::{self, Canvas, Metrics, Place},
 };
 
@@ -51,7 +55,9 @@ pub struct SetOffer {
     /// The words before a picture, made from its step number.
     heading: Box<dyn Fn(usize) -> String>,
     formats: &'static [Format],
-    /// Step numbers, counted from one, that could not be read in some format so far.
+    /// The joined picture never has more pixels than this.
+    most_pixels: usize,
+    /// Step numbers, counted from one, that could not be pasted in some format so far.
     left_out: RefCell<BTreeSet<usize>>,
 }
 
@@ -80,12 +86,13 @@ impl SetOffer {
             dpi,
             heading: Box::new(heading),
             formats,
+            most_pixels: MAX_PIXELS,
             left_out: RefCell::default(),
         })
     }
 
-    /// The steps that could not be read when a program asked for some format, in order. It grows
-    /// as programs ask, so look again after a paste.
+    /// The steps that were missing when a program asked for some format, in order. It grows as
+    /// programs ask, so look again after a paste.
     pub fn left_out(&self) -> Vec<usize> {
         self.left_out.borrow().iter().copied().collect()
     }
@@ -174,6 +181,11 @@ impl SetOffer {
     fn joined(&self) -> Result<Picture, PortError> {
         let mut skipped = BTreeSet::new();
         let result = self.join_without(&mut skipped);
+        if result.is_err() {
+            // Nothing is pasted, and people should hear that. It takes a computer that is out of
+            // memory, or a set without a single readable picture.
+            skipped.extend(1..=self.set.len());
+        }
         self.note_left_out(skipped);
         result
     }
@@ -201,15 +213,15 @@ impl SetOffer {
         }
     }
 
-    /// Plans from the sizes the set knows, so a result that is too large is refused before any
-    /// picture is read.
+    /// Plans from the sizes the set knows, so the memory for the whole result is reserved before
+    /// any picture is read.
     fn draw(&self, steps: &[(usize, PictureItem)]) -> Result<Drawn, PortError> {
         let metrics = Metrics::new(self.dpi, self.set.steps_on())?;
         let sizes: Vec<PxSize> = steps.iter().map(|(_, item)| item.size).collect();
-        let layout = stack::plan(&sizes, metrics)?;
+        let layout = stack::plan_to_fit(&sizes, metrics, self.most_pixels)?;
         let mut canvas = layout.canvas()?;
         for ((number, item), place) in steps.iter().zip(layout.places()) {
-            let Some(picture) = self.read_picture(*item) else {
+            let Some(picture) = self.read_at_size(*item, place.picture.size()) else {
                 return Ok(Drawn::Unreadable(*number));
             };
             // Gone again before the next one is read.
@@ -230,6 +242,12 @@ impl SetOffer {
         if let Ok(badge) = self.badge.badge(number, side) {
             let _ = canvas.put_badge(place, &badge);
         }
+    }
+
+    /// The picture of an item at the size it has in the joined picture. The original is gone again
+    /// when this returns.
+    fn read_at_size(&self, item: PictureItem, size: PxSize) -> Option<Picture> {
+        scaled(&self.read_picture(item)?, size).ok()
     }
 
     /// The picture of an item, if its file can be read and holds a picture of the size the set
@@ -565,29 +583,71 @@ mod tests {
         assert_eq!(r.offer.left_out(), [1, 2, 3]);
     }
 
-    #[test]
-    fn a_joined_picture_above_the_pixel_cap_is_refused_before_anything_is_read() {
-        let memory = Rc::new(Memory::default());
+    /// A set of three wide pictures, each of one colour, whose joined picture has to make do with
+    /// fewer pixels than it needs at full size.
+    fn crowded() -> Rig {
+        const WIDE: PxSize = PxSize::new(200, 100);
+        let mut r = rig(3, false, true);
         let mut set = PictureSet::new();
-        for _ in 0..2 {
-            set.add(PxSize::new(10_000, 6_000)).unwrap();
+        r.ids.clear();
+        for n in 1..=3 {
+            let id = set.add(WIDE).unwrap();
+            let picture = Picture::new(WIDE, vec![colour(n); 200 * 100]).unwrap();
+            r.memory.keep(id, &plain_png(&picture)).unwrap();
+            r.ids.push(id);
         }
-        let offer = SetOffer::new(
-            set,
-            memory.clone(),
-            Rc::new(Plain::default()),
-            Rc::new(Stamps::default()),
-            DPI,
-            |n| n.to_string(),
-        );
+        let offer = Rc::get_mut(&mut r.offer).unwrap();
+        offer.set = set;
+        offer.most_pixels = 60_000;
+        r
+    }
+
+    #[test]
+    fn a_joined_picture_that_would_be_too_large_holds_every_picture_smaller() {
+        let r = crowded();
+        let joined = bitmap(&r);
+        let area = joined.size().area().unwrap();
+        assert!((58_000..=60_000).contains(&area), "{area}");
+        let metrics = Metrics::new(DPI, true).unwrap();
+        let wide = [PxSize::new(200, 100); 3];
+        let layout = stack::plan_to_fit(&wide, metrics, 60_000).unwrap();
+        assert_eq!(joined.size(), layout.size());
+        for (n, place) in (1..).zip(layout.places()) {
+            let (frame, inside) = (place.frame, place.picture);
+            assert!(inside.w < 200 && inside.h < 100);
+            for (x, y) in [(0, 0), (inside.w - 1, inside.h - 1)] {
+                assert_eq!(at(&joined, inside.x + x, inside.y + y), colour(n));
+            }
+            assert_eq!(at(&joined, frame.x, frame.y), LINE);
+            let badge = place.badge.unwrap();
+            assert_eq!(at(&joined, badge.x + 1, badge.y + 1), badge_colour(n));
+        }
+        // The numbers are as large as ever.
+        assert_eq!(*r.stamps.asked.borrow(), [(1, 34), (2, 34), (3, 34)]);
+        assert!(r.offer.left_out().is_empty());
+        assert_eq!(r.codec.most.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_formats_that_hold_pictures_apart_keep_them_at_full_size() {
+        let r = crowded();
+        let rich = text(&r, Format::Rich);
+        assert_eq!(rich.matches("\\picw200\\pich100").count(), 3);
+    }
+
+    #[test]
+    fn when_the_joined_picture_cannot_be_made_at_all_every_step_is_reported() {
+        let mut r = rig(3, false, true);
+        // Not even the white space fits.
+        Rc::get_mut(&mut r.offer).unwrap().most_pixels = 100;
         for format in [Format::Png, Format::Bitmap] {
             assert_eq!(
-                offer.render(format).unwrap_err(),
+                r.offer.render(format).unwrap_err(),
                 PortError::Stack(StackError::TooLarge)
             );
         }
-        assert_eq!(memory.reads.get(), 0);
-        assert!(offer.left_out().is_empty());
+        assert_eq!(r.memory.reads.get(), 0);
+        assert_eq!(r.offer.left_out(), [1, 2, 3]);
     }
 
     #[test]
