@@ -49,6 +49,15 @@ pub mod card {
     }
 }
 
+pub mod pin {
+    pub const SHRINK: &str = "ย่อ";
+    pub const GROW: &str = "ขยาย";
+    pub const EDIT: &str = "แก้ไข";
+    pub const COPY: &str = "คัดลอก";
+    pub const COPIED: &str = "คัดลอกแล้ว";
+    pub const UNPIN: &str = "เลิกปัก";
+}
+
 pub mod set {
     /// The line before each picture in a document.
     pub fn heading(step: usize) -> String {
@@ -62,6 +71,10 @@ pub mod notice {
     pub const NOT_KEPT: &str = "เก็บภาพนี้เข้าชุดไม่ได้ จึงคัดลอกแยกให้ ดูว่าที่ว่างในเครื่องเหลือพอไหม";
     pub const SAVE_FAILED: &str = "เปิดหน้าเซฟไม่ได้ ลองกดเซฟอีกครั้ง";
     pub const PLACE_FAILED: &str = "เซฟไว้ที่นี่ไม่ได้ ลองเลือกที่อื่น";
+
+    pub const COPY_FAILED: &str = "คัดลอกไม่ได้ เพราะแอปอื่นใช้คลิปบอร์ดอยู่ ลองกดอีกครั้ง";
+    pub const TOO_MANY_PINS: &str = "ปักครบ 20 ภาพแล้ว เลิกปักบางภาพก่อน";
+    pub const PIN_FAILED: &str = "ปักภาพไม่ได้ ลองอีกครั้ง";
 
     pub fn left_out(steps: &[usize]) -> String {
         let steps: Vec<_> = steps.iter().map(usize::to_string).collect();

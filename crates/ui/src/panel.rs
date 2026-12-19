@@ -2,7 +2,11 @@
 //! What is on it comes from a `View`. Its shadow is a window of its own that clicks fall through,
 //! so nothing next to a panel ever becomes hard to reach.
 
-use std::{ops::RangeInclusive, rc::Rc, time::Instant};
+use std::{
+    ops::RangeInclusive,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use application::ports::PortError;
 use domain::{
@@ -22,12 +26,17 @@ use crate::{
     inbox::{Inbox, Input, KeyPress},
     layer::{Deaf, Layer, Nature},
     painter::Painter,
+    surface::Surface,
     theme::{Skin, Theme, corner},
     tip::{self, Tip},
 };
 
 /// A press on something that can be carried becomes a carry after this many design units.
 const CARRY_FROM: f32 = 6.0;
+
+/// While a panel is carried, its glass keeps up as long as a look at what is behind is this quick.
+/// The glass of larger ones catches up when they are put down, so that they never lag.
+const QUICK_LOOK: Duration = Duration::from_millis(10);
 
 /// What a panel shows and what can be done on it.
 pub trait View {
@@ -46,6 +55,16 @@ pub trait View {
     fn can_drag(&self, _: DipPoint) -> bool {
         false
     }
+    /// The part of the glass that `dress` covers completely, so nobody has to pour it.
+    fn covered(&self, _: Scale) -> PxRect {
+        PxRect::default()
+    }
+    /// There is nothing to draw on top of what `dress` did.
+    fn is_finished(&self) -> bool {
+        false
+    }
+    /// The panel now stands on a screen with this scale.
+    fn rescale(&mut self, _: Scale) {}
     fn glass(&self) -> Glass {
         Glass::PANEL
     }
@@ -135,6 +154,15 @@ pub enum PanelEvent<C> {
     Left,
 }
 
+/// When a panel gets the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keyboard {
+    AtOnce,
+    /// It comes up quietly, so people can go on with what they were doing.
+    WhenClicked,
+    Never,
+}
+
 /// Where a panel goes and how it behaves there.
 #[derive(Clone, Copy, Debug)]
 pub struct Stand {
@@ -144,8 +172,7 @@ pub struct Stand {
     pub anchor: (f32, f32),
     /// Always above other windows.
     pub on_top: bool,
-    /// Never takes the keyboard.
-    pub quiet: bool,
+    pub keyboard: Keyboard,
     pub arrives: Arrival,
     pub leaves: Farewell,
 }
@@ -158,7 +185,7 @@ impl Stand {
             scale,
             anchor: (0.5, 0.5),
             on_top: false,
-            quiet: false,
+            keyboard: Keyboard::AtOnce,
             arrives: motion::GLASS_ARRIVES,
             leaves: motion::GLASS_LEAVES,
         }
@@ -220,6 +247,8 @@ pub struct Panel<V: View> {
     pointer: Option<PxPoint>,
     /// Since when the pointer rests on the same button.
     resting: Instant,
+    /// How long the last look at what is behind took.
+    pouring: Duration,
     grip: Option<Grip<V::Command>>,
     stale: bool,
 }
@@ -232,13 +261,35 @@ impl<V: View> Panel<V> {
 
     /// For when the desk cannot show yet what will be behind: `behind` is what the panel covers.
     pub fn open_over(view: V, kit: Kit, stand: Stand, behind: &Picture) -> Result<Self, PortError> {
+        Self::build(view, kit, stand, behind, None)
+    }
+
+    /// A panel that always lies right above `under`, and has to be dropped before it.
+    pub fn open_on<W: View>(
+        view: V,
+        kit: Kit,
+        stand: Stand,
+        behind: &Picture,
+        under: &Panel<W>,
+    ) -> Result<Self, PortError> {
+        Self::build(view, kit, stand, behind, Some(&under.layer))
+    }
+
+    fn build(
+        view: V,
+        kit: Kit,
+        stand: Stand,
+        behind: &Picture,
+        owner: Option<&Layer>,
+    ) -> Result<Self, PortError> {
+        let quiet = stand.keyboard == Keyboard::Never;
         let place = place_of(&view, &stand);
         let studio = kit.studio()?;
         let face = Face::new(&studio, &view, kit.theme(), stand.scale, behind.argb())?;
-        let inbox = Rc::new(Inbox::new(IDC_ARROW, stand.quiet));
+        let inbox = Rc::new(Inbox::new(IDC_ARROW, quiet));
         let nature = Nature {
             on_top: stand.on_top,
-            quiet: stand.quiet,
+            quiet,
             ghost: false,
         };
         let ghost = Nature {
@@ -246,7 +297,7 @@ impl<V: View> Panel<V> {
             ..nature
         };
         let under = face.outer().offset(place.x, place.y);
-        let shade = Layer::new(under, ghost, None, Rc::new(Deaf))?;
+        let shade = Layer::new(under, ghost, owner, Rc::new(Deaf))?;
         let layer = Layer::new(place, nature, Some(&shade), inbox.clone())?;
         let mut panel = Self {
             view,
@@ -265,13 +316,14 @@ impl<V: View> Panel<V> {
             focus: 0,
             pointer: None,
             resting: Instant::now(),
+            pouring: Duration::ZERO,
             grip: None,
             stale: true,
         };
         panel.tick(Instant::now())?;
         panel.shade.reveal();
         panel.layer.reveal();
-        if !stand.quiet {
+        if stand.keyboard == Keyboard::AtOnce {
             panel.raise();
         }
         Ok(panel)
@@ -300,6 +352,29 @@ impl<V: View> Panel<V> {
     /// The pointer is on the panel, or holds a part of it.
     pub fn is_pointed(&self) -> bool {
         self.pointer.is_some() || self.grip.is_some()
+    }
+
+    /// The whole panel is being carried.
+    pub fn is_carried(&self) -> bool {
+        matches!(self.grip, Some(Grip::Panel(_)))
+    }
+
+    /// Nothing moves and nobody touches it.
+    pub fn is_still(&self) -> bool {
+        self.phase == Phase::Open
+            && !self.stale
+            && !self.is_pointed()
+            && self.press.is_none()
+            && self.tip.is_none()
+    }
+
+    /// Frees what is only needed to draw. Windows keeps showing the panel as it is.
+    pub fn rest(&mut self) {
+        self.face.rest();
+    }
+
+    pub fn is_resting(&self) -> bool {
+        self.face.is_resting()
     }
 
     pub fn scale(&self) -> Scale {
@@ -349,6 +424,58 @@ impl<V: View> Panel<V> {
             self.stand.corner = corner;
             self.pour_again();
         }
+    }
+
+    /// As `move_to`, for a view that wants another size at the same time.
+    pub fn reshape(&mut self, corner: PxPoint) -> Result<(), PortError> {
+        self.stand.corner = corner;
+        self.rebuild()
+    }
+
+    /// Follows the hand.
+    fn carry_to(&mut self, corner: PxPoint) {
+        if self.pouring <= QUICK_LOOK || self.phase != Phase::Open {
+            return self.move_to(corner);
+        }
+        self.stand.corner = corner;
+        self.shown = self.place();
+        let under = self.face.outer().offset(corner.x, corner.y);
+        self.shade.move_to(under.origin());
+        self.layer.move_to(corner);
+    }
+
+    /// What people see at `place`: the desk with this panel on it.
+    pub fn seen_at(&mut self, place: PxRect) -> Result<Picture, PortError> {
+        if self.face.is_resting() {
+            self.pour_again();
+            let studio = self.kit.studio()?;
+            self.face.draw(&studio, &self.view, self.touch)?;
+        }
+        let mut seen = self.kit.source.grab(place)?.argb().to_vec();
+        if let Some(front) = self.face.front() {
+            let here = self.place();
+            let at = PxPoint::new(here.x - place.x, here.y - place.y);
+            let all = PxRect::new(0, 0, place.w, place.h);
+            Surface {
+                pixels: &mut seen,
+                size: place.size(),
+            }
+            .lay(front.argb(), front.size(), at, all, 1.0);
+        }
+        Ok(Picture::new(place.size(), seen)?)
+    }
+
+    /// For a panel that lies on another one: moves it and shows `behind` through its glass.
+    pub fn stand_on(&mut self, corner: PxPoint, behind: &Picture) -> Result<(), PortError> {
+        self.stand.corner = corner;
+        self.look_at(behind)
+    }
+
+    fn look_at(&mut self, behind: &Picture) -> Result<(), PortError> {
+        let studio = self.kit.studio()?;
+        self.face.pour(&studio, &self.view, behind.argb())?;
+        self.stale = true;
+        Ok(())
     }
 
     /// Handles what people did since the last call.
@@ -415,7 +542,7 @@ impl<V: View> Panel<V> {
             }
             Some(Grip::Panel(from)) => {
                 let to = self.stand.corner;
-                self.move_to(PxPoint::new(to.x + at.x - from.x, to.y + at.y - from.y));
+                self.carry_to(PxPoint::new(to.x + at.x - from.x, to.y + at.y - from.y));
                 // The window follows the pointer, so the pointer stays where it was on it.
                 self.pointer = Some(from);
                 Some(PanelEvent::Moved)
@@ -517,6 +644,9 @@ impl<V: View> Panel<V> {
         const ARROWS: RangeInclusive<u16> = 0x25..=0x28;
         /// Left, up, right, down.
         const WAYS: [(f32, f32); 4] = [(-1.0, 0.0), (0.0, -1.0), (1.0, 0.0), (0.0, 1.0)];
+        if key.code != ESC && self.view.controls().is_empty() {
+            return Some(PanelEvent::Key(key));
+        }
         match key.code {
             TAB if !key.alt && !key.ctrl => self.step_focus(!key.shift),
             arrow if ARROWS.contains(&arrow) && !key.alt && !key.ctrl => {
@@ -596,7 +726,7 @@ impl<V: View> Panel<V> {
     }
 
     /// After a move: takes on the scale of the monitor it now stands on.
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         let middle = self.place().middle();
         let scale = self.kit.source.screens().ok().and_then(|all| {
             all.iter()
@@ -606,8 +736,10 @@ impl<V: View> Panel<V> {
         if let Some(scale) = scale.filter(|s| *s != self.stand.scale) {
             let before = self.stand.scale;
             self.stand.scale = scale;
+            self.view.rescale(scale);
             if self.rebuild().is_err() {
                 self.stand.scale = before;
+                self.view.rescale(before);
             }
         }
         self.pour_again();
@@ -615,9 +747,11 @@ impl<V: View> Panel<V> {
 
     /// Looks again at what is behind. A failed look keeps the old picture.
     fn pour_again(&mut self) {
-        if let (Ok(behind), Ok(studio)) = (self.kit.source.grab(self.place()), self.kit.studio()) {
-            self.face.pour(&studio, &self.view, behind.argb());
+        let started = Instant::now();
+        if let Ok(behind) = self.kit.source.grab(self.place()) {
+            let _ = self.look_at(&behind);
         }
+        self.pouring = started.elapsed();
         self.stale = true;
     }
 
@@ -630,6 +764,9 @@ impl<V: View> Panel<V> {
             return Ok(Next::Wait);
         }
         if self.stale || pressing {
+            if self.face.is_resting() {
+                self.pour_again();
+            }
             let studio = self.kit.studio()?;
             self.face.draw(&studio, &self.view, self.touch)?;
         }
@@ -734,7 +871,10 @@ impl<V: View> Panel<V> {
         } else if before.origin() != place.origin() {
             self.shade.move_to(under.origin());
         }
-        self.layer.show(&self.face.frame, self.shown, pose.opacity)
+        match self.face.front() {
+            Some(front) => self.layer.show(front, self.shown, pose.opacity),
+            None => Ok(()),
+        }
     }
 }
 

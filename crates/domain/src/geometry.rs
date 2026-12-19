@@ -56,6 +56,12 @@ impl PxPoint {
     }
 }
 
+impl DipSize {
+    pub const fn new(w: f32, h: f32) -> Self {
+        Self { w, h }
+    }
+}
+
 impl PxSize {
     pub const fn new(w: i32, h: i32) -> Self {
         Self { w, h }
@@ -153,6 +159,20 @@ impl PxRect {
             y,
             (place(self.right(), still.x) - x).max(1),
             (place(self.bottom(), still.y) - y).max(1),
+        )
+    }
+
+    /// At another size, while the spot `still` stays over the same part of it.
+    pub fn resized_about(self, still: PxPoint, size: PxSize) -> Self {
+        let place = |from: i32, still: i32, have: i32, want: i32| {
+            let share = (still - from) as f32 / have.max(1) as f32;
+            still - (share * want as f32).round() as i32
+        };
+        Self::new(
+            place(self.x, still.x, self.w, size.w),
+            place(self.y, still.y, self.h, size.h),
+            size.w,
+            size.h,
         )
     }
 

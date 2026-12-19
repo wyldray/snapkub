@@ -4,6 +4,7 @@
 mod app;
 mod bench;
 mod card_window;
+mod pin_window;
 mod placing;
 mod settings_window;
 

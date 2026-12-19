@@ -82,6 +82,14 @@ impl Stage<'_> {
         );
     }
 
+    /// As `picture`, with round corners.
+    pub fn round_picture(&mut self, picture: &Picture, at: PxPoint, clip: DipRect, radius: f32) {
+        let clip = self.px(clip);
+        let radius = radius * self.scale.factor();
+        self.surface()
+            .lay_round(picture.argb(), picture.size(), at, clip, radius);
+    }
+
     fn gloss(&mut self, r: DipRect, radius: f32) {
         let place = self.px(r);
         let gloss = Gloss::new(radius, self.scale, place.size());
@@ -124,9 +132,10 @@ pub struct Face {
     scale: Scale,
     theme: Theme,
     pane: Pane,
-    /// Everything that stays while buttons are touched.
-    base: Dib,
-    pub frame: Dib,
+    /// Everything that stays while buttons are touched. Gone while the panel rests.
+    base: Option<Dib>,
+    /// The same with its buttons, if it has any.
+    frame: Option<Dib>,
 }
 
 impl Face {
@@ -143,11 +152,11 @@ impl Face {
             size,
             scale,
             theme,
-            base: Dib::new(size)?,
-            frame: Dib::new(size)?,
+            base: None,
+            frame: None,
             pane: Pane::new(view.glass(), view.skin(&theme), scale, size),
         };
-        face.pour(studio, view, behind);
+        face.pour(studio, view, behind)?;
         Ok(face)
     }
 
@@ -155,15 +164,42 @@ impl Face {
         self.size
     }
 
-    /// Shows something new through the glass.
-    pub fn pour<V: View>(&mut self, studio: &Studio, view: &V, behind: &[u32]) {
-        self.pane.pour_bare(behind, self.base.argb_mut());
+    /// Shows something new through the glass. `draw` has to follow.
+    pub fn pour<V: View>(
+        &mut self,
+        studio: &Studio,
+        view: &V,
+        behind: &[u32],
+    ) -> Result<(), PortError> {
+        let mut base = match self.base.take() {
+            Some(base) => base,
+            None => Dib::new(self.size)?,
+        };
+        let covered = view.covered(self.scale);
+        self.pane.pour_bare(behind, base.argb_mut(), covered);
         view.dress(&mut Stage {
             studio,
-            dib: &mut self.base,
+            dib: &mut base,
             scale: self.scale,
             theme: self.theme,
         });
+        self.base = Some(base);
+        Ok(())
+    }
+
+    /// What the panel looks like. Nothing while it rests.
+    pub fn front(&self) -> Option<&Dib> {
+        self.frame.as_ref().or(self.base.as_ref())
+    }
+
+    /// Frees the bitmaps. `pour` brings them back.
+    pub fn rest(&mut self) {
+        self.base = None;
+        self.frame = None;
+    }
+
+    pub fn is_resting(&self) -> bool {
+        self.base.is_none()
     }
 
     /// Where the shadow lies, seen from the panel's top left corner.
@@ -184,8 +220,15 @@ impl Face {
         view: &V,
         touch: Touch,
     ) -> Result<(), PortError> {
-        self.frame.argb_mut().copy_from_slice(self.base.argb());
         let controls = view.controls();
+        let Some(base) = self.base.as_ref().filter(|_| !view.is_finished()) else {
+            return Ok(());
+        };
+        let mut frame = match self.frame.take() {
+            Some(frame) => frame,
+            None => Dib::new(self.size)?,
+        };
+        frame.argb_mut().copy_from_slice(base.argb());
         let size = |i: usize| {
             let down = if touch.pressed == Some(i) {
                 touch.down
@@ -197,7 +240,7 @@ impl Face {
         let theme = self.theme;
         let mut stage = Stage {
             studio,
-            dib: &mut self.frame,
+            dib: &mut frame,
             scale: self.scale,
             theme,
         };
@@ -206,7 +249,7 @@ impl Face {
                 stage.gloss(shrunk(c.place, size(i)), c.radius);
             }
         }
-        stage.paint(|p| {
+        let done = stage.paint(|p| {
             view.paint(p, &theme);
             for (i, c) in controls.iter().enumerate() {
                 let hover = touch.hover == Some(i);
@@ -220,7 +263,9 @@ impl Face {
                     p.outline(c.place.inset(-3.0), c.radius + 3.0, 2.0, theme.ink);
                 }
             }
-        })
+        });
+        self.frame = Some(frame);
+        done
     }
 }
 

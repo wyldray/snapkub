@@ -159,10 +159,18 @@ impl Pictures {
         self.copy_latest();
     }
 
-    /// Copies a picture that is neither the latest nor a set, such as one on a pin.
+    /// Copies one picture alone, such as one on a pin.
     pub fn copy_other(&mut self, shelf: &Rc<Shelf>) -> Result<(), PortError> {
         let done = self.tools.clipboard.offer(shelf.clone());
-        self.offer = done.is_ok().then_some(Offer::Other);
+        let is_latest = self
+            .latest()
+            .is_some_and(|latest| Rc::ptr_eq(latest, shelf));
+        let offer = if is_latest {
+            Offer::Latest
+        } else {
+            Offer::Other
+        };
+        self.offer = done.is_ok().then_some(offer);
         done
     }
 

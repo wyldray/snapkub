@@ -16,7 +16,13 @@ use ui::{
     strings::notice,
 };
 
-use crate::card_window::{CardWindow, Contents};
+use crate::{
+    card_window::{CardWindow, Contents},
+    pin_window::PinWindow,
+};
+
+/// More than anybody can look at. Each one takes memory.
+const MOST_PINS: usize = 20;
 
 /// What the bench cannot do itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,8 +34,10 @@ pub enum Ask {
 /// A picture that was just cut out of the frozen screens.
 pub struct Cut {
     pub picture: Picture,
-    /// Where it was on the desk, when people can still see it there.
-    pub from: Option<PxRect>,
+    /// Where it was on the desk.
+    pub area: PxRect,
+    /// People still see it there.
+    pub is_seen: bool,
     pub dpi: u32,
     /// Where its card goes, and what the card will cover.
     pub card: Option<(Stand, Option<Picture>)>,
@@ -39,6 +47,10 @@ pub struct Cut {
 pub struct Bench {
     flight: Option<Flight>,
     card: Option<CardWindow>,
+    pins: Vec<PinWindow>,
+    /// Where the latest picture was taken.
+    area: Option<PxRect>,
+    kit: Kit,
     pictures: Pictures,
     saver: Saver,
     /// What the file dialog is open for is still on the card.
@@ -47,10 +59,13 @@ pub struct Bench {
 }
 
 impl Bench {
-    pub fn new(pictures: Pictures, saver: Saver) -> Self {
+    pub fn new(pictures: Pictures, saver: Saver, kit: Kit) -> Self {
         Self {
             flight: None,
             card: None,
+            pins: Vec::new(),
+            area: None,
+            kit,
             pictures,
             saver,
             saving_card: false,
@@ -60,11 +75,12 @@ impl Bench {
 
     /// Nothing here needs drawing tools or raw pixels right now.
     pub fn is_resting(&self) -> bool {
-        self.flight.is_none() && self.card.is_none()
+        self.flight.is_none() && self.card.is_none() && self.pins.iter().all(PinWindow::is_still)
     }
 
     /// Gives back what only people who are looking need.
-    pub fn rest(&self) {
+    pub fn rest(&mut self) {
+        self.pins.iter_mut().for_each(PinWindow::rest);
         self.pictures.rest();
     }
 
@@ -72,7 +88,8 @@ impl Bench {
         self.pictures.latest().is_some()
     }
 
-    /// The screen is about to be captured: nothing of ours may be in the way.
+    /// The screen is about to be captured: nothing may be in the way. Pins stay where they are, under
+    /// the frozen screen.
     pub fn make_room(&mut self) {
         self.flight = None;
         self.drop_card();
@@ -84,15 +101,15 @@ impl Bench {
     }
 
     /// A new picture: ready to paste first, then on its way to its card.
-    pub fn receive(&mut self, cut: Cut, kit: Kit) {
+    pub fn receive(&mut self, cut: Cut) {
         self.make_room();
+        self.area = Some(cut.area);
         let taken = self.pictures.take(cut.picture.clone(), cut.dpi);
         match taken {
             Taken::SetFull => self.tell(notice::SET_FULL),
             Taken::NotKept => self.tell(notice::NOT_KEPT),
             Taken::Alone | Taken::Step(_) => {}
         }
-        let calm = kit.preferences.calm;
         let contents = Contents {
             picture: &cut.picture,
             step: match taken {
@@ -102,16 +119,19 @@ impl Bench {
             copied: self.pictures.copied(),
         };
         // Without its card the picture can still be pasted.
+        let kit = self.kit.clone();
         self.card = cut.card.and_then(|(stand, behind)| {
             CardWindow::open(kit, stand, contents, behind.as_ref()).ok()
         });
-        if let (Some(card), Some(from), false) = (&self.card, cut.from, calm) {
-            self.flight = Flight::start(&cut.picture, from, card.landing()).ok();
+        if let Some(card) = self.card.as_ref().filter(|_| cut.is_seen)
+            && !self.kit.preferences.calm
+        {
+            self.flight = Flight::start(&cut.picture, cut.area, card.landing()).ok();
         }
     }
 
     /// Shows the latest picture once more.
-    pub fn show_latest(&mut self, kit: Kit, stand: Option<Stand>) {
+    pub fn show_latest(&mut self, stand: Option<Stand>) {
         let (Some(latest), Some(stand)) = (self.pictures.latest(), stand) else {
             return;
         };
@@ -121,7 +141,7 @@ impl Bench {
                 step: None,
                 copied: self.pictures.copied(),
             };
-            CardWindow::open(kit, stand, contents, None)
+            CardWindow::open(self.kit.clone(), stand, contents, None)
         });
         self.saving_card = false;
         self.card = opened.ok();
@@ -145,9 +165,15 @@ impl Bench {
     /// Monitors changed. What has a fixed place may now be out of reach.
     pub fn screens_changed(&mut self) {
         self.make_room();
+        self.pins.iter_mut().for_each(PinWindow::screens_changed);
     }
 
     pub fn set_preferences(&mut self, preferences: Preferences) {
+        self.kit.preferences = preferences;
+        for pin in &mut self.pins {
+            // A pin that cannot be drawn now keeps its old look.
+            let _ = pin.set_preferences(preferences);
+        }
         if let Some(card) = &mut self.card
             && card.set_preferences(preferences).is_err()
         {
@@ -166,7 +192,10 @@ impl Bench {
         for command in commands.into_iter().flatten() {
             self.follow_card(command);
         }
-        let next = self.run_flight(now).sooner(self.run_card(now));
+        let next = self
+            .run_flight(now)
+            .sooner(self.run_card(now))
+            .sooner(self.run_pins(now));
         (std::mem::take(&mut self.asks), next)
     }
 
@@ -206,8 +235,55 @@ impl Bench {
                 self.pictures.copy_latest();
                 self.clipboard_taken();
             }
-            CardCommand::Pin | CardCommand::Edit | CardCommand::Read => {}
+            CardCommand::Pin => self.pin_latest(),
+            CardCommand::Edit | CardCommand::Read => {}
         }
+    }
+
+    // Pins
+
+    fn pin_latest(&mut self) {
+        let Some(latest) = self.pictures.latest().cloned() else {
+            return;
+        };
+        if self.pins.len() >= MOST_PINS {
+            return self.tell(notice::TOO_MANY_PINS);
+        }
+        match PinWindow::open(self.kit.clone(), latest, self.area) {
+            Ok(pin) => {
+                self.pins.push(pin);
+                if let Some(card) = &mut self.card {
+                    card.close();
+                }
+            }
+            Err(_) => self.tell(notice::PIN_FAILED),
+        }
+    }
+
+    fn run_pins(&mut self, now: Instant) -> Next {
+        let mut next = Next::Wait;
+        for i in 0..self.pins.len() {
+            let wanted = self
+                .pins
+                .get_mut(i)
+                .and_then(|pin| pin.events().then(|| pin.shelf().clone()));
+            if let Some(shelf) = wanted {
+                let done = self.pictures.copy_other(&shelf);
+                match self.pins.get_mut(i) {
+                    Some(pin) if done.is_ok() => pin.show_copied(),
+                    _ => self.tell(notice::COPY_FAILED),
+                }
+                self.clipboard_taken();
+            }
+            if let Some(pin) = self.pins.get_mut(i) {
+                match pin.tick(now) {
+                    Ok(soon) => next = next.sooner(soon),
+                    Err(_) => pin.close(),
+                }
+            }
+        }
+        self.pins.retain(|pin| !pin.is_closed());
+        next
     }
 
     // Saving

@@ -45,6 +45,39 @@ impl Surface<'_> {
         }
     }
 
+    /// Lays an opaque picture with round corners over what is there.
+    pub fn lay_round(&mut self, top: &[u32], size: PxSize, at: PxPoint, clip: PxRect, radius: f32) {
+        let place = PxRect::new(at.x, at.y, size.w, size.h);
+        let Some(part) = place
+            .intersect(self.bounds())
+            .and_then(|p| p.intersect(clip))
+        else {
+            return;
+        };
+        let radius = radius.min(size.w.min(size.h) as f32 / 2.0);
+        let reach = radius.ceil() as i32;
+        for y in part.y..part.bottom() {
+            let from = ((y - at.y) * size.w + part.x - at.x) as usize;
+            let Some(row) = top.get(from..from + part.w as usize) else {
+                return;
+            };
+            let into =
+                |v: i32, side: i32| (v.min(side - 1 - v) < reach).then(|| v.min(side - 1 - v));
+            let deep = into(y - at.y, size.h);
+            for ((x, to), p) in (part.x..).zip(self.span(part.x, y, part.w)).zip(row) {
+                let share = match (into(x - at.x, size.w), deep) {
+                    (Some(x), Some(y)) => {
+                        let away = |v: i32| (radius - v as f32 - 0.5).max(0.0);
+                        let cover = radius + 0.5 - away(x).hypot(away(y));
+                        (cover.clamp(0.0, 1.0) * 256.0) as u32
+                    }
+                    _ => 256,
+                };
+                *to = over(*p, *to, share);
+            }
+        }
+    }
+
     /// A copy of one area. Places outside repeat nothing and stay clear.
     pub fn copy(&self, r: PxRect) -> Vec<u32> {
         let mut out = vec![0; r.size().area().unwrap_or(0)];

@@ -11,6 +11,7 @@ pub mod menu;
 pub mod overlay;
 pub mod painter;
 pub mod panel;
+pub mod pin;
 pub mod settings_page;
 pub mod strings;
 pub mod surface;

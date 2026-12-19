@@ -2,9 +2,9 @@
 //! `cargo run --release -p ui --example shots -- <folder>`
 #![allow(clippy::unwrap_used)]
 
-use std::{fs, path::Path, time::Instant};
+use std::{fs, path::Path, rc::Rc, time::Instant};
 
-use application::ports::PictureCodec;
+use application::{ports::PictureCodec, shelf::Shelf};
 use domain::{
     geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
     hotkey::Hotkey,
@@ -17,6 +17,7 @@ use ui::{
     overlay::still,
     painter::{Align, Painter, Studio, Type},
     panel::{Face, Touch, View},
+    pin::{Pinned, Strip},
     settings_page::{KeyState, SettingsPage},
     surface::Surface,
     theme::{Colour, Theme},
@@ -98,7 +99,7 @@ fn shot<V: View>(
     let mut face = Face::new(studio, view, Theme::pick(dark, false), scale, &behind).unwrap();
     let made = start.elapsed();
     let start = Instant::now();
-    face.pour(studio, view, &behind);
+    face.pour(studio, view, &behind).unwrap();
     let poured = start.elapsed();
     let start = Instant::now();
     face.draw(studio, view, touch).unwrap();
@@ -109,7 +110,11 @@ fn shot<V: View>(
     let shadow = face.shadow().unwrap();
     let under = face.outer().offset(at.x, at.y).origin();
     surface.lay(shadow.argb(), shadow.size(), under, all, 1.0);
-    surface.lay(face.frame.argb(), size, at, all, 1.0);
+    let front = face.front().unwrap();
+    surface.lay(front.argb(), size, at, all, 1.0);
+    if name.starts_with("pin") {
+        strip_on_pin(studio, &mut surface, size, at, dark, scale);
+    }
     let picture =
         Picture::new(full, wall.argb().iter().map(|p| p | 0xff00_0000).collect()).unwrap();
     fs::write(
@@ -117,6 +122,55 @@ fn shot<V: View>(
         PngCodec.encode(&picture).unwrap(),
     )
     .unwrap();
+}
+
+/// The buttons of a pin, on the pin.
+fn strip_on_pin(
+    studio: &Studio,
+    surface: &mut Surface,
+    pin: PxSize,
+    at: PxPoint,
+    dark: bool,
+    scale: Scale,
+) {
+    let view = Strip {
+        percent: 100,
+        can_shrink: true,
+        can_grow: true,
+        copied: dark,
+    };
+    let all = PxRect::new(0, 0, surface.size.w, surface.size.h);
+    let place = Strip::place(PxRect::new(at.x, at.y, pin.w, pin.h), scale, all);
+    let behind = surface.copy(place);
+    let mut face = Face::new(studio, &view, Theme::pick(dark, false), scale, &behind).unwrap();
+    let hover = Touch {
+        hover: Some(1),
+        ..Touch::default()
+    };
+    face.draw(studio, &view, hover).unwrap();
+    let shadow = face.shadow().unwrap();
+    let under = face.outer().offset(place.x, place.y).origin();
+    surface.lay(shadow.argb(), shadow.size(), under, all, 1.0);
+    let front = face.front().unwrap();
+    surface.lay(front.argb(), place.size(), place.origin(), all, 1.0);
+}
+
+fn pins(studio: &Studio, dir: &Path) {
+    let rest = Touch::default();
+    for (name, dark, dpi, k) in [
+        ("pin", false, 144, 1.0),
+        ("pin-dark", true, 144, 1.0),
+        ("pin-125", false, 120, 0.8),
+        ("pin-small", false, 144, 0.3),
+    ] {
+        let scale = Scale::from_dpi(dpi);
+        let picture = report(studio, scale, 616.0, 368.0);
+        let size = picture.size();
+        let part = |v: i32| (v as f32 * k) as i32;
+        let shelf = Shelf::new(Rc::new(PngCodec), picture);
+        let view = Pinned::new(shelf, PxSize::new(part(size.w), part(size.h)), scale);
+        shot(studio, dir, name, &view, dark, dpi, rest);
+    }
 }
 
 /// The overlay over a wallpaper with two plain windows on it.
@@ -263,6 +317,7 @@ fn main() {
     }
     overlay_shots(&studio, dir);
     cards(&studio, dir);
+    pins(&studio, dir);
     shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
     shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
 }

@@ -3,6 +3,8 @@
 //!
 //! Works on plain pixel buffers, so it can be tested without a window.
 
+use std::borrow::Cow;
+
 use domain::{
     geometry::{PxPoint, PxRect, PxSize, Scale},
     rows::each_row,
@@ -35,6 +37,15 @@ impl Glass {
         vivid: 1.5,
         inset: 9.0,
         soft: 3.5,
+    };
+
+    /// Around a pinned picture: clear, so it takes nothing away from it. The design blurs it by one
+    /// pixel, which nobody can see on a rim this thin and which costs more than all the rest.
+    pub const FRAME: Self = Self {
+        bezel: 14.0,
+        depth: 40.0,
+        blur: 0.0,
+        ..Self::PANEL
     };
 
     /// A small pane with a thinner rim.
@@ -222,17 +233,31 @@ impl Pane {
     /// Fills the pane itself. `behind` is what it covers, `size` pixels; `out` covers `outer()`
     /// and has had its shadow cast.
     pub fn pour(&self, behind: &[u32], out: &mut [u32]) {
-        self.pour_into(behind, out, self.margin, true);
+        self.pour_into(behind, out, self.margin, true, PxRect::default());
     }
 
     /// Fills the pane alone, for a window whose shadow is another window. `out` covers the pane.
-    pub fn pour_bare(&self, behind: &[u32], out: &mut [u32]) {
+    /// What will lie under something else, `covered`, stays as it is.
+    pub fn pour_bare(&self, behind: &[u32], out: &mut [u32], covered: PxRect) {
         let bare = PxRect::new(0, 0, self.size.w, self.size.h);
-        self.pour_into(behind, out, bare, false);
+        self.pour_into(
+            behind,
+            out,
+            bare,
+            false,
+            covered.intersect(bare).unwrap_or_default(),
+        );
     }
 
     /// `frame` is what `out` covers, seen from the pane's top left corner.
-    fn pour_into(&self, behind: &[u32], out: &mut [u32], frame: PxRect, on_shadow: bool) {
+    fn pour_into(
+        &self,
+        behind: &[u32],
+        out: &mut [u32],
+        frame: PxRect,
+        on_shadow: bool,
+        covered: PxRect,
+    ) {
         let (w, h) = (self.size.w as usize, self.size.h as usize);
         if behind.len() != w * h {
             return;
@@ -245,17 +270,33 @@ impl Pane {
         };
         each_row(rows, stride, |y, row| {
             if let Some(row) = row.get_mut(left..left + w) {
-                self.pour_row(&view, y, row, on_shadow);
+                let all = 0..w;
+                if (covered.y..covered.bottom()).contains(&(y as i32)) {
+                    let (from, to) = (covered.x as usize, covered.right() as usize);
+                    self.pour_row(&view, y, row, (0..from).chain(to..w), on_shadow);
+                } else {
+                    self.pour_row(&view, y, row, all, on_shadow);
+                }
             }
         });
     }
 
-    fn pour_row(&self, view: &View, y: usize, row: &mut [u32], on_shadow: bool) {
+    fn pour_row(
+        &self,
+        view: &View,
+        y: usize,
+        row: &mut [u32],
+        columns: impl Iterator<Item = usize>,
+        on_shadow: bool,
+    ) {
         let (w, h) = (self.size.w as usize, self.size.h as usize);
         // Further in than this nothing bends or glows.
         let rim = self.reach.max(self.shape.r).ceil() as usize + 1;
         let flat = y >= rim.max(self.top_glow.len()) && y + rim < h;
-        for (x, p) in row.iter_mut().enumerate() {
+        for x in columns {
+            let Some(p) = row.get_mut(x) else {
+                return;
+            };
             if flat && x >= rim && x + rim < w {
                 *p = self.middle(view, x, y);
                 continue;
@@ -514,22 +555,22 @@ fn pack(c: [f32; 4]) -> u32 {
 }
 
 /// What is behind the glass, blurred, with the edges repeated outward.
-struct View {
-    pixels: Vec<u32>,
+struct View<'a> {
+    pixels: Cow<'a, [u32]>,
     w: usize,
     h: usize,
     shrink: f32,
 }
 
-impl View {
-    fn new(source: &[u32], w: usize, h: usize, sigma: f32) -> Self {
+impl<'a> View<'a> {
+    fn new(source: &'a [u32], w: usize, h: usize, sigma: f32) -> Self {
         // A wide blur hides the lost detail, and a quarter of the pixels is a quarter of the work.
         let halve = sigma >= 5.0 && w >= 8 && h >= 8;
         let (mut pixels, w, h, shrink) = if halve {
             let (hw, hh) = (w / 2, h / 2);
-            (shrink_by_two(source, w, hw, hh), hw, hh, 2.0)
+            (Cow::Owned(shrink_by_two(source, w, hw, hh)), hw, hh, 2.0)
         } else {
-            (source.to_vec(), w, h, 1.0)
+            (Cow::Borrowed(source), w, h, 1.0)
         };
         let sigma = sigma / shrink;
         if sigma > 0.0 {
@@ -537,9 +578,10 @@ impl View {
                 .round()
                 .max(1.0) as usize;
             let mut turned = vec![0; pixels.len()];
+            let pixels = pixels.to_mut();
             for _ in 0..3 {
-                blur_and_turn(&pixels, w, h, radius, &mut turned);
-                blur_and_turn(&turned, h, w, radius, &mut pixels);
+                blur_and_turn(pixels, w, h, radius, &mut turned);
+                blur_and_turn(&turned, h, w, radius, pixels);
             }
         }
         Self {

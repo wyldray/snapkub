@@ -106,18 +106,24 @@ impl App {
             badge: Rc::new(Disc::new(workshop.clone())),
             heading: strings::set::heading,
         });
+        let preferences = Preferences::read();
+        let kit = Kit {
+            workshop: workshop.clone(),
+            source: source.clone(),
+            preferences,
+        };
         let mut app = Self {
             menu: None,
             menu_left: None,
             page: None,
-            bench: Bench::new(pictures, Saver::new(host.waker())),
+            bench: Bench::new(pictures, Saver::new(host.waker()), kit),
             session: None,
             tidy_at: Some(Instant::now()),
             is_quitting: false,
             tray_next: None,
             settings,
             key_works,
-            preferences: Preferences::read(),
+            preferences,
             source,
             store,
             autostart: RunKey,
@@ -288,7 +294,7 @@ impl App {
             MenuCommand::Quit => self.is_quitting = true,
             MenuCommand::Latest => {
                 let stand = placing::in_the_corner(card::SIZE).map(card_stand);
-                self.bench.show_latest(self.kit(), stand);
+                self.bench.show_latest(stand);
             }
         }
     }
@@ -408,7 +414,6 @@ impl App {
 
     /// The picture is ready to paste before the cut is even shown.
     fn finish(&mut self, area: PxRect) {
-        let kit = self.kit();
         let Some(session) = &mut self.session else {
             return;
         };
@@ -422,7 +427,8 @@ impl App {
         let home = capture.screens().iter().find(|s| s.place.contains(middle));
         let cut = Cut {
             picture,
-            from: Some(area),
+            area,
+            is_seen: true,
             dpi: home.map_or(Scale::ONE, |s| s.scale).dpi(),
             // The desk still shows the frozen screens, so the card looks through to those.
             card: placing::in_the_corner(card::SIZE).map(|stand| {
@@ -436,10 +442,13 @@ impl App {
             // Copying will have to wait for another program. Nobody should have to look at a
             // frozen screen meanwhile.
             self.session = None;
-            self.bench.receive(Cut { from: None, ..cut }, kit);
+            self.bench.receive(Cut {
+                is_seen: false,
+                ..cut
+            });
             return;
         }
-        self.bench.receive(cut, kit);
+        self.bench.receive(cut);
         session.overlay.snip(area);
     }
 

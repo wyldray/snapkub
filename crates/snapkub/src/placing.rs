@@ -2,7 +2,7 @@
 
 use domain::geometry::{DipSize, PxPoint, PxRect, Scale};
 use platform::screens::{pointer, work_area};
-use ui::panel::Stand;
+use ui::panel::{Keyboard, Stand};
 
 /// The menu grows out of the tray icon, which sits near this spot of its lower edge.
 const MENU_ANCHOR: (f32, f32) = (0.76, 1.0);
@@ -49,7 +49,7 @@ pub fn in_the_corner(size: DipSize) -> Option<Stand> {
     );
     Some(Stand {
         on_top: true,
-        quiet: true,
+        keyboard: Keyboard::Never,
         ..Stand::new(corner, scale)
     })
 }
