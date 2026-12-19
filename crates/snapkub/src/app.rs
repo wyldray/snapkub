@@ -155,6 +155,7 @@ impl App {
             HostEvent::PreferencesChanged => self.follow_windows(),
             HostEvent::OpenedAgain => self.open_settings(),
             HostEvent::AskedToClose => self.is_quitting = true,
+            HostEvent::ClipboardTaken => {}
         }
     }
 

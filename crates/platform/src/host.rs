@@ -51,6 +51,9 @@ pub enum HostEvent {
     OpenedAgain,
     /// People sign out, or another program asks the app to end.
     AskedToClose,
+    /// Another program copied something over what we offered. It does not come when we replace
+    /// our own offer with a new one.
+    ClipboardTaken,
 }
 
 /// Tells this window from the ones people see.
@@ -171,7 +174,12 @@ impl Handler for Inner {
                 match message {
                     WM_RENDERFORMAT => drop(clipboard.render(w.0 as u32)),
                     WM_RENDERALLFORMATS => drop(clipboard.render_all()),
-                    _ => clipboard.forget(),
+                    _ if clipboard.was_taken() => {
+                        self.events
+                            .borrow_mut()
+                            .push_back(HostEvent::ClipboardTaken);
+                    }
+                    _ => {}
                 }
                 return Some(LRESULT(0));
             }

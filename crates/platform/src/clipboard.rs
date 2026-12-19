@@ -1,21 +1,33 @@
-//! Puts a picture on the clipboard as a promise. Windows comes back for the data only when another
-//! program pastes, so nothing is built that nobody wants.
+//! Puts a picture, or a whole set of them, on the clipboard as promises. Windows comes back for the
+//! data only when another program pastes, so nothing is built that nobody wants, and nothing that
+//! was built is kept: every answer is written into the clipboard's own memory and forgotten.
+//!
+//! Formats are promised best first, because a program takes the first one it understands. Two
+//! small flags keep the automatic copy, which may show private things, out of Win+V and the cloud.
 
-use std::{cell::RefCell, rc::Rc, thread::sleep, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    rc::Rc,
+    thread::sleep,
+    time::Duration,
+};
 
-use application::ports::{ClipboardWriter, Offered, PortError};
-use domain::picture::Picture;
+use application::ports::{ClipboardWriter, Format, Offered, PortError, Rendered};
+use domain::{geometry::PxSize, picture::Picture, picture_set::MAX_PICTURES};
 use windows::{
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HWND, SetLastError, WIN32_ERROR},
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, SetLastError, WIN32_ERROR},
         System::{
             DataExchange::{
                 CloseClipboard, EmptyClipboard, GetClipboardOwner, OpenClipboard,
                 RegisterClipboardFormatW, SetClipboardData,
             },
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
-            Ole::CF_DIB,
+            Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Ole::{CF_DIB, CF_HDROP},
         },
+        UI::Shell::DROPFILES,
     },
     core::w,
 };
@@ -26,18 +38,56 @@ use crate::error::{Step, last_error};
 const TRIES: u32 = 8;
 const PAUSE: Duration = Duration::from_millis(15);
 const DIB_HEADER: usize = 40;
+/// What a paste of files starts with, before the list of names.
+const DROP_HEADER: usize = size_of::<DROPFILES>();
+/// Windows' own longest path, counted in 16-bit units.
+const MAX_NAME_UNITS: usize = 32_767;
+/// Tells a program that pastes files to copy them and not to move them.
+const DROPEFFECT_COPY: u32 = 1;
+
+const _: () = assert!(DROP_HEADER == 20);
 
 pub struct Clipboard {
     owner: HWND,
     formats: Formats,
     offer: RefCell<Option<Rc<dyn Offered>>>,
+    /// True while we empty the clipboard ourselves, so that `WM_DESTROYCLIPBOARD` is not mistaken
+    /// for another program copying something.
+    emptying: Cell<bool>,
 }
 
 struct Formats {
+    rich: u32,
+    html: u32,
     png: u32,
+    drop_effect: u32,
     /// Both keep an automatic copy, which may still show private things, out of Win+V and the cloud.
     history: u32,
     cloud: u32,
+}
+
+impl Formats {
+    fn id(&self, format: Format) -> u32 {
+        match format {
+            Format::Rich => self.rich,
+            Format::Html => self.html,
+            Format::Files => u32::from(CF_HDROP.0),
+            Format::Png => self.png,
+            Format::Bitmap => u32::from(CF_DIB.0),
+        }
+    }
+
+    fn format_of(&self, id: u32) -> Option<Format> {
+        [
+            Format::Rich,
+            Format::Html,
+            Format::Files,
+            Format::Png,
+            Format::Bitmap,
+        ]
+        .into_iter()
+        .find(|format| self.id(*format) == id)
+    }
 }
 
 impl Clipboard {
@@ -46,7 +96,10 @@ impl Clipboard {
         // SAFETY: the names are constant strings; a failure gives 0, which is never used as a format.
         let formats = unsafe {
             Formats {
+                rich: RegisterClipboardFormatW(w!("Rich Text Format")),
+                html: RegisterClipboardFormatW(w!("HTML Format")),
                 png: RegisterClipboardFormatW(w!("PNG")),
+                drop_effect: RegisterClipboardFormatW(w!("Preferred DropEffect")),
                 history: RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
                 cloud: RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")),
             }
@@ -55,64 +108,141 @@ impl Clipboard {
             owner,
             formats,
             offer: RefCell::new(None),
+            emptying: Cell::new(false),
         }
     }
 
     /// Answers `WM_RENDERFORMAT`: a program is pasting right now and the clipboard is already open.
-    pub fn render(&self, format: u32) -> Result<(), PortError> {
+    pub fn render(&self, id: u32) -> Result<(), PortError> {
+        // Cloned and released at once: asking for the data may take a while, and a program may ask
+        // again, or take the clipboard, before we are done.
         let offer = self.offer.borrow().clone();
         let Some(offer) = offer else {
             return Ok(());
         };
-        if format == self.formats.png {
-            put(format, &offer.png()?)
-        } else if format == u32::from(CF_DIB.0) {
-            put(format, &device_independent(&offer.picture()?)?)
-        } else {
-            Ok(())
+        match self.formats.format_of(id) {
+            Some(format) => self.render_format(&*offer, format),
+            None => Ok(()),
         }
     }
 
-    /// Answers `WM_RENDERALLFORMATS`: we are closing, so leave the real data behind.
+    /// Answers `WM_RENDERALLFORMATS`: we are closing, so leave the real data behind. The files of
+    /// a set go away with us, so they are not left behind: the clipboard is emptied and filled
+    /// again with only what can still be had. That way no promise is left that cannot be kept.
+    /// One format that fails does not stop the others.
     pub fn render_all(&self) -> Result<(), PortError> {
         let _open = Open::new(self.owner)?;
         // SAFETY: takes no arguments.
         if unsafe { GetClipboardOwner() }.ok() != Some(self.owner) {
             return Ok(());
         }
-        self.render(self.formats.png)?;
-        self.render(u32::from(CF_DIB.0))
+        let Some(offer) = self.offer.replace(None) else {
+            return Ok(());
+        };
+        self.empty()?;
+        let mut outcome = self.put_flags();
+        for format in offer.formats().iter().filter(|f| **f != Format::Files) {
+            let rendered = self.render_format(&*offer, *format);
+            outcome = outcome.and(rendered);
+        }
+        outcome
     }
 
-    /// Answers `WM_DESTROYCLIPBOARD`: something else was copied.
-    pub fn forget(&self) {
-        self.offer.replace(None);
+    /// Answers `WM_DESTROYCLIPBOARD`, which comes whenever the clipboard is emptied. The offer is
+    /// forgotten. Says whether another program took the clipboard from us, which is not the case
+    /// when we emptied it ourselves to put a new offer on.
+    pub fn was_taken(&self) -> bool {
+        if self.emptying.get() {
+            return false;
+        }
+        self.offer.replace(None).is_some()
+    }
+
+    /// Whether what we offered is still what is on the clipboard.
+    pub fn is_ours(&self) -> bool {
+        let offered = self.offer.borrow().is_some();
+        // SAFETY: takes no arguments.
+        offered && unsafe { GetClipboardOwner() }.ok() == Some(self.owner)
+    }
+
+    /// Builds one format and writes it into the clipboard's memory. What was built is gone again
+    /// when this returns.
+    fn render_format(&self, offer: &dyn Offered, format: Format) -> Result<(), PortError> {
+        let id = self.formats.id(format);
+        match (format, offer.render(format)?) {
+            // Text formats end with a zero byte.
+            (Format::Rich | Format::Html, rendered) => put_bytes(id, bytes_of(&rendered)?, true),
+            (Format::Png, rendered) => put_bytes(id, bytes_of(&rendered)?, false),
+            (Format::Bitmap, Rendered::Picture(picture)) => put_bitmap(id, &picture),
+            (Format::Files, Rendered::Files(files)) => put_files(id, &files),
+            _ => Err(PortError::BadPicture),
+        }
+    }
+
+    /// Empties the clipboard. The old owner, if that is us, hears about it during the call.
+    fn empty(&self) -> Result<(), PortError> {
+        self.emptying.set(true);
+        // SAFETY: the clipboard is open. This sends `WM_DESTROYCLIPBOARD` to the owner before us.
+        let emptied = unsafe { EmptyClipboard() };
+        self.emptying.set(false);
+        emptied.step("empty clipboard")
+    }
+
+    fn put_flags(&self) -> Result<(), PortError> {
+        for flag in [self.formats.history, self.formats.cloud] {
+            put_bytes(flag, &0u32.to_le_bytes(), false)?;
+        }
+        Ok(())
+    }
+
+    /// The flags first, then the drop effect when files are offered, which are real data, and
+    /// then a promise for each format in the order the offer names them.
+    fn promise_all(&self, offer: &dyn Offered) -> Result<(), PortError> {
+        self.put_flags()?;
+        if offer.formats().contains(&Format::Files) {
+            put_bytes(
+                self.formats.drop_effect,
+                &DROPEFFECT_COPY.to_le_bytes(),
+                false,
+            )?;
+        }
+        for format in offer.formats() {
+            promise(self.formats.id(*format))?;
+        }
+        Ok(())
     }
 }
 
 impl ClipboardWriter for Clipboard {
     fn offer(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {
+        if what.formats().is_empty() {
+            return Err(PortError::NotOffered);
+        }
         let _open = Open::new(self.owner)?;
-        // SAFETY: the clipboard is open. This sends `WM_DESTROYCLIPBOARD` to the owner before us.
-        unsafe { EmptyClipboard() }.step("empty clipboard")?;
-        self.offer.replace(Some(what));
-        for flag in [self.formats.history, self.formats.cloud] {
-            put(flag, &0u32.to_le_bytes())?;
+        self.empty()?;
+        self.offer.replace(Some(what.clone()));
+        let made = self.promise_all(&*what);
+        if made.is_err() {
+            self.offer.replace(None);
         }
-        for promise in [self.formats.png, u32::from(CF_DIB.0)] {
-            // A promise returns a null handle even when it works, so only the error code tells.
-            // SAFETY: the clipboard is open and a null handle is how Windows takes a promise.
-            let made = unsafe {
-                SetLastError(WIN32_ERROR(0));
-                SetClipboardData(promise, None)
-            };
-            if let Err(e) = made
-                && e.code().is_err()
-            {
-                return Err(e).step("promise picture");
-            }
-        }
-        Ok(())
+        made
+    }
+}
+
+fn bytes_of(rendered: &Rendered) -> Result<&[u8], PortError> {
+    rendered.as_bytes().ok_or(PortError::BadPicture)
+}
+
+/// A promise returns a null handle even when it works, so only the error code tells.
+fn promise(format: u32) -> Result<(), PortError> {
+    // SAFETY: the clipboard is open and a null handle is how Windows takes a promise.
+    let made = unsafe {
+        SetLastError(WIN32_ERROR(0));
+        SetClipboardData(format, None)
+    };
+    match made {
+        Err(e) if e.code().is_err() => Err(e).step("promise picture"),
+        _ => Ok(()),
     }
 }
 
@@ -144,53 +274,155 @@ impl Drop for Open {
     }
 }
 
-/// Hands a copy of `data` to the clipboard, which then owns it.
-fn put(format: u32, data: &[u8]) -> Result<(), PortError> {
-    // SAFETY: the block is exactly as long as `data` and is locked while we write. On success it
-    // belongs to Windows; on failure it is still ours, so we free it.
-    unsafe {
-        let block = GlobalAlloc(GMEM_MOVEABLE, data.len()).step("reserve clipboard memory")?;
-        let to = GlobalLock(block);
-        if to.is_null() {
-            let error = last_error("lock clipboard memory");
-            let _ = GlobalFree(Some(block));
-            return Err(error);
+/// A block of memory being filled on its way to the clipboard. It starts out zeroed, and it is
+/// freed again unless Windows takes it.
+struct Block {
+    handle: HGLOBAL,
+    len: usize,
+}
+
+impl Block {
+    fn new(len: usize) -> Result<Self, PortError> {
+        if len == 0 {
+            return Err(PortError::BadPicture);
         }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), to.cast::<u8>(), data.len());
-        // Reports an "error" with code 0 when the last lock is released.
-        let _ = GlobalUnlock(block);
-        if let Err(e) = SetClipboardData(format, Some(HANDLE(block.0))) {
-            let _ = GlobalFree(Some(block));
-            return Err(e).step("set clipboard data");
+        // SAFETY: asks for `len` zeroed bytes. Until `give` the block is ours alone.
+        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len) }
+            .step("reserve clipboard memory")?;
+        Ok(Self { handle, len })
+    }
+
+    /// Lets `write` fill the block's bytes.
+    fn fill<T>(&self, write: impl FnOnce(&mut [u8]) -> T) -> Result<T, PortError> {
+        // SAFETY: the block is alive and ours. It stays locked for as long as the slice is used,
+        // which covers exactly the `len` bytes that were reserved. Nothing else points into it.
+        unsafe {
+            let at = GlobalLock(self.handle);
+            if at.is_null() {
+                return Err(last_error("lock clipboard memory"));
+            }
+            let written = write(std::slice::from_raw_parts_mut(at.cast::<u8>(), self.len));
+            // Reports an "error" with code 0 when the last lock is released.
+            let _ = GlobalUnlock(self.handle);
+            Ok(written)
         }
     }
-    Ok(())
+
+    /// Hands the block to the clipboard. On success it belongs to Windows, on failure to us.
+    fn give(self, format: u32) -> Result<(), PortError> {
+        // SAFETY: the clipboard is open, and so is a program that asked for data when we answer
+        // `WM_RENDERFORMAT`. The block is complete and unlocked.
+        let given = unsafe { SetClipboardData(format, Some(HANDLE(self.handle.0))) };
+        match given {
+            Ok(_) => {
+                // Not ours to free any more.
+                std::mem::forget(self);
+                Ok(())
+            }
+            Err(e) => Err(e).step("set clipboard data"),
+        }
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        // SAFETY: the block is still ours, because `give` forgets it once Windows has it.
+        unsafe {
+            let _ = GlobalFree(Some(self.handle));
+        }
+    }
+}
+
+/// Puts `len` bytes on the clipboard, written by `write` straight into its memory.
+fn put_with(
+    format: u32,
+    len: usize,
+    write: impl FnOnce(&mut [u8]) -> Result<(), PortError>,
+) -> Result<(), PortError> {
+    let block = Block::new(len)?;
+    block.fill(write)??;
+    block.give(format)
+}
+
+/// `data` as it is, and when `end` is set one zero byte after it.
+fn put_bytes(format: u32, data: &[u8], end: bool) -> Result<(), PortError> {
+    let len = data
+        .len()
+        .checked_add(usize::from(end))
+        .ok_or(PortError::BadPicture)?;
+    put_with(format, len, |out| {
+        out.get_mut(..data.len())
+            .ok_or(PortError::BadPicture)?
+            .copy_from_slice(data);
+        Ok(())
+    })
+}
+
+/// The plain 24-bit bitmap, written row by row into the clipboard's own memory.
+fn put_bitmap(format: u32, picture: &Picture) -> Result<(), PortError> {
+    put_with(format, bitmap_len(picture.size())?, |out| {
+        write_bitmap(out, picture)
+    })
+}
+
+fn put_files(format: u32, files: &[PathBuf]) -> Result<(), PortError> {
+    put_with(format, drop_list_len(files)?, |out| {
+        write_drop_list(out, files)
+    })
+}
+
+/// How many bytes a row takes: three to a pixel, padded to a multiple of four.
+fn row_stride(width: usize) -> Result<usize, PortError> {
+    width
+        .checked_mul(3)
+        .and_then(|n| n.checked_next_multiple_of(4))
+        .ok_or(PortError::BadPicture)
+}
+
+fn bitmap_body_len(size: PxSize) -> Result<usize, PortError> {
+    let width = usize::try_from(size.w).map_err(|_| PortError::BadPicture)?;
+    let height = usize::try_from(size.h).map_err(|_| PortError::BadPicture)?;
+    row_stride(width)?
+        .checked_mul(height)
+        // The header tells the length of the pixels in 32 bits.
+        .filter(|body| u32::try_from(*body).is_ok())
+        .ok_or(PortError::BadPicture)
+}
+
+fn bitmap_len(size: PxSize) -> Result<usize, PortError> {
+    bitmap_body_len(size)?
+        .checked_add(DIB_HEADER)
+        .ok_or(PortError::BadPicture)
 }
 
 /// The plain 24-bit bitmap that every program understands: bottom row first, rows padded to four
-/// bytes, see-through parts on white.
-fn device_independent(picture: &Picture) -> Result<Vec<u8>, PortError> {
+/// bytes, see-through parts on white. `out` is as long as `bitmap_len` says and starts zeroed.
+fn write_bitmap(out: &mut [u8], picture: &Picture) -> Result<(), PortError> {
     let size = picture.size();
-    let stride = (size.w as usize * 3).next_multiple_of(4);
-    let body = stride
-        .checked_mul(size.h as usize)
-        .filter(|n| u32::try_from(*n).is_ok())
+    let body_len = bitmap_body_len(size)?;
+    let (header, body) = out
+        .split_at_mut_checked(DIB_HEADER)
         .ok_or(PortError::BadPicture)?;
-    let mut out = Vec::with_capacity(DIB_HEADER + body);
-    out.extend((DIB_HEADER as u32).to_le_bytes());
-    out.extend(size.w.to_le_bytes());
-    out.extend(size.h.to_le_bytes());
-    out.extend(1u16.to_le_bytes());
-    out.extend(24u16.to_le_bytes());
-    out.extend(0u32.to_le_bytes());
-    out.extend((body as u32).to_le_bytes());
-    out.resize(DIB_HEADER, 0);
-    for y in (0..size.h).rev() {
-        let start = out.len();
-        out.extend(picture.row(y).iter().flat_map(|p| on_white(*p)));
-        out.resize(start + stride, 0);
+    if body.len() != body_len {
+        return Err(PortError::BadPicture);
     }
-    Ok(out)
+    let in_32_bits = |n: usize| u32::try_from(n).map_err(|_| PortError::BadPicture);
+    let mut fields = [0u8; DIB_HEADER];
+    fields[0..4].copy_from_slice(&in_32_bits(DIB_HEADER)?.to_le_bytes());
+    fields[4..8].copy_from_slice(&size.w.to_le_bytes());
+    // A positive height says that the bottom row comes first.
+    fields[8..12].copy_from_slice(&size.h.to_le_bytes());
+    fields[12..14].copy_from_slice(&1u16.to_le_bytes());
+    fields[14..16].copy_from_slice(&24u16.to_le_bytes());
+    fields[20..24].copy_from_slice(&in_32_bits(body_len)?.to_le_bytes());
+    header.copy_from_slice(&fields);
+    let stride = row_stride(usize::try_from(size.w).map_err(|_| PortError::BadPicture)?)?;
+    for (row, y) in body.chunks_exact_mut(stride).zip((0..size.h).rev()) {
+        for (to, from) in row.chunks_exact_mut(3).zip(picture.row(y)) {
+            to.copy_from_slice(&on_white(*from));
+        }
+    }
+    Ok(())
 }
 
 fn on_white(argb: u32) -> [u8; 3] {
@@ -199,17 +431,193 @@ fn on_white(argb: u32) -> [u8; 3] {
     [b, g, r].map(|c| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8)
 }
 
+/// How many 16-bit units a file's name takes. A name that is relative, empty, too long or holds a
+/// zero is refused: a program that pastes files must never be sent somewhere unexpected.
+fn name_units(file: &Path) -> Result<usize, PortError> {
+    if !file.is_absolute() {
+        return Err(PortError::BadPicture);
+    }
+    let mut units = 0usize;
+    for unit in file.as_os_str().encode_wide() {
+        if unit == 0 {
+            return Err(PortError::BadPicture);
+        }
+        units += 1;
+        if units > MAX_NAME_UNITS {
+            return Err(PortError::BadPicture);
+        }
+    }
+    Ok(units)
+}
+
+/// The header, every name with its zero, and one more zero to end the list.
+fn drop_list_len(files: &[PathBuf]) -> Result<usize, PortError> {
+    if files.is_empty() || files.len() > MAX_PICTURES {
+        return Err(PortError::BadPicture);
+    }
+    let mut len = DROP_HEADER;
+    for file in files {
+        let name = name_units(file)?
+            .checked_add(1)
+            .and_then(|units| units.checked_mul(2))
+            .ok_or(PortError::BadPicture)?;
+        len = len.checked_add(name).ok_or(PortError::BadPicture)?;
+    }
+    len.checked_add(2).ok_or(PortError::BadPicture)
+}
+
+/// The block starts zeroed, so the zero after each name and the empty name that ends the list
+/// are there already.
+fn write_drop_list(out: &mut [u8], files: &[PathBuf]) -> Result<(), PortError> {
+    if out.len() != drop_list_len(files)? {
+        return Err(PortError::BadPicture);
+    }
+    let (header, mut names) = out
+        .split_at_mut_checked(DROP_HEADER)
+        .ok_or(PortError::BadPicture)?;
+    let start = u32::try_from(DROP_HEADER).map_err(|_| PortError::BadPicture)?;
+    let mut fields = [0u8; DROP_HEADER];
+    // Where the names start; then the drop point and "outside the window" (both unused); then
+    // "the names are 16-bit".
+    fields[0..4].copy_from_slice(&start.to_le_bytes());
+    fields[16..20].copy_from_slice(&1u32.to_le_bytes());
+    header.copy_from_slice(&fields);
+    for file in files {
+        for unit in file.as_os_str().encode_wide() {
+            let (to, rest) = names
+                .split_first_chunk_mut::<2>()
+                .ok_or(PortError::BadPicture)?;
+            *to = unit.to_le_bytes();
+            names = rest;
+        }
+        names = names.get_mut(2..).ok_or(PortError::BadPicture)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use domain::geometry::PxSize;
+
+    fn bitmap_of(picture: &Picture) -> Vec<u8> {
+        let mut out = vec![0; bitmap_len(picture.size()).unwrap()];
+        write_bitmap(&mut out, picture).unwrap();
+        out
+    }
 
     #[test]
     fn the_plain_bitmap_is_upside_down_padded_and_opaque() {
         let p = Picture::new(PxSize::new(1, 2), vec![0xff01_0203, 0x00aa_bbcc]).unwrap();
-        let d = device_independent(&p).unwrap();
+        let d = bitmap_of(&p);
         assert_eq!(d.len(), DIB_HEADER + 8);
         assert_eq!(d[40..], [255, 255, 255, 0, 3, 2, 1, 0]);
         assert_eq!(d[14..16], [24, 0]);
+        // The length of the pixels, and a positive height for a bitmap that starts at the bottom.
+        assert_eq!(d[20..24], 8u32.to_le_bytes());
+        assert_eq!(d[8..12], 2i32.to_le_bytes());
+    }
+
+    #[test]
+    fn rows_of_every_width_get_their_padding_and_the_right_pixels() {
+        for width in 1..=9 {
+            let argb = (0..width * 2)
+                .map(|i| 0xff00_0000 | (i as u32 * 0x0001_0101))
+                .collect();
+            let p = Picture::new(PxSize::new(width, 2), argb).unwrap();
+            let d = bitmap_of(&p);
+            let w = width as usize;
+            let stride = (w * 3).next_multiple_of(4);
+            assert_eq!(d.len(), DIB_HEADER + 2 * stride);
+            for y in 0..2usize {
+                let row = &d[DIB_HEADER + (1 - y) * stride..][..stride];
+                for x in 0..w {
+                    let want = p.argb()[y * w + x].to_le_bytes();
+                    assert_eq!(row[x * 3..x * 3 + 3], want[..3]);
+                }
+                assert!(row[w * 3..].iter().all(|b| *b == 0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_bitmap_that_does_not_fit_its_block_is_refused() {
+        let p = Picture::new(PxSize::new(2, 2), vec![0; 4]).unwrap();
+        let mut short = vec![0; bitmap_len(p.size()).unwrap() - 1];
+        assert!(write_bitmap(&mut short, &p).is_err());
+        assert!(bitmap_len(PxSize::new(i32::MAX, i32::MAX)).is_err());
+        assert!(bitmap_len(PxSize::new(-1, 1)).is_err());
+    }
+
+    fn files(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn a_list_of_files_is_a_header_wide_names_and_a_double_zero_at_the_end() {
+        let list = files(&[r"C:\a\SnapKub 1.png", r"C:\b.png"]);
+        let mut out = vec![0xAA; drop_list_len(&list).unwrap()];
+        // The block comes zeroed from Windows; writing must not depend on anything else.
+        out.fill(0);
+        write_drop_list(&mut out, &list).unwrap();
+        let units: Vec<u16> = out[DROP_HEADER..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let text: Vec<String> = units
+            .split(|u| *u == 0)
+            .map(String::from_utf16_lossy)
+            .collect();
+        assert_eq!(text, [r"C:\a\SnapKub 1.png", r"C:\b.png", "", ""]);
+        // Two zero units end the list, and nothing follows.
+        assert_eq!(units[units.len() - 2..], [0, 0]);
+        // The names start right after the header, and are wide.
+        assert_eq!(out[0..4], 20u32.to_le_bytes());
+        assert_eq!(out[16..20], 1u32.to_le_bytes());
+        assert_eq!(out[4..16], [0; 12]);
+    }
+
+    #[test]
+    fn names_that_are_empty_relative_too_long_or_too_many_are_refused() {
+        assert!(drop_list_len(&[]).is_err());
+        assert!(drop_list_len(&files(&["relative.png"])).is_err());
+        assert!(drop_list_len(&files(&[""])).is_err());
+        let long = format!(r"C:\{}", "a".repeat(MAX_NAME_UNITS));
+        assert!(drop_list_len(&[PathBuf::from(long)]).is_err());
+        let many = vec![PathBuf::from(r"C:\a.png"); MAX_PICTURES + 1];
+        assert!(drop_list_len(&many).is_err());
+        let full = vec![PathBuf::from(r"C:\a.png"); MAX_PICTURES];
+        assert!(drop_list_len(&full).is_ok());
+    }
+
+    #[test]
+    fn a_block_that_is_too_short_is_refused_not_overrun() {
+        let list = files(&[r"C:\a.png"]);
+        let mut short = vec![0; drop_list_len(&list).unwrap() - 1];
+        assert!(write_drop_list(&mut short, &list).is_err());
+        assert!(Block::new(0).is_err());
+    }
+
+    #[test]
+    fn every_format_has_its_own_id_and_is_found_again_by_it() {
+        let ids = Formats {
+            rich: 0xC001,
+            html: 0xC002,
+            png: 0xC003,
+            drop_effect: 0xC004,
+            history: 0xC005,
+            cloud: 0xC006,
+        };
+        for format in [
+            Format::Rich,
+            Format::Html,
+            Format::Files,
+            Format::Png,
+            Format::Bitmap,
+        ] {
+            assert_eq!(ids.format_of(ids.id(format)), Some(format));
+        }
+        assert_eq!(ids.format_of(0xC004), None);
+        assert_eq!(ids.id(Format::Files), 15);
+        assert_eq!(ids.id(Format::Bitmap), 8);
     }
 }

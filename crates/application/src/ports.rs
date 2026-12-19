@@ -1,6 +1,6 @@
 //! Everything the use cases need from the outside world.
 
-use std::{rc::Rc, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use domain::{
     geometry::{PxRect, Scale},
@@ -8,7 +8,10 @@ use domain::{
     picture::{Picture, PictureError},
     picture_set::PictureId,
     settings::Settings,
+    stack::StackError,
 };
+
+use crate::paste::PasteError;
 
 /// One monitor: where it sits on the desk and how large it draws things.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +29,12 @@ pub enum PortError {
     Picture(#[from] PictureError),
     #[error("the picture data cannot be read")]
     BadPicture,
+    #[error("this format is not offered")]
+    NotOffered,
+    #[error(transparent)]
+    Paste(#[from] PasteError),
+    #[error(transparent)]
+    Stack(#[from] StackError),
 }
 
 pub trait ScreenSource: Send + Sync {
@@ -44,10 +53,65 @@ pub trait PictureCodec {
     fn decode(&self, png: &[u8]) -> Result<Picture, PortError>;
 }
 
-/// A picture waiting on the clipboard. Nothing is built until a program asks for it.
+/// One way of putting a picture, or a set of them, on the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Rich text with the pictures in it, for word processors.
+    Rich,
+    /// A web page with the pictures in it, for web editors and mail.
+    Html,
+    /// A list of picture files, for chats and folders.
+    Files,
+    Png,
+    /// The plain bitmap that every program understands.
+    Bitmap,
+}
+
+/// What one format comes to when a program asks for it. It holds people's pictures, so it never
+/// prints them.
+pub enum Rendered {
+    /// Bytes that others hold too, such as a PNG that is kept anyway, so nothing is copied.
+    Bytes(Arc<[u8]>),
+    /// Bytes made just for this request. They are handed over whole and not copied again.
+    Built(Vec<u8>),
+    Picture(Picture),
+    Files(Vec<PathBuf>),
+}
+
+impl Rendered {
+    /// The bytes, for the formats that are plain bytes.
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Built(bytes) => Some(bytes),
+            Self::Picture(_) | Self::Files(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Rendered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bytes(bytes) => write!(f, "Bytes({})", bytes.len()),
+            Self::Built(bytes) => write!(f, "Built({})", bytes.len()),
+            Self::Picture(picture) => write!(f, "{picture:?}"),
+            Self::Files(files) => write!(f, "Files({})", files.len()),
+        }
+    }
+}
+
+/// Something waiting on the clipboard. Nothing is built until a program asks for it.
 pub trait Offered {
-    fn picture(&self) -> Result<Picture, PortError>;
-    fn png(&self) -> Result<Arc<[u8]>, PortError>;
+    /// Best first: a program takes the first one it understands. The list never changes.
+    fn formats(&self) -> &[Format];
+    /// Builds one of the formats. A failure leaves that format empty and nothing else.
+    fn render(&self, format: Format) -> Result<Rendered, PortError>;
+}
+
+/// Draws the round, numbered badge that stands in front of a step in the joined picture.
+pub trait Badge {
+    /// A square picture `side` pixels across. Its corners may be see-through.
+    fn badge(&self, step: usize, side: i32) -> Result<Picture, PortError>;
 }
 
 pub trait ClipboardWriter {
@@ -62,8 +126,13 @@ pub trait SetStore {
     fn read(&self, id: PictureId) -> Result<Vec<u8>, PortError>;
     /// Forgetting a picture that is not there is not an error.
     fn remove(&self, id: PictureId) -> Result<(), PortError>;
-    /// Forgets every picture of every set.
+    /// Forgets every picture of every set, and the files made by `export`.
     fn clear(&self) -> Result<(), PortError>;
+    /// Makes one file per picture, in the order given, for pasting as files. `number` is the step
+    /// the file is named after: `SnapKub 3.png`. Every call makes its files in a place of its own,
+    /// because the program that pasted last time may still be using the files of that paste.
+    /// Answers once per picture, in order: its file, or `None` when it could not be made.
+    fn export(&self, pictures: &[(usize, PictureId)]) -> Result<Vec<Option<PathBuf>>, PortError>;
 }
 
 pub trait SettingsStore {

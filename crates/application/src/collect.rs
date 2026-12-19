@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Every PNG starts with these eight bytes. Anything else is not worth putting in a paste.
-const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+pub(crate) const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
 /// Pictures read for one paste may not add up to more than this. Beyond it the later pictures
 /// are left out and reported, which beats running the app out of memory.
@@ -36,6 +36,47 @@ pub struct Piece {
     pub number: usize,
     pub size: PxSize,
     pub png: Vec<u8>,
+}
+
+/// Reads every picture of `set` from `store`. One that cannot be read is skipped and listed.
+pub fn gather(set: &PictureSet, store: &dyn SetStore) -> Gathered {
+    gather_within(set, store, MAX_SET_BYTES)
+}
+
+fn gather_within(set: &PictureSet, store: &dyn SetStore, byte_budget: usize) -> Gathered {
+    let mut gathered = Gathered {
+        pieces: Vec::with_capacity(set.len()),
+        skipped: Vec::new(),
+        numbered: set.steps_on(),
+    };
+    let mut bytes_so_far = 0usize;
+    for (index, item) in set.items().iter().enumerate() {
+        let number = index + 1;
+        match read_png(store, item.id, bytes_so_far, byte_budget) {
+            Some(png) => {
+                bytes_so_far += png.len();
+                gathered.pieces.push(Piece {
+                    number,
+                    size: item.size,
+                    png,
+                });
+            }
+            None => gathered.skipped.push(number),
+        }
+    }
+    gathered
+}
+
+/// A readable PNG that still fits in the budget, or nothing.
+pub(crate) fn read_png(
+    store: &dyn SetStore,
+    id: PictureId,
+    bytes_so_far: usize,
+    byte_budget: usize,
+) -> Option<Vec<u8>> {
+    let png = store.read(id).ok()?;
+    let total = bytes_so_far.checked_add(png.len())?;
+    (png.starts_with(&PNG_SIGNATURE) && total <= byte_budget).then_some(png)
 }
 
 /// What could be read of the set. A picture that could not be read is left out and listed,
@@ -137,27 +178,7 @@ impl Collect {
 
     /// Reads every picture of the set. One that cannot be read is skipped and listed.
     pub fn gather(&self) -> Gathered {
-        let mut gathered = Gathered {
-            pieces: Vec::with_capacity(self.set.len()),
-            skipped: Vec::new(),
-            numbered: self.set.steps_on(),
-        };
-        let mut bytes_so_far = 0usize;
-        for (index, item) in self.set.items().iter().enumerate() {
-            let number = index + 1;
-            match self.read_png(item.id, bytes_so_far) {
-                Some(png) => {
-                    bytes_so_far += png.len();
-                    gathered.pieces.push(Piece {
-                        number,
-                        size: item.size,
-                        png,
-                    });
-                }
-                None => gathered.skipped.push(number),
-            }
-        }
-        gathered
+        gather_within(&self.set, &*self.store, self.byte_budget)
     }
 
     /// Empties the set and its files. The new set starts even if the old files cannot all be
@@ -165,13 +186,6 @@ impl Collect {
     pub fn start_new(&mut self) -> Result<(), PortError> {
         self.set.clear();
         self.store.clear()
-    }
-
-    /// A readable PNG that still fits in the budget, or nothing.
-    fn read_png(&self, id: PictureId, bytes_so_far: usize) -> Option<Vec<u8>> {
-        let png = self.store.read(id).ok()?;
-        let total = bytes_so_far.checked_add(png.len())?;
-        (png.starts_with(&PNG_SIGNATURE) && total <= self.byte_budget).then_some(png)
     }
 
     /// Best effort: a file that cannot be deleted now is swept up later.
@@ -182,64 +196,11 @@ impl Collect {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, collections::HashMap, sync::Arc};
+    use std::sync::Arc;
 
     use super::*;
+    use crate::testing::{Memory, WRONG};
     use domain::picture_set::MAX_PICTURES;
-
-    const WRONG: PortError = PortError::System {
-        what: "test store",
-        code: 5,
-    };
-
-    /// Keeps files in memory and fails on request.
-    #[derive(Default)]
-    struct Memory {
-        files: RefCell<HashMap<u64, Vec<u8>>>,
-        fail_keep: RefCell<bool>,
-        fail_read: RefCell<Vec<u64>>,
-        fail_clear: RefCell<bool>,
-    }
-
-    impl Memory {
-        fn count(&self) -> usize {
-            self.files.borrow().len()
-        }
-
-        fn has(&self, id: PictureId) -> bool {
-            self.files.borrow().contains_key(&id.get())
-        }
-    }
-
-    impl SetStore for Memory {
-        fn keep(&self, id: PictureId, png: &[u8]) -> Result<(), PortError> {
-            if *self.fail_keep.borrow() {
-                return Err(WRONG);
-            }
-            self.files.borrow_mut().insert(id.get(), png.to_vec());
-            Ok(())
-        }
-
-        fn read(&self, id: PictureId) -> Result<Vec<u8>, PortError> {
-            if self.fail_read.borrow().contains(&id.get()) {
-                return Err(WRONG);
-            }
-            self.files.borrow().get(&id.get()).cloned().ok_or(WRONG)
-        }
-
-        fn remove(&self, id: PictureId) -> Result<(), PortError> {
-            self.files.borrow_mut().remove(&id.get());
-            Ok(())
-        }
-
-        fn clear(&self) -> Result<(), PortError> {
-            self.files.borrow_mut().clear();
-            if *self.fail_clear.borrow() {
-                return Err(WRONG);
-            }
-            Ok(())
-        }
-    }
 
     /// A PNG signature followed by each pixel's lowest byte: enough to tell pictures apart.
     struct Fake;
