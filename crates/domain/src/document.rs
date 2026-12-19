@@ -1,0 +1,1105 @@
+//! The picture editor's document: the original picture, what was drawn on it, the part kept and the backdrop.
+//! It is a value. Every change gives back a new document that shares what it did not touch,
+//! so undo is just keeping the old ones.
+//!
+//! All marks are in picture pixels, not screen pixels, so zoom never changes them.
+//! Dragging a mark: keep the document from when the drag began and ask it for the result of the whole drag
+//! each time, rather than adding up small moves.
+
+mod geom;
+mod history;
+mod mark;
+mod redact;
+mod reshape;
+mod shape;
+mod stroke;
+
+use std::sync::Arc;
+
+pub use geom::{Circle, PicPoint, PicRect};
+pub use history::{History, MAX_UNDO_STEPS};
+pub use mark::{
+    ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_FONT_SIZE, BADGE_RADIUS, FRAME_WIDTH,
+    HIGHLIGHTER_ALPHA, HIGHLIGHTER_WIDTH, MAX_TEXT_CHARS, Mark, MarkId, PEN_WIDTH, Shape, Swatch,
+    TEXT_SIZE, Text,
+};
+pub use redact::{COVER_ARGB, cover_up};
+pub use reshape::Handle;
+pub use shape::{TEXT_LINE_HEIGHT, arrow_head, badge_circle};
+pub use stroke::{MAX_RAW_STROKE_POINTS, MAX_STROKE_POINTS, Stroke};
+
+use crate::geometry::{PxRect, PxSize};
+use crate::picture::{Picture, PictureError, checked_area};
+use reshape::{snap_to_45, square_corner};
+
+/// A walkthrough rarely needs a few dozen marks. 500 keeps every undo step and every click test cheap.
+pub const MAX_MARKS: usize = 500;
+
+/// The design throws away a crop smaller than this: it is a slip of the hand, not a crop.
+pub const MIN_CROP_SIDE: i32 = 16;
+
+/// A drag shorter than this is a slip too, so it makes no arrow, frame or cover.
+pub const MIN_DRAG: f32 = 2.0;
+
+/// The backdrop reaches this far past the picture on every side, as the design shows it.
+pub const BACKGROUND_PADDING: i32 = 36;
+/// The picture's own corners are rounded by this much when it sits on a backdrop.
+pub const BACKGROUND_CORNER: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DocumentError {
+    #[error("there is no such mark")]
+    NoSuchMark,
+    #[error("a position or size was not a number")]
+    NotFinite,
+    #[error("a picture holds at most {MAX_MARKS} marks")]
+    TooManyMarks,
+    #[error("that is too small to be a mark")]
+    TooSmall,
+    #[error("a text mark needs some text")]
+    EmptyText,
+    #[error("only text marks have text")]
+    NotText,
+    #[error("a cover keeps one colour, so that it always hides")]
+    NoColour,
+    #[error("this mark cannot be changed from that handle")]
+    NoSuchHandle,
+    #[error("the part to keep must be at least {MIN_CROP_SIDE} pixels each way")]
+    CropTooSmall,
+    #[error(transparent)]
+    Picture(#[from] PictureError),
+}
+
+#[derive(Clone, Debug)]
+pub struct Document {
+    picture: Picture,
+    /// Bottom to top. Each mark is shared with every other document that still has it.
+    marks: Arc<[Arc<Mark>]>,
+    /// `None` keeps the whole picture.
+    crop: Option<PxRect>,
+    background: Option<Swatch>,
+    next_id: u32,
+}
+
+impl Document {
+    pub fn new(picture: Picture) -> Self {
+        Self {
+            picture,
+            marks: Arc::from(Vec::new()),
+            crop: None,
+            background: None,
+            next_id: 0,
+        }
+    }
+
+    /// The original, never changed. Share it; do not copy it.
+    pub fn picture(&self) -> &Picture {
+        &self.picture
+    }
+
+    /// Bottom to top, the order they are drawn in.
+    pub fn marks(&self) -> &[Arc<Mark>] {
+        &self.marks
+    }
+
+    pub fn mark(&self, id: MarkId) -> Option<&Mark> {
+        self.marks.iter().map(Arc::as_ref).find(|m| m.id == id)
+    }
+
+    /// The label of a step number: its place among the step numbers.
+    /// Worked out each time, so deleting one makes the rest close ranks and no number is skipped.
+    pub fn step_number(&self, id: MarkId) -> Option<u32> {
+        let mut count = 0u32;
+        for mark in self.marks.iter() {
+            let is_step = matches!(mark.shape, Shape::Step { .. });
+            if is_step {
+                count = count.saturating_add(1);
+            }
+            if mark.id == id {
+                return is_step.then_some(count);
+            }
+        }
+        None
+    }
+
+    /// The part of the picture that is kept: all of it unless cropped.
+    pub fn crop(&self) -> PxRect {
+        self.crop.unwrap_or_else(|| whole(self.picture.size()))
+    }
+
+    pub fn background(&self) -> Option<Swatch> {
+        self.background
+    }
+
+    /// The size of the finished image: the kept part, plus the backdrop. Refuses anything over the pixel limit.
+    pub fn output_size(&self) -> Result<PxSize, PictureError> {
+        padded_size(self.crop().size(), self.background.is_some())
+    }
+
+    /// The original with every covered pixel replaced for good. Anything that leaves the app
+    /// (copy, save, pin, text reading) must start from this, before anything else is drawn.
+    pub fn redacted_picture(&self) -> Result<Picture, PictureError> {
+        let covers: Vec<PicRect> = self
+            .marks
+            .iter()
+            .filter_map(|m| match &m.shape {
+                Shape::Cover { rect } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        cover_up(&self.picture, &covers)
+    }
+
+    /// An arrow as dragged. With `snap` (Shift) it turns in 45 degree steps. Use the same call to show
+    /// the arrow while dragging and to add it afterwards, so what is shown is what is made.
+    pub fn arrow_from_drag(
+        &self,
+        from: PicPoint,
+        to: PicPoint,
+        colour: Swatch,
+        snap: bool,
+    ) -> Shape {
+        let area = self.area();
+        if snap && from.is_finite() && to.is_finite() {
+            let from = area.clamp_point(from);
+            let to = snap_to_45(from, area.clamp_point(to), area);
+            return Shape::Arrow { from, to, colour };
+        }
+        Shape::Arrow { from, to, colour }
+    }
+
+    /// A frame as dragged. With `square` (Shift) the sides are equal.
+    pub fn frame_from_drag(&self, a: PicPoint, b: PicPoint, colour: Swatch, square: bool) -> Shape {
+        let area = self.area();
+        if !a.is_finite() || !b.is_finite() {
+            // Left as it is, so that adding it is refused instead of the bad number being quietly mended.
+            return Shape::Frame {
+                rect: PicRect::new(a.x, a.y, b.x, b.y),
+                colour,
+            };
+        }
+        let b = if square {
+            square_corner(area.clamp_point(a), area.clamp_point(b), area)
+        } else {
+            b
+        };
+        Shape::Frame {
+            rect: PicRect::between(a, b),
+            colour,
+        }
+    }
+
+    /// The topmost mark under a point. `tolerance` is how far off a click may be, in picture pixels,
+    /// which the caller works out from the zoom so that marks are as easy to hit at every zoom.
+    pub fn hit(&self, at: PicPoint, tolerance: f32) -> Option<MarkId> {
+        if !at.is_finite() {
+            return None;
+        }
+        let tolerance = sane_tolerance(tolerance);
+        self.marks
+            .iter()
+            .rev()
+            .find(|m| m.shape.is_under(at, tolerance))
+            .map(|m| m.id)
+    }
+
+    /// Where to draw the grips of a selected mark.
+    pub fn handles(&self, id: MarkId) -> Vec<(Handle, PicPoint)> {
+        self.mark(id).map(|m| m.shape.handles()).unwrap_or_default()
+    }
+
+    /// The grip of a selected mark nearest to a point, if one is close enough.
+    pub fn handle_at(&self, id: MarkId, at: PicPoint, tolerance: f32) -> Option<Handle> {
+        let reach = sane_tolerance(tolerance);
+        self.handles(id)
+            .into_iter()
+            .map(|(handle, spot)| (handle, spot.distance(at)))
+            .filter(|(_, distance)| *distance <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(handle, _)| handle)
+    }
+
+    /// Puts a mark on top. Strokes are thinned and capped, text is cleaned, and everything is pulled
+    /// inside the picture. Anything that is not a number, or too small to see, is refused.
+    pub fn with_mark(&self, shape: Shape) -> Result<(Self, MarkId), DocumentError> {
+        if self.marks.len() >= MAX_MARKS {
+            return Err(DocumentError::TooManyMarks);
+        }
+        let shape = self.fitted(shape)?;
+        let next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or(DocumentError::TooManyMarks)?;
+        let id = MarkId(self.next_id);
+        let mut marks = self.marks.to_vec();
+        marks.push(Arc::new(Mark { id, shape }));
+        let document = Self {
+            marks: marks.into(),
+            next_id,
+            ..self.clone()
+        };
+        Ok((document, id))
+    }
+
+    pub fn without_mark(&self, id: MarkId) -> Result<Self, DocumentError> {
+        let (index, _) = self.find(id)?;
+        let mut marks = self.marks.to_vec();
+        marks.remove(index);
+        Ok(self.with_marks(marks))
+    }
+
+    /// The mark moved by `dx`, `dy` picture pixels, stopping where it would leave the picture.
+    pub fn with_moved(&self, id: MarkId, dx: f32, dy: f32) -> Result<Self, DocumentError> {
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err(DocumentError::NotFinite);
+        }
+        let (index, mark) = self.find(id)?;
+        let (area, reach) = (self.area(), mark.shape.extent());
+        let dx = dx.max(area.left - reach.left).min(area.right - reach.right);
+        let dy = dy.max(area.top - reach.top).min(area.bottom - reach.bottom);
+        self.replacing(index, mark.shape.translated(dx, dy))
+    }
+
+    /// The mark with one grip dragged to `to`. `constrain` is Shift: arrows turn in 45 degree steps and
+    /// frames stay square. A grip that the mark does not have is refused.
+    pub fn with_reshaped(
+        &self,
+        id: MarkId,
+        handle: Handle,
+        to: PicPoint,
+        constrain: bool,
+    ) -> Result<Self, DocumentError> {
+        let (index, mark) = self.find(id)?;
+        let to = self.fitted_point(to)?;
+        let shape = mark
+            .shape
+            .reshaped(handle, to, constrain, self.area())
+            .ok_or(DocumentError::NoSuchHandle)?;
+        self.replacing(index, self.fitted(shape)?)
+    }
+
+    pub fn with_colour(&self, id: MarkId, colour: Swatch) -> Result<Self, DocumentError> {
+        let (index, mark) = self.find(id)?;
+        let shape = mark
+            .shape
+            .recoloured(colour)
+            .ok_or(DocumentError::NoColour)?;
+        self.replacing(index, shape)
+    }
+
+    /// New words for a text mark. Empty text is refused: delete the mark instead.
+    pub fn with_text(&self, id: MarkId, words: &str) -> Result<Self, DocumentError> {
+        let (index, mark) = self.find(id)?;
+        let Shape::Text { at, colour, .. } = &mark.shape else {
+            return Err(DocumentError::NotText);
+        };
+        let text = Text::new(words).ok_or(DocumentError::EmptyText)?;
+        let shape = Shape::Text {
+            at: *at,
+            text,
+            colour: *colour,
+        };
+        self.replacing(index, shape)
+    }
+
+    /// Keeps only `wanted` (in picture pixels), cut to the picture. `None` keeps all of it again.
+    /// A box dragged backwards is the same box. Smaller than `MIN_CROP_SIDE` after cutting is refused.
+    pub fn with_crop(&self, wanted: Option<PxRect>) -> Result<Self, DocumentError> {
+        let size = self.picture.size();
+        let crop = match wanted {
+            Some(wanted) => Some(fit_crop(wanted, size)?).filter(|c| *c != whole(size)),
+            None => None,
+        };
+        Ok(Self {
+            crop,
+            ..self.clone()
+        })
+    }
+
+    /// A backdrop behind the picture, or none. Refused if the image would then be over the pixel limit.
+    pub fn with_background(&self, background: Option<Swatch>) -> Result<Self, DocumentError> {
+        let next = Self {
+            background,
+            ..self.clone()
+        };
+        next.output_size()?;
+        Ok(next)
+    }
+
+    fn area(&self) -> PicRect {
+        PicRect::of_size(self.picture.size())
+    }
+
+    fn find(&self, id: MarkId) -> Result<(usize, &Mark), DocumentError> {
+        self.marks
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.id == id)
+            .map(|(i, m)| (i, m.as_ref()))
+            .ok_or(DocumentError::NoSuchMark)
+    }
+
+    fn with_marks(&self, marks: Vec<Arc<Mark>>) -> Self {
+        Self {
+            marks: marks.into(),
+            ..self.clone()
+        }
+    }
+
+    /// The same document with the mark at `index` given a new shape (and checked on the way).
+    fn replacing(&self, index: usize, shape: Shape) -> Result<Self, DocumentError> {
+        let shape = self.fitted(shape)?;
+        let mut marks = self.marks.to_vec();
+        let slot = marks.get_mut(index).ok_or(DocumentError::NoSuchMark)?;
+        *slot = Arc::new(Mark { id: slot.id, shape });
+        Ok(self.with_marks(marks))
+    }
+
+    fn fitted_point(&self, p: PicPoint) -> Result<PicPoint, DocumentError> {
+        if !p.is_finite() {
+            return Err(DocumentError::NotFinite);
+        }
+        Ok(self.area().clamp_point(p))
+    }
+
+    fn fitted_rect(&self, r: PicRect) -> Result<PicRect, DocumentError> {
+        if !r.is_finite() {
+            return Err(DocumentError::NotFinite);
+        }
+        let corners = PicRect::between(
+            PicPoint::new(r.left, r.top),
+            PicPoint::new(r.right, r.bottom),
+        );
+        Ok(corners.clamp_within(self.area()))
+    }
+
+    /// The gate every mark passes on the way in: numbers are real, everything is on the picture, and
+    /// nothing is too small to be seen. A cover must have area, or it would hide nothing and say it did.
+    fn fitted(&self, shape: Shape) -> Result<Shape, DocumentError> {
+        let area = self.area();
+        Ok(match shape {
+            Shape::Pen { stroke, colour } => Shape::Pen {
+                stroke: stroke.clamped_to(area).ok_or(DocumentError::TooSmall)?,
+                colour,
+            },
+            Shape::Highlighter { stroke, colour } => Shape::Highlighter {
+                stroke: stroke.clamped_to(area).ok_or(DocumentError::TooSmall)?,
+                colour,
+            },
+            Shape::Arrow { from, to, colour } => {
+                let (from, to) = (self.fitted_point(from)?, self.fitted_point(to)?);
+                if from.distance(to) < MIN_DRAG {
+                    return Err(DocumentError::TooSmall);
+                }
+                Shape::Arrow { from, to, colour }
+            }
+            Shape::Frame { rect, colour } => {
+                let rect = self.fitted_rect(rect)?;
+                if rect.width().max(rect.height()) < MIN_DRAG {
+                    return Err(DocumentError::TooSmall);
+                }
+                Shape::Frame { rect, colour }
+            }
+            Shape::Cover { rect } => {
+                let rect = self.fitted_rect(rect)?;
+                if rect.width().min(rect.height()) < MIN_DRAG {
+                    return Err(DocumentError::TooSmall);
+                }
+                Shape::Cover { rect }
+            }
+            Shape::Text { at, text, colour } => Shape::Text {
+                at: self.fitted_point(at)?,
+                text,
+                colour,
+            },
+            Shape::Step { at, colour } => Shape::Step {
+                at: self.fitted_point(at)?,
+                colour,
+            },
+        })
+    }
+}
+
+fn whole(size: PxSize) -> PxRect {
+    PxRect::new(0, 0, size.w, size.h)
+}
+
+/// `kept` with the backdrop's padding on every side if there is one, checked before anyone reserves memory for it.
+fn padded_size(kept: PxSize, with_background: bool) -> Result<PxSize, PictureError> {
+    let pad = if with_background {
+        2 * BACKGROUND_PADDING
+    } else {
+        0
+    };
+    let grown = |side: i32| side.checked_add(pad).ok_or(PictureError::TooLarge);
+    let size = PxSize::new(grown(kept.w)?, grown(kept.h)?);
+    checked_area(size)?;
+    Ok(size)
+}
+
+/// A tolerance that is not a number, or is negative, is no tolerance.
+fn sane_tolerance(tolerance: f32) -> f32 {
+    if tolerance.is_finite() {
+        tolerance.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// The part of `wanted` that lies on the picture. Worked in `i64` so that no position or size,
+/// however large, can overflow.
+fn fit_crop(wanted: PxRect, size: PxSize) -> Result<PxRect, DocumentError> {
+    let edges = |start: i32, length: i32| {
+        let (a, b) = (i64::from(start), i64::from(start) + i64::from(length));
+        (a.min(b), a.max(b))
+    };
+    let ((left, right), (top, bottom)) = (edges(wanted.x, wanted.w), edges(wanted.y, wanted.h));
+    let (left, top) = (left.max(0), top.max(0));
+    let (right, bottom) = (right.min(i64::from(size.w)), bottom.min(i64::from(size.h)));
+    // A picture smaller than the minimum can still be kept whole.
+    let (least_w, least_h) = (MIN_CROP_SIDE.min(size.w), MIN_CROP_SIDE.min(size.h));
+    if right - left < i64::from(least_w) || bottom - top < i64::from(least_h) {
+        return Err(DocumentError::CropTooSmall);
+    }
+    let to_i32 = |v: i64| i32::try_from(v).map_err(|_| DocumentError::CropTooSmall);
+    Ok(PxRect::new(
+        to_i32(left)?,
+        to_i32(top)?,
+        to_i32(right - left)?,
+        to_i32(bottom - top)?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pt(x: f32, y: f32) -> PicPoint {
+        PicPoint::new(x, y)
+    }
+
+    fn blank(w: i32, h: i32) -> Document {
+        let size = PxSize::new(w, h);
+        Document::new(Picture::new(size, vec![0xFF11_2233; (w * h) as usize]).unwrap())
+    }
+
+    fn add(d: &Document, shape: Shape) -> (Document, MarkId) {
+        d.with_mark(shape).unwrap()
+    }
+
+    fn step(at: PicPoint) -> Shape {
+        Shape::Step {
+            at,
+            colour: Swatch::Orange,
+        }
+    }
+
+    fn frame(l: f32, t: f32, r: f32, b: f32) -> Shape {
+        Shape::Frame {
+            rect: PicRect::new(l, t, r, b),
+            colour: Swatch::Blue,
+        }
+    }
+
+    fn cover(l: f32, t: f32, r: f32, b: f32) -> Shape {
+        Shape::Cover {
+            rect: PicRect::new(l, t, r, b),
+        }
+    }
+
+    fn pen(points: &[PicPoint]) -> Shape {
+        Shape::Pen {
+            stroke: Stroke::new(points).unwrap(),
+            colour: Swatch::Black,
+        }
+    }
+
+    fn extent(d: &Document, id: MarkId) -> PicRect {
+        d.mark(id).unwrap().shape.extent()
+    }
+
+    /// The points of a pen or highlighter mark; nothing for any other mark.
+    fn stroke_points(d: &Document, id: MarkId) -> Vec<PicPoint> {
+        match d.mark(id).map(|m| &m.shape) {
+            Some(Shape::Pen { stroke, .. } | Shape::Highlighter { stroke, .. }) => {
+                stroke.points().to_vec()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn words(d: &Document, id: MarkId) -> String {
+        match d.mark(id).map(|m| &m.shape) {
+            Some(Shape::Text { text, .. }) => text.as_str().to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    #[test]
+    fn a_change_gives_a_new_document_and_shares_the_rest() {
+        let d0 = blank(200, 100);
+        let (d1, a) = add(&d0, step(pt(10.0, 10.0)));
+        let (d2, b) = add(&d1, step(pt(50.0, 10.0)));
+        assert_eq!(
+            (d0.marks().len(), d1.marks().len(), d2.marks().len()),
+            (0, 1, 2)
+        );
+        // The picture and the untouched mark are the same memory, not copies.
+        assert!(std::ptr::eq(d0.picture().argb(), d2.picture().argb()));
+        assert!(Arc::ptr_eq(&d1.marks()[0], &d2.marks()[0]));
+        let d3 = d2.with_moved(b, 5.0, 0.0).unwrap();
+        assert!(Arc::ptr_eq(&d2.marks()[0], &d3.marks()[0]));
+        assert!(!Arc::ptr_eq(&d2.marks()[1], &d3.marks()[1]));
+        assert_ne!(a, b);
+        assert_eq!(extent(&d2, b).left, 50.0);
+    }
+
+    #[test]
+    fn the_topmost_mark_is_hit_first() {
+        let d = blank(300, 200);
+        let (d, bottom) = add(&d, cover(50.0, 50.0, 150.0, 150.0));
+        let (d, middle) = add(&d, frame(60.0, 60.0, 140.0, 140.0));
+        let (d, top) = add(&d, step(pt(100.0, 100.0)));
+        assert_eq!(d.hit(pt(100.0, 100.0), 0.0), Some(top));
+        // On the frame line, away from the number: the frame is above the cover.
+        assert_eq!(d.hit(pt(60.0, 100.0), 0.0), Some(middle));
+        // Inside the cover only.
+        assert_eq!(d.hit(pt(55.0, 55.0), 0.0), Some(bottom));
+        assert_eq!(d.hit(pt(250.0, 180.0), 0.0), None);
+        // Take the top one away and the next shows through.
+        let d = d.without_mark(top).unwrap();
+        assert_eq!(d.hit(pt(100.0, 100.0), 0.0), Some(bottom));
+    }
+
+    #[test]
+    fn tolerance_makes_thin_marks_easier_to_hit_and_bad_values_do_nothing() {
+        let d = blank(300, 200);
+        let (d, line) = add(&d, pen(&[pt(10.0, 100.0), pt(200.0, 100.0)]));
+        assert_eq!(d.hit(pt(100.0, 108.0), 0.0), None);
+        assert_eq!(d.hit(pt(100.0, 108.0), 8.0), Some(line));
+        assert_eq!(d.hit(pt(100.0, 108.0), f32::NAN), None);
+        assert_eq!(d.hit(pt(100.0, 108.0), -5.0), None);
+        assert_eq!(d.hit(pt(f32::NAN, 100.0), 8.0), None);
+    }
+
+    #[test]
+    fn every_kind_can_be_moved_and_stops_at_the_edge_of_the_picture() {
+        let d = blank(300, 200);
+        let shapes = [
+            pen(&[pt(10.0, 10.0), pt(40.0, 30.0)]),
+            Shape::Highlighter {
+                stroke: Stroke::new(&[pt(10.0, 10.0), pt(40.0, 30.0)]).unwrap(),
+                colour: Swatch::Yellow,
+            },
+            Shape::Arrow {
+                from: pt(10.0, 10.0),
+                to: pt(40.0, 30.0),
+                colour: Swatch::Green,
+            },
+            frame(10.0, 10.0, 40.0, 30.0),
+            Shape::Text {
+                at: pt(10.0, 10.0),
+                text: Text::new("hi").unwrap(),
+                colour: Swatch::White,
+            },
+            step(pt(10.0, 10.0)),
+            cover(10.0, 10.0, 40.0, 30.0),
+        ];
+        for shape in shapes {
+            let (d, id) = add(&d, shape);
+            let before = extent(&d, id);
+            let moved = d.with_moved(id, 25.5, -4.0).unwrap();
+            let after = extent(&moved, id);
+            assert_eq!((after.left, after.top), (before.left + 25.5, 6.0));
+            assert_eq!(
+                (after.width(), after.height()),
+                (before.width(), before.height())
+            );
+            // Far past every edge: it stops with its points on the edge, never off the picture.
+            let far = d.with_moved(id, 5_000.0, 5_000.0).unwrap();
+            let end = extent(&far, id);
+            assert_eq!((end.right, end.bottom), (300.0, 200.0));
+            let back = d.with_moved(id, -5_000.0, -5_000.0).unwrap();
+            let start = extent(&back, id);
+            assert_eq!((start.left, start.top), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn a_moved_stroke_keeps_every_point_exactly() {
+        let d = blank(300, 200);
+        let points = [
+            pt(10.0, 10.0),
+            pt(30.0, 50.0),
+            pt(60.0, 20.0),
+            pt(90.0, 60.0),
+        ];
+        let (d, id) = add(&d, pen(&points));
+        let moved = d.with_moved(id, 7.0, 3.0).unwrap();
+        let expected: Vec<PicPoint> = points.iter().map(|p| p.offset(7.0, 3.0)).collect();
+        assert_eq!(stroke_points(&moved, id), expected);
+    }
+
+    #[test]
+    fn reshaping_works_through_the_document_for_boxes_arrows_and_strokes() {
+        let d = blank(300, 200);
+        let (d, f) = add(&d, frame(100.0, 100.0, 200.0, 160.0));
+        let bigger = d
+            .with_reshaped(f, Handle::BottomRight, pt(250.0, 190.0), false)
+            .unwrap();
+        assert_eq!(extent(&bigger, f), PicRect::new(100.0, 100.0, 250.0, 190.0));
+        let square = d
+            .with_reshaped(f, Handle::BottomRight, pt(250.0, 190.0), true)
+            .unwrap();
+        assert_eq!(extent(&square, f).width(), extent(&square, f).height());
+
+        let (d, c) = add(&d, cover(10.0, 10.0, 60.0, 40.0));
+        let wider = d
+            .with_reshaped(c, Handle::Right, pt(120.0, 999.0), false)
+            .unwrap();
+        assert_eq!(extent(&wider, c), PicRect::new(10.0, 10.0, 120.0, 40.0));
+        // Shift does not bend a cover into a square: a cover hides what the person dragged over.
+        let free = d
+            .with_reshaped(c, Handle::BottomRight, pt(120.0, 50.0), true)
+            .unwrap();
+        assert_eq!(extent(&free, c), PicRect::new(10.0, 10.0, 120.0, 50.0));
+
+        let (d, a) = add(
+            &d,
+            d.arrow_from_drag(pt(20.0, 150.0), pt(80.0, 150.0), Swatch::Blue, false),
+        );
+        let turned = d
+            .with_reshaped(a, Handle::End, pt(80.0, 100.0), false)
+            .unwrap();
+        assert_eq!(extent(&turned, a), PicRect::new(20.0, 100.0, 80.0, 150.0));
+        let snapped = d
+            .with_reshaped(a, Handle::End, pt(82.0, 128.0), true)
+            .unwrap();
+        // Up and to the right by a little: Shift straightens it to flat.
+        assert!(matches!(snapped.mark(a).unwrap().shape, Shape::Arrow { to, .. } if to.y == 150.0));
+
+        let (d, p) = add(
+            &d,
+            pen(&[pt(150.0, 20.0), pt(180.0, 60.0), pt(210.0, 20.0)]),
+        );
+        let scaled = d
+            .with_reshaped(p, Handle::BottomRight, pt(270.0, 100.0), false)
+            .unwrap();
+        assert_eq!(extent(&scaled, p), PicRect::new(150.0, 20.0, 270.0, 100.0));
+    }
+
+    #[test]
+    fn reshaping_refuses_missing_grips_and_bad_numbers() {
+        let d = blank(300, 200);
+        let (d, n) = add(&d, step(pt(50.0, 50.0)));
+        assert_eq!(
+            d.with_reshaped(n, Handle::Right, pt(60.0, 60.0), false)
+                .unwrap_err(),
+            DocumentError::NoSuchHandle
+        );
+        let (d, f) = add(&d, frame(10.0, 10.0, 50.0, 50.0));
+        assert_eq!(
+            d.with_reshaped(f, Handle::Start, pt(60.0, 60.0), false)
+                .unwrap_err(),
+            DocumentError::NoSuchHandle
+        );
+        assert_eq!(
+            d.with_reshaped(f, Handle::Right, pt(f32::NAN, 60.0), false)
+                .unwrap_err(),
+            DocumentError::NotFinite
+        );
+        // Squeezing a cover flat would hide nothing.
+        let (d, c) = add(&d, cover(100.0, 100.0, 140.0, 140.0));
+        assert_eq!(
+            d.with_reshaped(c, Handle::Right, pt(100.5, 0.0), false)
+                .unwrap_err(),
+            DocumentError::TooSmall
+        );
+    }
+
+    #[test]
+    fn grips_can_be_found_by_pointing() {
+        let d = blank(300, 200);
+        let (d, f) = add(&d, frame(100.0, 100.0, 200.0, 160.0));
+        assert_eq!(d.handle_at(f, pt(102.0, 99.0), 6.0), Some(Handle::TopLeft));
+        assert_eq!(d.handle_at(f, pt(150.0, 161.0), 6.0), Some(Handle::Bottom));
+        assert_eq!(d.handle_at(f, pt(150.0, 130.0), 6.0), None);
+        assert_eq!(d.handles(f).len(), 8);
+        assert!(d.handles(MarkId(999)).is_empty());
+    }
+
+    #[test]
+    fn step_numbers_count_up_by_themselves_and_close_ranks_after_a_delete() {
+        let d = blank(300, 200);
+        let (d, one) = add(&d, step(pt(10.0, 10.0)));
+        let (d, _line) = add(&d, frame(20.0, 20.0, 90.0, 90.0));
+        let (d, two) = add(&d, step(pt(50.0, 10.0)));
+        let (d, three) = add(&d, step(pt(90.0, 10.0)));
+        let numbers = |d: &Document| -> Vec<Option<u32>> {
+            d.marks().iter().map(|m| d.step_number(m.id)).collect()
+        };
+        assert_eq!(numbers(&d), [Some(1), None, Some(2), Some(3)]);
+        assert_eq!(
+            (d.step_number(one), d.step_number(three)),
+            (Some(1), Some(3))
+        );
+        // Deleting the middle one: the last becomes 2, with no gap.
+        let d = d.without_mark(two).unwrap();
+        assert_eq!(numbers(&d), [Some(1), None, Some(2)]);
+        assert_eq!(d.step_number(three), Some(2));
+        // The next one added carries on from the highest.
+        let (d, four) = add(&d, step(pt(10.0, 60.0)));
+        assert_eq!(d.step_number(four), Some(3));
+        // Deleting the first renumbers everything after it.
+        let d = d.without_mark(one).unwrap();
+        assert_eq!(
+            (d.step_number(three), d.step_number(four)),
+            (Some(1), Some(2))
+        );
+        assert_eq!(d.step_number(one), None);
+    }
+
+    #[test]
+    fn colour_and_text_can_change_but_a_cover_keeps_its_colour() {
+        let d = blank(300, 200);
+        let (d, t) = add(
+            &d,
+            Shape::Text {
+                at: pt(10.0, 40.0),
+                text: Text::new("old").unwrap(),
+                colour: Swatch::Orange,
+            },
+        );
+        let d2 = d
+            .with_colour(t, Swatch::Green)
+            .unwrap()
+            .with_text(t, "new\nwords")
+            .unwrap();
+        assert!(
+            matches!(&d2.mark(t).unwrap().shape, Shape::Text { text, colour: Swatch::Green, .. } if text.as_str() == "new\nwords")
+        );
+        assert_eq!(
+            d.with_text(t, " \n ").unwrap_err(),
+            DocumentError::EmptyText
+        );
+        let (d, c) = add(&d, cover(10.0, 100.0, 80.0, 130.0));
+        assert_eq!(
+            d.with_colour(c, Swatch::Blue).unwrap_err(),
+            DocumentError::NoColour
+        );
+        assert_eq!(d.with_text(c, "x").unwrap_err(), DocumentError::NotText);
+        assert_eq!(
+            d.with_colour(MarkId(77), Swatch::Blue).unwrap_err(),
+            DocumentError::NoSuchMark
+        );
+    }
+
+    #[test]
+    fn text_is_cleaned_on_the_way_in_and_cut_at_the_cap() {
+        let d = blank(300, 200);
+        let long = "ก".repeat(MAX_TEXT_CHARS * 2);
+        let (d, t) = add(
+            &d,
+            Shape::Text {
+                at: pt(10.0, 40.0),
+                text: Text::new(&long).unwrap(),
+                colour: Swatch::Black,
+            },
+        );
+        assert_eq!(words(&d, t).chars().count(), MAX_TEXT_CHARS);
+    }
+
+    #[test]
+    fn numbers_that_are_not_numbers_are_refused_or_cleaned_never_stored() {
+        let d = blank(300, 200);
+        let nan = f32::NAN;
+        for shape in [
+            step(pt(nan, 5.0)),
+            step(pt(5.0, f32::INFINITY)),
+            frame(0.0, 0.0, nan, 50.0),
+            cover(0.0, f32::NEG_INFINITY, 50.0, 50.0),
+            Shape::Arrow {
+                from: pt(nan, 0.0),
+                to: pt(50.0, 50.0),
+                colour: Swatch::Blue,
+            },
+            Shape::Text {
+                at: pt(nan, nan),
+                text: Text::new("x").unwrap(),
+                colour: Swatch::Blue,
+            },
+        ] {
+            assert_eq!(d.with_mark(shape).unwrap_err(), DocumentError::NotFinite);
+        }
+        // A stroke is cleaned: the bad points go and the good ones stay.
+        let (d, p) = add(
+            &d,
+            pen(&[
+                pt(0.0, 0.0),
+                pt(nan, 5.0),
+                pt(40.0, 40.0),
+                pt(f32::INFINITY, 1.0),
+            ]),
+        );
+        let kept = stroke_points(&d, p);
+        assert!(kept.iter().all(|q| q.is_finite()));
+        assert_eq!(kept.len(), 2);
+        // Moves and reads with bad numbers do nothing.
+        assert_eq!(
+            d.with_moved(p, nan, 0.0).unwrap_err(),
+            DocumentError::NotFinite
+        );
+        assert_eq!(
+            d.with_moved(p, 0.0, f32::INFINITY).unwrap_err(),
+            DocumentError::NotFinite
+        );
+        let arrow = d.arrow_from_drag(pt(nan, 0.0), pt(10.0, 10.0), Swatch::Blue, true);
+        assert_eq!(d.with_mark(arrow).unwrap_err(), DocumentError::NotFinite);
+        let square = d.frame_from_drag(pt(0.0, 0.0), pt(nan, 10.0), Swatch::Blue, true);
+        assert_eq!(d.with_mark(square).unwrap_err(), DocumentError::NotFinite);
+    }
+
+    #[test]
+    fn a_stroke_with_nothing_but_bad_numbers_cannot_even_be_made() {
+        assert!(Stroke::new(&[pt(f32::NAN, f32::NAN), pt(f32::NAN, 0.0)]).is_none());
+    }
+
+    #[test]
+    fn marks_are_pulled_onto_the_picture_and_slips_are_refused() {
+        let d = blank(100, 80);
+        let (d, s) = add(&d, step(pt(-30.0, 500.0)));
+        assert_eq!(extent(&d, s), PicRect::new(0.0, 80.0, 0.0, 80.0));
+        let (d, f) = add(&d, frame(-10.0, -10.0, 400.0, 30.0));
+        assert_eq!(extent(&d, f), PicRect::new(0.0, 0.0, 100.0, 30.0));
+        let tiny = d.with_mark(cover(10.0, 10.0, 11.0, 50.0)).unwrap_err();
+        assert_eq!(tiny, DocumentError::TooSmall);
+        let dot = d.with_mark(Shape::Arrow {
+            from: pt(5.0, 5.0),
+            to: pt(5.5, 5.5),
+            colour: Swatch::Blue,
+        });
+        assert_eq!(dot.unwrap_err(), DocumentError::TooSmall);
+        // A frame or a cover dragged right off the picture has nothing left.
+        assert_eq!(
+            d.with_mark(cover(300.0, 300.0, 400.0, 400.0)).unwrap_err(),
+            DocumentError::TooSmall
+        );
+    }
+
+    #[test]
+    fn shift_keeps_new_arrows_and_frames_true_even_at_the_edge() {
+        let d = blank(400, 300);
+        let (d, a) = add(
+            &d,
+            d.arrow_from_drag(pt(100.0, 100.0), pt(260.0, 112.0), Swatch::Orange, true),
+        );
+        let flat = d.mark(a).unwrap();
+        assert!(matches!(flat.shape, Shape::Arrow { from, to, .. } if from.y == to.y));
+        let (d, f) = add(
+            &d,
+            d.frame_from_drag(pt(300.0, 250.0), pt(399.0, 290.0), Swatch::Orange, true),
+        );
+        let r = extent(&d, f);
+        assert_eq!(r.width(), r.height());
+        let free = d.frame_from_drag(pt(300.0, 250.0), pt(399.0, 290.0), Swatch::Orange, false);
+        assert!(matches!(free, Shape::Frame { rect, .. } if rect.width() != rect.height()));
+    }
+
+    #[test]
+    fn the_number_of_marks_is_capped() {
+        let mut d = blank(300, 200);
+        for i in 0..MAX_MARKS {
+            d = add(&d, step(pt(i as f32 % 300.0, 10.0))).0;
+        }
+        assert_eq!(d.marks().len(), MAX_MARKS);
+        assert_eq!(
+            d.with_mark(step(pt(5.0, 5.0))).unwrap_err(),
+            DocumentError::TooManyMarks
+        );
+        // Deleting one makes room again.
+        let first = d.marks()[0].id;
+        let d = d.without_mark(first).unwrap();
+        assert!(d.with_mark(step(pt(5.0, 5.0))).is_ok());
+    }
+
+    #[test]
+    fn a_strokes_points_are_capped_and_a_huge_scribble_is_still_fast_and_inside_the_picture() {
+        let d = blank(300, 200);
+        // 50,000 raw points, many outside the picture.
+        let raw: Vec<PicPoint> = (0..50_000)
+            .map(|i| {
+                pt(
+                    (i as f32 * 0.37).sin() * 400.0,
+                    (i as f32 * 0.11).cos() * 300.0,
+                )
+            })
+            .collect();
+        let (d, id) = add(
+            &d,
+            Shape::Pen {
+                stroke: Stroke::new(&raw).unwrap(),
+                colour: Swatch::Blue,
+            },
+        );
+        let kept = stroke_points(&d, id);
+        assert!(kept.len() >= 2 && kept.len() <= MAX_STROKE_POINTS);
+        let picture = PicRect::of_size(PxSize::new(300, 200));
+        assert!(kept.iter().all(|p| picture.contains(*p)));
+    }
+
+    #[test]
+    fn crop_is_cut_to_the_picture_flipped_if_backwards_and_refused_when_too_small() {
+        let d = blank(200, 100);
+        // Negative corner: only what is on the picture stays.
+        let c = d.with_crop(Some(PxRect::new(-50, -20, 120, 70))).unwrap();
+        assert_eq!(c.crop(), PxRect::new(0, 0, 70, 50));
+        // Bigger than the picture: that is no crop at all.
+        let all = d
+            .with_crop(Some(PxRect::new(-1_000, -1_000, 5_000, 5_000)))
+            .unwrap();
+        assert_eq!(all.crop(), PxRect::new(0, 0, 200, 100));
+        assert!(all.crop.is_none());
+        // Sticking out on the far side.
+        let far = d.with_crop(Some(PxRect::new(150, 60, 500, 500))).unwrap();
+        assert_eq!(far.crop(), PxRect::new(150, 60, 50, 40));
+        // Dragged up and to the left: negative width and height.
+        let back = d.with_crop(Some(PxRect::new(100, 80, -60, -50))).unwrap();
+        assert_eq!(back.crop(), PxRect::new(40, 30, 60, 50));
+        // Too small, or nothing left on the picture.
+        for bad in [
+            PxRect::new(10, 10, 15, 15),
+            PxRect::new(-10, -10, 20, 20),
+            PxRect::new(500, 500, 50, 50),
+            PxRect::new(0, 0, 0, 0),
+            PxRect::new(10, 10, 100, 0),
+        ] {
+            assert_eq!(
+                d.with_crop(Some(bad)).unwrap_err(),
+                DocumentError::CropTooSmall,
+                "{bad:?}"
+            );
+        }
+        // Extreme numbers cannot overflow.
+        for wild in [
+            PxRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX),
+            PxRect::new(i32::MAX, i32::MAX, i32::MAX, i32::MAX),
+            PxRect::new(i32::MIN, 0, i32::MIN, i32::MIN),
+            PxRect::new(0, 0, i32::MAX, i32::MAX),
+        ] {
+            let _ = d.with_crop(Some(wild));
+        }
+        assert_eq!(
+            d.with_crop(Some(PxRect::new(i32::MAX, 0, i32::MAX, 50)))
+                .unwrap_err(),
+            DocumentError::CropTooSmall
+        );
+        assert_eq!(
+            d.with_crop(Some(PxRect::new(0, 0, i32::MAX, i32::MAX)))
+                .unwrap()
+                .crop(),
+            PxRect::new(0, 0, 200, 100)
+        );
+        // Removing the crop keeps everything again.
+        assert_eq!(
+            c.with_crop(None).unwrap().crop(),
+            PxRect::new(0, 0, 200, 100)
+        );
+    }
+
+    #[test]
+    fn a_picture_smaller_than_the_minimum_crop_can_still_be_kept_whole() {
+        let d = blank(10, 8);
+        assert_eq!(
+            d.with_crop(Some(PxRect::new(0, 0, 10, 8))).unwrap().crop(),
+            PxRect::new(0, 0, 10, 8)
+        );
+        assert_eq!(
+            d.with_crop(Some(PxRect::new(0, 0, 5, 8))).unwrap_err(),
+            DocumentError::CropTooSmall
+        );
+    }
+
+    #[test]
+    fn output_size_adds_the_backdrop_and_refuses_what_is_too_big() {
+        let d = blank(200, 100);
+        assert_eq!(d.output_size(), Ok(PxSize::new(200, 100)));
+        let on = d.with_background(Some(Swatch::White)).unwrap();
+        assert_eq!(on.output_size(), Ok(PxSize::new(272, 172)));
+        let cropped = on.with_crop(Some(PxRect::new(10, 10, 100, 50))).unwrap();
+        assert_eq!(cropped.output_size(), Ok(PxSize::new(172, 122)));
+        let off = on.with_background(None).unwrap();
+        assert_eq!(off.background(), None);
+        assert_eq!(off.output_size(), Ok(PxSize::new(200, 100)));
+    }
+
+    #[test]
+    fn a_backdrop_that_would_push_the_image_over_the_limit_is_refused() {
+        // 10,000 x 9,999 is just under the limit; the backdrop's 72 extra pixels each way push it over.
+        let size = PxSize::new(10_000, 9_999);
+        assert_eq!(padded_size(size, false), Ok(size));
+        assert_eq!(padded_size(size, true), Err(PictureError::TooLarge));
+        // A strip that is long but thin, and sizes whose sum would overflow, are refused without a panic.
+        assert_eq!(
+            padded_size(PxSize::new(99_999_999, 1), true),
+            Err(PictureError::TooLarge)
+        );
+        assert_eq!(
+            padded_size(PxSize::new(i32::MAX, 1), true),
+            Err(PictureError::TooLarge)
+        );
+        assert_eq!(
+            padded_size(PxSize::new(i32::MAX, i32::MAX), false),
+            Err(PictureError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn covers_hide_pixels_whatever_the_crop_or_backdrop() {
+        let d = blank(60, 40);
+        let (d, _) = add(&d, cover(10.5, 5.5, 30.2, 20.9));
+        let (d, _) = add(&d, step(pt(50.0, 30.0)));
+        let covered = |x: i32, y: i32, p: &Picture| {
+            p.pixel(crate::geometry::PxPoint::new(x, y)).unwrap() == COVER_ARGB
+        };
+        let plain = d.redacted_picture().unwrap();
+        // Rounds outward: 10..31 by 5..21.
+        assert!(covered(10, 5, &plain) && covered(30, 20, &plain));
+        assert!(!covered(9, 5, &plain) && !covered(31, 20, &plain) && !covered(10, 21, &plain));
+        // A crop that cuts through the cover, and a backdrop, change nothing about what is hidden.
+        let styled = d
+            .with_crop(Some(PxRect::new(20, 10, 30, 25)))
+            .unwrap()
+            .with_background(Some(Swatch::Yellow))
+            .unwrap();
+        let after = styled.redacted_picture().unwrap();
+        assert_eq!(after.argb(), plain.argb());
+        assert_eq!(after.size(), PxSize::new(60, 40));
+        // The original is untouched.
+        assert!(!covered(15, 10, d.picture()));
+    }
+
+    #[test]
+    fn a_document_without_covers_hands_back_the_same_pixels() {
+        let d = blank(20, 20);
+        let (d, _) = add(&d, frame(1.0, 1.0, 9.0, 9.0));
+        assert!(std::ptr::eq(
+            d.redacted_picture().unwrap().argb(),
+            d.picture().argb()
+        ));
+    }
+
+    #[test]
+    fn debug_output_shows_no_words_and_no_pixels() {
+        let d = blank(50, 50);
+        let (d, _) = add(
+            &d,
+            Shape::Text {
+                at: pt(5.0, 20.0),
+                text: Text::new("account 12345").unwrap(),
+                colour: Swatch::Blue,
+            },
+        );
+        let shown = format!("{d:?}");
+        assert!(!shown.contains("12345") && !shown.contains("account"));
+    }
+}

@@ -1,0 +1,357 @@
+//! The geometry of each kind of mark: what it covers, what is under a point, where the renderer draws.
+
+use super::geom::{Circle, PicPoint, PicRect, distance_to_outline, distance_to_segment};
+use super::mark::{
+    ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_RADIUS, FRAME_WIDTH, HIGHLIGHTER_WIDTH,
+    PEN_WIDTH, Shape, Swatch, TEXT_SIZE, Text,
+};
+use super::stroke::Stroke;
+
+/// Distance between the baselines of two lines of text.
+pub const TEXT_LINE_HEIGHT: f32 = 1.5 * TEXT_SIZE;
+
+/// Edges are soft, so a repaint reaches one pixel past what the shape strictly covers.
+const ANTIALIAS_MARGIN: f32 = 1.0;
+
+/// How big a line of text is taken to be, as shares of the text size.
+/// The renderer measures the real thing; the document cannot, so it guesses twice:
+/// wide, so a repaint never misses a letter, and snug, so a click lands near the words.
+struct TextFit {
+    advance: f32,
+    above: f32,
+    below: f32,
+}
+
+const WIDE_FIT: TextFit = TextFit {
+    advance: 1.0,
+    above: 1.4,
+    below: 0.7,
+};
+const SNUG_FIT: TextFit = TextFit {
+    advance: 0.6,
+    above: 0.9,
+    below: 0.3,
+};
+
+/// The two corners of the head of an arrow that ends at `to`.
+pub fn arrow_head(from: PicPoint, to: PicPoint) -> [PicPoint; 2] {
+    let heading = (to.y - from.y).atan2(to.x - from.x);
+    let corner = |lean: f32| {
+        let angle = heading + lean;
+        PicPoint::new(
+            to.x - ARROW_HEAD_LENGTH * angle.cos(),
+            to.y - ARROW_HEAD_LENGTH * angle.sin(),
+        )
+    };
+    [corner(ARROW_HEAD_ANGLE), corner(-ARROW_HEAD_ANGLE)]
+}
+
+/// The disc a step number sits in.
+pub fn badge_circle(centre: PicPoint) -> Circle {
+    Circle {
+        centre,
+        radius: BADGE_RADIUS,
+    }
+}
+
+impl Shape {
+    /// `None` for a cover, whose colour is not a choice.
+    pub fn colour(&self) -> Option<Swatch> {
+        match self {
+            Self::Pen { colour, .. }
+            | Self::Highlighter { colour, .. }
+            | Self::Arrow { colour, .. }
+            | Self::Frame { colour, .. }
+            | Self::Text { colour, .. }
+            | Self::Step { colour, .. } => Some(*colour),
+            Self::Cover { .. } => None,
+        }
+    }
+
+    /// The same mark in another colour; `None` for a cover.
+    pub fn recoloured(&self, colour: Swatch) -> Option<Self> {
+        let mut shape = self.clone();
+        match &mut shape {
+            Self::Pen { colour: c, .. }
+            | Self::Highlighter { colour: c, .. }
+            | Self::Arrow { colour: c, .. }
+            | Self::Frame { colour: c, .. }
+            | Self::Text { colour: c, .. }
+            | Self::Step { colour: c, .. } => *c = colour,
+            Self::Cover { .. } => return None,
+        }
+        Some(shape)
+    }
+
+    /// Where the defining points reach, without the width of the line. Moves are kept inside the picture by this.
+    pub fn extent(&self) -> PicRect {
+        match self {
+            Self::Pen { stroke, .. } | Self::Highlighter { stroke, .. } => stroke.extent(),
+            Self::Arrow { from, to, .. } => PicRect::between(*from, *to),
+            Self::Frame { rect, .. } | Self::Cover { rect } => *rect,
+            Self::Text { at, .. } | Self::Step { at, .. } => PicRect::between(*at, *at),
+        }
+    }
+
+    /// Everything the mark can paint on, stroke width and soft edges included. Repaint only this.
+    pub fn outer_bounds(&self) -> PicRect {
+        let margin = ANTIALIAS_MARGIN;
+        match self {
+            Self::Arrow { from, to, .. } => {
+                let [a, b] = arrow_head(*from, *to);
+                let reach = [a, b].iter().fold(PicRect::between(*from, *to), |r, p| {
+                    r.union(PicRect::between(*p, *p))
+                });
+                reach.grow(ARROW_WIDTH / 2.0 + margin)
+            }
+            Self::Text { at, text, .. } => text_box(*at, text, &WIDE_FIT).grow(margin),
+            Self::Step { at, .. } => {
+                let c = badge_circle(*at);
+                PicRect::between(*at, *at).grow(c.radius + margin)
+            }
+            Self::Cover { rect } => rect.grow(margin),
+            Self::Pen { .. } | Self::Highlighter { .. } | Self::Frame { .. } => {
+                self.extent().grow(self.half_width() + margin)
+            }
+        }
+    }
+
+    /// Whether a point, give or take `tolerance`, is on the mark. Open spaces inside frames are not.
+    pub fn is_under(&self, p: PicPoint, tolerance: f32) -> bool {
+        match self {
+            Self::Pen { stroke, .. } | Self::Highlighter { stroke, .. } => {
+                near_line(stroke, p, self.half_width() + tolerance)
+            }
+            Self::Arrow { from, to, .. } => {
+                let [a, b] = arrow_head(*from, *to);
+                let reach = self.half_width() + tolerance;
+                [(*from, *to), (a, *to), (b, *to)]
+                    .iter()
+                    .any(|(s, e)| distance_to_segment(p, *s, *e) <= reach)
+            }
+            Self::Frame { rect, .. } => {
+                distance_to_outline(p, *rect) <= self.half_width() + tolerance
+            }
+            Self::Cover { rect } => rect.grow(tolerance).contains(p),
+            Self::Step { at, .. } => p.distance(*at) <= BADGE_RADIUS + tolerance,
+            Self::Text { at, text, .. } => {
+                text_box(*at, text, &SNUG_FIT).grow(tolerance).contains(p)
+            }
+        }
+    }
+
+    /// The mark moved over. `dx` and `dy` must be finite and keep the mark on the picture.
+    pub(super) fn translated(&self, dx: f32, dy: f32) -> Self {
+        let mut shape = self.clone();
+        match &mut shape {
+            Self::Pen { stroke, .. } | Self::Highlighter { stroke, .. } => {
+                *stroke = stroke.mapped(|p| p.offset(dx, dy));
+            }
+            Self::Arrow { from, to, .. } => {
+                *from = from.offset(dx, dy);
+                *to = to.offset(dx, dy);
+            }
+            Self::Frame { rect, .. } | Self::Cover { rect } => {
+                *rect = PicRect::new(
+                    rect.left + dx,
+                    rect.top + dy,
+                    rect.right + dx,
+                    rect.bottom + dy,
+                );
+            }
+            Self::Text { at, .. } | Self::Step { at, .. } => *at = at.offset(dx, dy),
+        }
+        shape
+    }
+
+    /// Half the width of the line the mark is drawn with.
+    fn half_width(&self) -> f32 {
+        match self {
+            Self::Pen { .. } => PEN_WIDTH / 2.0,
+            Self::Highlighter { .. } => HIGHLIGHTER_WIDTH / 2.0,
+            Self::Arrow { .. } => ARROW_WIDTH / 2.0,
+            Self::Frame { .. } => FRAME_WIDTH / 2.0,
+            Self::Text { .. } | Self::Step { .. } | Self::Cover { .. } => 0.0,
+        }
+    }
+}
+
+fn near_line(stroke: &Stroke, p: PicPoint, reach: f32) -> bool {
+    stroke.points().windows(2).any(|pair| match pair {
+        [a, b] => distance_to_segment(p, *a, *b) <= reach,
+        _ => false,
+    })
+}
+
+/// A box for the text. `at` is the left end of the first baseline.
+fn text_box(at: PicPoint, text: &Text, fit: &TextFit) -> PicRect {
+    let (rows, widest) = text
+        .as_str()
+        .split('\n')
+        .fold((0usize, 0usize), |(rows, widest), line| {
+            (rows + 1, widest.max(line.chars().count()))
+        });
+    let width = widest as f32 * fit.advance * TEXT_SIZE;
+    let last_baseline = rows.saturating_sub(1) as f32 * TEXT_LINE_HEIGHT;
+    PicRect::new(
+        at.x,
+        at.y - fit.above * TEXT_SIZE,
+        at.x + width,
+        at.y + last_baseline + fit.below * TEXT_SIZE,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pt(x: f32, y: f32) -> PicPoint {
+        PicPoint::new(x, y)
+    }
+
+    fn arrow(from: PicPoint, to: PicPoint) -> Shape {
+        Shape::Arrow {
+            from,
+            to,
+            colour: Swatch::Orange,
+        }
+    }
+
+    #[test]
+    fn arrow_head_corners_sit_behind_the_tip_at_the_designs_angle() {
+        let [a, b] = arrow_head(pt(0.0, 0.0), pt(100.0, 0.0));
+        let back = ARROW_HEAD_LENGTH * ARROW_HEAD_ANGLE.cos();
+        let side = ARROW_HEAD_LENGTH * ARROW_HEAD_ANGLE.sin();
+        assert!((a.x - (100.0 - back)).abs() < 1e-4 && (a.y + side).abs() < 1e-4);
+        assert!((b.x - (100.0 - back)).abs() < 1e-4 && (b.y - side).abs() < 1e-4);
+        assert!((a.distance(pt(100.0, 0.0)) - ARROW_HEAD_LENGTH).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_badge_is_a_disc_round_the_click() {
+        let c = badge_circle(pt(30.0, 40.0));
+        assert_eq!((c.centre, c.radius), (pt(30.0, 40.0), 17.0));
+    }
+
+    #[test]
+    fn outer_bounds_include_the_width_of_the_line() {
+        let pen = Shape::Pen {
+            stroke: Stroke::new(&[pt(10.0, 10.0), pt(50.0, 30.0)]).unwrap(),
+            colour: Swatch::Blue,
+        };
+        // Half of 4 px plus the soft-edge margin.
+        assert_eq!(pen.outer_bounds(), PicRect::new(7.0, 7.0, 53.0, 33.0));
+        let frame = Shape::Frame {
+            rect: PicRect::new(10.0, 10.0, 20.0, 20.0),
+            colour: Swatch::Green,
+        };
+        assert_eq!(frame.outer_bounds(), PicRect::new(7.0, 7.0, 23.0, 23.0));
+        let marker = Shape::Highlighter {
+            stroke: Stroke::new(&[pt(0.0, 0.0), pt(100.0, 0.0)]).unwrap(),
+            colour: Swatch::Yellow,
+        };
+        assert_eq!(marker.outer_bounds().top, -13.0);
+        assert_eq!(marker.outer_bounds().bottom, 13.0);
+    }
+
+    #[test]
+    fn an_arrows_bounds_hold_its_head_even_when_it_points_backwards() {
+        let a = arrow(pt(100.0, 100.0), pt(50.0, 100.0));
+        let bounds = a.outer_bounds();
+        let [c1, c2] = arrow_head(pt(100.0, 100.0), pt(50.0, 100.0));
+        assert!(bounds.contains(c1) && bounds.contains(c2));
+        assert!(bounds.left < 50.0 && bounds.right > 100.0);
+    }
+
+    #[test]
+    fn step_and_cover_bounds() {
+        let step = Shape::Step {
+            at: pt(100.0, 100.0),
+            colour: Swatch::Orange,
+        };
+        assert_eq!(step.outer_bounds(), PicRect::new(82.0, 82.0, 118.0, 118.0));
+        let cover = Shape::Cover {
+            rect: PicRect::new(1.5, 2.5, 9.0, 9.0),
+        };
+        assert_eq!(cover.outer_bounds(), PicRect::new(0.5, 1.5, 10.0, 10.0));
+    }
+
+    #[test]
+    fn text_bounds_grow_with_lines_and_length_and_are_wider_than_the_click_box() {
+        let one = Shape::Text {
+            at: pt(10.0, 100.0),
+            text: Text::new("hello").unwrap(),
+            colour: Swatch::Black,
+        };
+        let two = Shape::Text {
+            at: pt(10.0, 100.0),
+            text: Text::new("hello\nhello world").unwrap(),
+            colour: Swatch::Black,
+        };
+        assert!(two.outer_bounds().bottom > one.outer_bounds().bottom);
+        assert!(two.outer_bounds().right > one.outer_bounds().right);
+        // Just right of the letters is still inside the repaint box but outside the click box.
+        let past_the_word = pt(10.0 + 5.0 * 0.6 * TEXT_SIZE + 8.0, 95.0);
+        assert!(one.outer_bounds().contains(past_the_word));
+        assert!(!one.is_under(past_the_word, 0.0));
+        assert!(one.is_under(pt(20.0, 95.0), 0.0));
+    }
+
+    #[test]
+    fn frames_are_hit_on_the_line_and_not_in_the_open_middle() {
+        let frame = Shape::Frame {
+            rect: PicRect::new(10.0, 10.0, 110.0, 110.0),
+            colour: Swatch::Orange,
+        };
+        assert!(frame.is_under(pt(10.0, 60.0), 0.0));
+        assert!(frame.is_under(pt(13.0, 60.0), 1.5));
+        assert!(!frame.is_under(pt(60.0, 60.0), 5.0));
+        assert!(!frame.is_under(pt(200.0, 60.0), 5.0));
+    }
+
+    #[test]
+    fn covers_discs_and_strokes_are_hit_where_they_paint() {
+        let cover = Shape::Cover {
+            rect: PicRect::new(10.0, 10.0, 50.0, 30.0),
+        };
+        assert!(cover.is_under(pt(30.0, 20.0), 0.0));
+        assert!(cover.is_under(pt(52.0, 20.0), 3.0));
+        assert!(!cover.is_under(pt(60.0, 20.0), 3.0));
+        let step = Shape::Step {
+            at: pt(100.0, 100.0),
+            colour: Swatch::Blue,
+        };
+        assert!(step.is_under(pt(110.0, 110.0), 0.0));
+        assert!(!step.is_under(pt(120.0, 120.0), 0.0));
+        let marker = Shape::Highlighter {
+            stroke: Stroke::new(&[pt(0.0, 0.0), pt(100.0, 0.0)]).unwrap(),
+            colour: Swatch::Yellow,
+        };
+        assert!(marker.is_under(pt(50.0, 11.0), 0.0));
+        assert!(!marker.is_under(pt(50.0, 14.0), 0.0));
+        assert!(marker.is_under(pt(50.0, 14.0), 3.0));
+    }
+
+    #[test]
+    fn arrows_are_hit_on_the_shaft_and_on_the_head() {
+        let a = arrow(pt(0.0, 0.0), pt(100.0, 0.0));
+        let [corner, _] = arrow_head(pt(0.0, 0.0), pt(100.0, 0.0));
+        assert!(a.is_under(pt(40.0, 1.0), 0.0));
+        assert!(a.is_under(corner, 0.0));
+        assert!(!a.is_under(pt(40.0, 10.0), 0.0));
+    }
+
+    #[test]
+    fn recolouring_skips_covers() {
+        let cover = Shape::Cover {
+            rect: PicRect::new(0.0, 0.0, 9.0, 9.0),
+        };
+        assert!(cover.recoloured(Swatch::Blue).is_none());
+        assert_eq!(cover.colour(), None);
+        let a = arrow(pt(0.0, 0.0), pt(9.0, 9.0));
+        assert_eq!(
+            a.recoloured(Swatch::Blue).unwrap().colour(),
+            Some(Swatch::Blue)
+        );
+    }
+}

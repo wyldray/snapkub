@@ -1,0 +1,399 @@
+//! Handles to grab a mark by, and what dragging one does. Shift's two rules live here too.
+
+use std::f32::consts::FRAC_1_SQRT_2;
+use std::f32::consts::FRAC_PI_4;
+
+use super::geom::{PicPoint, PicRect};
+use super::mark::Shape;
+
+/// A grip on a selected mark. Boxes and strokes have the eight round the box; arrows have their two ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+    Start,
+    End,
+}
+
+/// Eight compass directions in steps of 45 degrees, starting east and turning towards the bottom of the picture.
+/// A table, so straight up and straight across come out exactly straight.
+const COMPASS: [(f32, f32); 8] = [
+    (1.0, 0.0),
+    (FRAC_1_SQRT_2, FRAC_1_SQRT_2),
+    (0.0, 1.0),
+    (-FRAC_1_SQRT_2, FRAC_1_SQRT_2),
+    (-1.0, 0.0),
+    (-FRAC_1_SQRT_2, -FRAC_1_SQRT_2),
+    (0.0, -1.0),
+    (FRAC_1_SQRT_2, -FRAC_1_SQRT_2),
+];
+
+/// Where a dragged end lands under Shift: along the nearest of the eight directions,
+/// as far as the pointer went, but never off the picture.
+pub(super) fn snap_to_45(fixed: PicPoint, moving: PicPoint, area: PicRect) -> PicPoint {
+    let (dx, dy) = (moving.x - fixed.x, moving.y - fixed.y);
+    let length = dx.hypot(dy);
+    if length <= 0.0 {
+        return moving;
+    }
+    let step = (dy.atan2(dx) / FRAC_PI_4).round() as i32;
+    let slot = usize::try_from(step.rem_euclid(8)).unwrap_or(0);
+    let (ux, uy) = COMPASS.get(slot).copied().unwrap_or((1.0, 0.0));
+    let reach = length
+        .min(room(fixed.x, ux, area.left, area.right))
+        .min(room(fixed.y, uy, area.top, area.bottom))
+        .max(0.0);
+    PicPoint::new(fixed.x + ux * reach, fixed.y + uy * reach)
+}
+
+/// Where the dragged corner of a frame lands under Shift: a square with the longer side,
+/// shrunk if it would not fit on the picture.
+pub(super) fn square_corner(fixed: PicPoint, moving: PicPoint, area: PicRect) -> PicPoint {
+    let (dx, dy) = (moving.x - fixed.x, moving.y - fixed.y);
+    let (sx, sy) = (sign(dx), sign(dy));
+    let side = dx
+        .abs()
+        .max(dy.abs())
+        .min(room(fixed.x, sx, area.left, area.right))
+        .min(room(fixed.y, sy, area.top, area.bottom))
+        .max(0.0);
+    PicPoint::new(fixed.x + sx * side, fixed.y + sy * side)
+}
+
+/// How far one can go from `at` in direction `toward` (any size, only its sign matters) before leaving `low..high`.
+fn room(at: f32, toward: f32, low: f32, high: f32) -> f32 {
+    if toward > 0.0 {
+        (high - at) / toward
+    } else if toward < 0.0 {
+        (at - low) / -toward
+    } else {
+        f32::INFINITY
+    }
+}
+
+fn sign(v: f32) -> f32 {
+    if v < 0.0 { -1.0 } else { 1.0 }
+}
+
+impl Shape {
+    /// Where to draw the grips. Marks with no grips (text, step numbers) can only be moved.
+    pub fn handles(&self) -> Vec<(Handle, PicPoint)> {
+        match self {
+            Self::Arrow { from, to, .. } => vec![(Handle::Start, *from), (Handle::End, *to)],
+            Self::Pen { .. }
+            | Self::Highlighter { .. }
+            | Self::Frame { .. }
+            | Self::Cover { .. } => box_handles(self.extent()).to_vec(),
+            Self::Text { .. } | Self::Step { .. } => Vec::new(),
+        }
+    }
+
+    /// The mark with one grip dragged to `to`, which must be finite and on the picture.
+    /// `constrain` is Shift: an arrow turns in 45 degree steps and a frame stays square.
+    /// `None` when this mark has no such grip.
+    pub(super) fn reshaped(
+        &self,
+        handle: Handle,
+        to: PicPoint,
+        constrain: bool,
+        area: PicRect,
+    ) -> Option<Self> {
+        let mut shape = self.clone();
+        match &mut shape {
+            Self::Arrow { from, to: tip, .. } => match handle {
+                Handle::Start => *from = end_for(*tip, to, constrain, area),
+                Handle::End => *tip = end_for(*from, to, constrain, area),
+                _ => return None,
+            },
+            Self::Frame { rect, .. } => *rect = dragged_box(*rect, handle, to, constrain, area)?,
+            Self::Cover { rect } => *rect = dragged_box(*rect, handle, to, false, area)?,
+            Self::Pen { stroke, .. } | Self::Highlighter { stroke, .. } => {
+                let old = stroke.extent();
+                let new = dragged_box(old, handle, to, false, area)?;
+                *stroke = stroke.mapped(|p| {
+                    PicPoint::new(
+                        rescale(p.x, (old.left, old.right), (new.left, new.right)),
+                        rescale(p.y, (old.top, old.bottom), (new.top, new.bottom)),
+                    )
+                });
+            }
+            Self::Text { .. } | Self::Step { .. } => return None,
+        }
+        Some(shape)
+    }
+}
+
+fn end_for(fixed: PicPoint, to: PicPoint, constrain: bool, area: PicRect) -> PicPoint {
+    if constrain {
+        snap_to_45(fixed, to, area)
+    } else {
+        to
+    }
+}
+
+fn box_handles(r: PicRect) -> [(Handle, PicPoint); 8] {
+    let (mid_x, mid_y) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+    [
+        (Handle::TopLeft, PicPoint::new(r.left, r.top)),
+        (Handle::Top, PicPoint::new(mid_x, r.top)),
+        (Handle::TopRight, PicPoint::new(r.right, r.top)),
+        (Handle::Right, PicPoint::new(r.right, mid_y)),
+        (Handle::BottomRight, PicPoint::new(r.right, r.bottom)),
+        (Handle::Bottom, PicPoint::new(mid_x, r.bottom)),
+        (Handle::BottomLeft, PicPoint::new(r.left, r.bottom)),
+        (Handle::Left, PicPoint::new(r.left, mid_y)),
+    ]
+}
+
+/// The box after dragging one of its grips. The far corner (or far edge) stays put, so dragging
+/// past it flips the box instead of breaking it.
+fn dragged_box(
+    r: PicRect,
+    handle: Handle,
+    to: PicPoint,
+    square: bool,
+    area: PicRect,
+) -> Option<PicRect> {
+    let (fixed, moving, is_corner) = match handle {
+        Handle::TopLeft => (PicPoint::new(r.right, r.bottom), to, true),
+        Handle::TopRight => (PicPoint::new(r.left, r.bottom), to, true),
+        Handle::BottomRight => (PicPoint::new(r.left, r.top), to, true),
+        Handle::BottomLeft => (PicPoint::new(r.right, r.top), to, true),
+        Handle::Top => (
+            PicPoint::new(r.right, r.bottom),
+            PicPoint::new(r.left, to.y),
+            false,
+        ),
+        Handle::Bottom => (
+            PicPoint::new(r.left, r.top),
+            PicPoint::new(r.right, to.y),
+            false,
+        ),
+        Handle::Left => (
+            PicPoint::new(r.right, r.top),
+            PicPoint::new(to.x, r.bottom),
+            false,
+        ),
+        Handle::Right => (
+            PicPoint::new(r.left, r.top),
+            PicPoint::new(to.x, r.bottom),
+            false,
+        ),
+        Handle::Start | Handle::End => return None,
+    };
+    let moving = if square && is_corner {
+        square_corner(fixed, moving, area)
+    } else {
+        moving
+    };
+    Some(PicRect::between(fixed, moving))
+}
+
+/// Where `v` lands when the span `from` is stretched onto the span `onto`. A flat span has no scale, so it just moves.
+fn rescale(v: f32, from: (f32, f32), onto: (f32, f32)) -> f32 {
+    let span = from.1 - from.0;
+    if span <= f32::EPSILON {
+        return onto.0;
+    }
+    onto.0 + (v - from.0) * (onto.1 - onto.0) / span
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::mark::Swatch;
+    use crate::document::stroke::Stroke;
+
+    const AREA: PicRect = PicRect::new(0.0, 0.0, 400.0, 300.0);
+
+    fn pt(x: f32, y: f32) -> PicPoint {
+        PicPoint::new(x, y)
+    }
+
+    fn frame(l: f32, t: f32, r: f32, b: f32) -> Shape {
+        Shape::Frame {
+            rect: PicRect::new(l, t, r, b),
+            colour: Swatch::Orange,
+        }
+    }
+
+    #[test]
+    fn shift_turns_an_arrow_in_45_degree_steps_and_keeps_axes_exact() {
+        let from = pt(100.0, 100.0);
+        // Nearly flat goes exactly flat, at the length the pointer travelled.
+        let flat = snap_to_45(from, pt(200.0, 108.0), AREA);
+        assert_eq!(flat.y, 100.0);
+        assert!((flat.x - (100.0 + 100.0f32.hypot(8.0))).abs() < 1e-3);
+        // Nearly up goes exactly up.
+        let up = snap_to_45(from, pt(103.0, 20.0), AREA);
+        assert_eq!(up.x, 100.0);
+        assert!(up.y < 100.0);
+        // Nearly diagonal goes exactly diagonal.
+        let diagonal = snap_to_45(from, pt(180.0, 170.0), AREA);
+        assert!(((diagonal.x - 100.0) - (diagonal.y - 100.0)).abs() < 1e-3);
+        // All eight compass slots are used.
+        let centre = pt(200.0, 150.0);
+        let slots: std::collections::HashSet<(i32, i32)> = (0..8)
+            .map(|i| {
+                let a = i as f32 * FRAC_PI_4 + 0.1;
+                let target = pt(centre.x + 50.0 * a.cos(), centre.y + 50.0 * a.sin());
+                let p = snap_to_45(centre, target, AREA);
+                let len = (p.x - centre.x).hypot(p.y - centre.y);
+                (
+                    ((p.x - centre.x) / len).round() as i32,
+                    ((p.y - centre.y) / len).round() as i32,
+                )
+            })
+            .collect();
+        assert_eq!(slots.len(), 8);
+    }
+
+    #[test]
+    fn a_snapped_arrow_stops_at_the_edge_of_the_picture() {
+        let end = snap_to_45(pt(350.0, 150.0), pt(900.0, 160.0), AREA);
+        assert_eq!(end, pt(400.0, 150.0));
+        let corner = snap_to_45(pt(390.0, 290.0), pt(500.0, 500.0), AREA);
+        assert!(corner.x <= 400.001 && corner.y <= 300.001);
+        assert!((corner.x - 390.0 - (corner.y - 290.0)).abs() < 1e-3);
+        assert_eq!(snap_to_45(pt(5.0, 5.0), pt(5.0, 5.0), AREA), pt(5.0, 5.0));
+    }
+
+    #[test]
+    fn shift_makes_a_frame_square_and_shrinks_it_to_fit() {
+        let c = square_corner(pt(100.0, 100.0), pt(180.0, 130.0), AREA);
+        assert_eq!(c, pt(180.0, 180.0));
+        let up_left = square_corner(pt(100.0, 100.0), pt(60.0, 90.0), AREA);
+        assert_eq!(up_left, pt(60.0, 60.0));
+        // Near the bottom edge the square gets smaller rather than turning into a rectangle.
+        let squeezed = square_corner(pt(100.0, 250.0), pt(300.0, 280.0), AREA);
+        assert_eq!(squeezed, pt(150.0, 300.0));
+    }
+
+    #[test]
+    fn a_frame_is_resized_from_any_of_its_eight_grips() {
+        let f = frame(100.0, 100.0, 200.0, 160.0);
+        let to = |h, x, y| f.reshaped(h, pt(x, y), false, AREA).unwrap().extent();
+        assert_eq!(
+            to(Handle::BottomRight, 250.0, 200.0),
+            PicRect::new(100.0, 100.0, 250.0, 200.0)
+        );
+        assert_eq!(
+            to(Handle::TopLeft, 90.0, 80.0),
+            PicRect::new(90.0, 80.0, 200.0, 160.0)
+        );
+        assert_eq!(
+            to(Handle::Top, 999.0, 70.0),
+            PicRect::new(100.0, 70.0, 200.0, 160.0)
+        );
+        assert_eq!(
+            to(Handle::Right, 230.0, 999.0),
+            PicRect::new(100.0, 100.0, 230.0, 160.0)
+        );
+        assert_eq!(
+            to(Handle::Left, 50.0, 999.0),
+            PicRect::new(50.0, 100.0, 200.0, 160.0)
+        );
+        assert_eq!(
+            to(Handle::Bottom, 999.0, 190.0),
+            PicRect::new(100.0, 100.0, 200.0, 190.0)
+        );
+        assert_eq!(
+            to(Handle::TopRight, 220.0, 90.0),
+            PicRect::new(100.0, 90.0, 220.0, 160.0)
+        );
+        assert_eq!(
+            to(Handle::BottomLeft, 80.0, 170.0),
+            PicRect::new(80.0, 100.0, 200.0, 170.0)
+        );
+    }
+
+    #[test]
+    fn dragging_a_grip_past_the_far_side_flips_the_box() {
+        let f = frame(100.0, 100.0, 200.0, 160.0);
+        let flipped = f
+            .reshaped(Handle::Right, pt(60.0, 0.0), false, AREA)
+            .unwrap();
+        assert_eq!(flipped.extent(), PicRect::new(60.0, 100.0, 100.0, 160.0));
+    }
+
+    #[test]
+    fn a_frame_stays_square_when_a_corner_is_dragged_with_shift_but_edges_are_free() {
+        let f = frame(100.0, 100.0, 200.0, 160.0);
+        let square = f
+            .reshaped(Handle::BottomRight, pt(260.0, 180.0), true, AREA)
+            .unwrap();
+        let r = square.extent();
+        assert_eq!(r.width(), r.height());
+        let edge = f
+            .reshaped(Handle::Right, pt(260.0, 0.0), true, AREA)
+            .unwrap();
+        assert_eq!(edge.extent().width(), 160.0);
+        assert_eq!(edge.extent().height(), 60.0);
+    }
+
+    #[test]
+    fn arrow_ends_move_alone_and_snap_with_shift() {
+        let a = Shape::Arrow {
+            from: pt(100.0, 100.0),
+            to: pt(200.0, 100.0),
+            colour: Swatch::Blue,
+        };
+        let moved = a
+            .reshaped(Handle::End, pt(230.0, 40.0), false, AREA)
+            .unwrap();
+        assert!(
+            matches!(moved, Shape::Arrow { from, to, .. } if from == pt(100.0, 100.0) && to == pt(230.0, 40.0))
+        );
+        let start = a
+            .reshaped(Handle::Start, pt(30.0, 90.0), true, AREA)
+            .unwrap();
+        assert!(
+            matches!(start, Shape::Arrow { from, to, .. } if from.y == 100.0 && to == pt(200.0, 100.0))
+        );
+        assert!(a.reshaped(Handle::Top, pt(0.0, 0.0), false, AREA).is_none());
+    }
+
+    #[test]
+    fn a_stroke_is_scaled_to_its_dragged_box() {
+        let s = Shape::Pen {
+            stroke: Stroke::new(&[pt(100.0, 100.0), pt(150.0, 140.0), pt(200.0, 100.0)]).unwrap(),
+            colour: Swatch::Black,
+        };
+        let bigger = s
+            .reshaped(Handle::BottomRight, pt(300.0, 180.0), false, AREA)
+            .unwrap();
+        assert_eq!(bigger.extent(), PicRect::new(100.0, 100.0, 300.0, 180.0));
+        let points = match &bigger {
+            Shape::Pen { stroke, .. } => stroke.points().to_vec(),
+            _ => Vec::new(),
+        };
+        assert_eq!(points.get(1), Some(&pt(200.0, 180.0)));
+    }
+
+    #[test]
+    fn text_and_numbers_have_no_grips() {
+        let n = Shape::Step {
+            at: pt(10.0, 10.0),
+            colour: Swatch::Orange,
+        };
+        assert!(n.handles().is_empty());
+        assert!(
+            n.reshaped(Handle::Start, pt(0.0, 0.0), false, AREA)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn grips_sit_on_the_corners_and_middles() {
+        let grips = frame(0.0, 0.0, 100.0, 50.0).handles();
+        assert_eq!(grips.len(), 8);
+        assert!(grips.contains(&(Handle::Right, pt(100.0, 25.0))));
+        assert!(grips.contains(&(Handle::TopLeft, pt(0.0, 0.0))));
+    }
+}
