@@ -4,6 +4,7 @@
 //! each repaint builds only the changed places, a band of rows at a time.
 
 mod base;
+mod session;
 mod sheet;
 mod sprites;
 mod still;
@@ -16,14 +17,14 @@ use domain::{
     motion::{self, mix},
     picture::Picture,
 };
-use platform::event_loop::Next;
+use platform::{event_loop::Next, focus::Focus};
 
-pub use self::still::still;
 use self::{
     base::{Dash, Look, Ring, changes},
     sheet::Sheet,
     sprites::{Sprite, hint, lens, tag},
 };
+pub use self::{session::Session, still::still};
 use crate::{icons::blade_angle, inbox::Input, panel::Kit, strings::overlay as words};
 
 const LINE: f32 = 3.0;
@@ -95,6 +96,8 @@ pub struct Overlay {
     hint_change: Option<(bool, Instant)>,
     moved_at: Instant,
     band: Vec<u32>,
+    /// Who had the keyboard before us.
+    before: Option<Focus>,
 }
 
 impl Overlay {
@@ -116,6 +119,7 @@ impl Overlay {
             hint_change: None,
             moved_at: now,
             band: Vec::new(),
+            before: None,
         }
     }
 
@@ -134,7 +138,8 @@ impl Overlay {
 
     /// Takes the keyboard. Called once every screen is frozen, because other programs may redraw
     /// when they stop being the active one.
-    pub fn take_focus(&self) {
+    pub fn take_focus(&mut self) {
+        self.before = Focus::now();
         if let Some(sheet) = self.sheet(self.home_of(self.capture.selection.pointer())) {
             sheet.take_focus();
         }
@@ -144,9 +149,21 @@ impl Overlay {
         self.phase == Phase::Over
     }
 
-    /// Plays the cut on `area`, then ends.
+    pub fn is_choosing(&self) -> bool {
+        self.phase == Phase::Choosing
+    }
+
+    /// Plays the cut on `area`, then ends. The keyboard goes back at once, so people can paste
+    /// without waiting for the show.
     pub fn snip(&mut self, area: PxRect) {
         self.phase = Phase::Snipping(area, Instant::now());
+        self.give_focus_back();
+    }
+
+    fn give_focus_back(&mut self) {
+        if let Some(before) = self.before.take() {
+            before.give_back();
+        }
     }
 
     fn sheet(&self, index: usize) -> Option<&Sheet> {
@@ -461,6 +478,12 @@ impl Overlay {
             }
         }
         next
+    }
+}
+
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        self.give_focus_back();
     }
 }
 

@@ -15,8 +15,9 @@ use windows::{
         UI::{
             Shell::NIN_SELECT,
             WindowsAndMessaging::{
-                FindWindowW, PostMessageW, RegisterWindowMessageW, WINDOW_STYLE, WM_APP,
-                WM_CONTEXTMENU, WM_DESTROYCLIPBOARD, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
+                AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW,
+                RegisterWindowMessageW, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+                WM_DESTROYCLIPBOARD, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
                 WM_RENDERALLFORMATS, WM_RENDERFORMAT, WM_SETTINGCHANGE, WS_EX_NOACTIVATE,
                 WS_EX_TOOLWINDOW, WS_POPUP,
             },
@@ -48,7 +49,8 @@ pub enum HostEvent {
     PreferencesChanged,
     /// A second copy was started.
     OpenedAgain,
-    SessionEnding,
+    /// People sign out, or another program asks the app to end.
+    AskedToClose,
 }
 
 /// Tells this window from the ones people see.
@@ -133,6 +135,10 @@ pub fn greet_running_copy() {
     // SAFETY: the names are constants; a missing window or message is fine.
     unsafe {
         if let Ok(window) = FindWindowW(CLASS, TITLE) {
+            let mut process = 0;
+            GetWindowThreadProcessId(window, Some(&mut process));
+            // People started this copy, so only it may pass on the right to come to the front.
+            let _ = AllowSetForegroundWindow(process);
             let _ = PostMessageW(Some(window), opened_again_message(), WPARAM(0), LPARAM(0));
         }
     }
@@ -153,7 +159,8 @@ impl Handler for Inner {
             },
             WM_DISPLAYCHANGE => HostEvent::ScreensChanged,
             WM_SETTINGCHANGE => HostEvent::PreferencesChanged,
-            WM_ENDSESSION if w.0 != 0 => HostEvent::SessionEnding,
+            WM_ENDSESSION if w.0 != 0 => HostEvent::AskedToClose,
+            WM_CLOSE => HostEvent::AskedToClose,
             m if m == self.taskbar_created => HostEvent::TrayLost,
             m if m == self.opened_again => HostEvent::OpenedAgain,
             // These three want their answer now, while another program waits.

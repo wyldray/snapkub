@@ -28,6 +28,12 @@ pub mod settings {
     pub const WHERE: &str = "เปิดหน้านี้ได้อีกจากกรรไกรข้างนาฬิกา";
 }
 
+pub mod notice {
+    pub const CAPTURE_FAILED: &str = "แคปจอไม่ได้ ลองกดอีกครั้ง";
+    pub const COPY_FAILED: &str = "คัดลอกภาพไม่ได้ เพราะแอปอื่นใช้คลิปบอร์ดอยู่ ลองแคปอีกครั้ง";
+    pub const CANNOT_START: &str = "เปิด SnapKub ไม่ได้ ลองเปิดเครื่องใหม่แล้วเปิดแอปอีกครั้ง";
+}
+
 pub mod overlay {
     pub const DRAG: &str = "ลากเลือก";
     pub const CLICK: &str = "คลิกเอาทั้งหน้าต่าง";
