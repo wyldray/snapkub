@@ -26,6 +26,8 @@ pub enum PortError {
     Picture(#[from] PictureError),
     #[error("the picture data cannot be read")]
     BadPicture,
+    #[error("this format is not offered")]
+    NotOffered,
 }
 
 pub trait ScreenSource: Send + Sync {
@@ -44,10 +46,54 @@ pub trait PictureCodec {
     fn decode(&self, png: &[u8]) -> Result<Picture, PortError>;
 }
 
-/// A picture waiting on the clipboard. Nothing is built until a program asks for it.
+/// One way of putting a picture, or a set of them, on the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Rich text with the pictures in it, for word processors.
+    Rich,
+    /// A web page with the pictures in it, for web editors and mail.
+    Html,
+    /// A list of picture files, for chats and folders.
+    Files,
+    Png,
+    /// The plain bitmap that every program understands.
+    Bitmap,
+}
+
+/// What one format comes to when a program asks for it. It holds people's pictures, so it never
+/// prints them.
+pub enum Rendered {
+    /// Bytes that others hold too, such as a PNG that is kept anyway, so nothing is copied.
+    Bytes(Arc<[u8]>),
+    /// Bytes made just for this request. They are handed over whole and not copied again.
+    Built(Vec<u8>),
+    Picture(Picture),
+    Files(Vec<PathBuf>),
+}
+
+impl std::fmt::Debug for Rendered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bytes(bytes) => write!(f, "Bytes({})", bytes.len()),
+            Self::Built(bytes) => write!(f, "Built({})", bytes.len()),
+            Self::Picture(picture) => write!(f, "{picture:?}"),
+            Self::Files(files) => write!(f, "Files({})", files.len()),
+        }
+    }
+}
+
+/// Something waiting on the clipboard. Nothing is built until a program asks for it.
 pub trait Offered {
-    fn picture(&self) -> Result<Picture, PortError>;
-    fn png(&self) -> Result<Arc<[u8]>, PortError>;
+    /// Best first: a program takes the first one it understands. The list never changes.
+    fn formats(&self) -> &[Format];
+    /// Builds one of the formats. A failure leaves that format empty and nothing else.
+    fn render(&self, format: Format) -> Result<Rendered, PortError>;
+}
+
+/// Draws the round, numbered badge that stands in front of a step in the joined picture.
+pub trait Badge {
+    /// A square picture `side` pixels across. Its corners may be see-through.
+    fn badge(&self, step: usize, side: i32) -> Result<Picture, PortError>;
 }
 
 pub trait ClipboardWriter {

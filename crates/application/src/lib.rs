@@ -7,3 +7,5 @@ pub mod collect;
 pub mod paste;
 pub mod ports;
 pub mod shelf;
+#[cfg(test)]
+mod testing;

@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc, thread::sleep, time::Duration};
 
-use application::ports::{ClipboardWriter, Offered, PortError};
+use application::ports::{ClipboardWriter, Format, Offered, PortError, Rendered};
 use domain::picture::Picture;
 use windows::{
     Win32::{
@@ -65,9 +65,15 @@ impl Clipboard {
             return Ok(());
         };
         if format == self.formats.png {
-            put(format, &offer.png()?)
+            match offer.render(Format::Png)? {
+                Rendered::Bytes(png) => put(format, &png),
+                _ => Err(PortError::BadPicture),
+            }
         } else if format == u32::from(CF_DIB.0) {
-            put(format, &device_independent(&offer.picture()?)?)
+            match offer.render(Format::Bitmap)? {
+                Rendered::Picture(picture) => put(format, &device_independent(&picture)?),
+                _ => Err(PortError::BadPicture),
+            }
         } else {
             Ok(())
         }

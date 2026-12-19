@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use domain::picture::Picture;
 
-use crate::ports::{Offered, PictureCodec, PortError};
+use crate::ports::{Format, Offered, PictureCodec, PortError, Rendered};
 
 pub struct Shelf {
     codec: Rc<dyn PictureCodec>,
@@ -35,9 +35,7 @@ impl Shelf {
     pub fn is_packed(&self) -> bool {
         matches!(*self.kept.borrow(), Kept::Packed(_))
     }
-}
 
-impl Offered for Shelf {
     fn picture(&self) -> Result<Picture, PortError> {
         let kept = self.kept.borrow().clone();
         match kept {
@@ -51,6 +49,20 @@ impl Offered for Shelf {
         match kept {
             Kept::Raw(picture) => self.codec.encode(&picture),
             Kept::Packed(png) => Ok(png),
+        }
+    }
+}
+
+impl Offered for Shelf {
+    fn formats(&self) -> &[Format] {
+        &[Format::Png, Format::Bitmap]
+    }
+
+    fn render(&self, format: Format) -> Result<Rendered, PortError> {
+        match format {
+            Format::Png => self.png().map(Rendered::Bytes),
+            Format::Bitmap => self.picture().map(Rendered::Picture),
+            Format::Rich | Format::Html | Format::Files => Err(PortError::NotOffered),
         }
     }
 }
@@ -83,5 +95,23 @@ mod tests {
         assert!(shelf.is_packed());
         assert_eq!(shelf.picture().unwrap().argb(), [7, 8, 9]);
         assert_eq!(*shelf.png().unwrap(), [7, 8, 9]);
+    }
+
+    #[test]
+    fn it_offers_the_png_and_the_bitmap_and_nothing_else() {
+        let p = Picture::new(PxSize::new(3, 1), vec![7, 8, 9]).unwrap();
+        let shelf = Shelf::new(Rc::new(Bytes), p);
+        assert_eq!(shelf.formats(), [Format::Png, Format::Bitmap]);
+        let png = shelf.render(Format::Png).unwrap().into_bytes().unwrap();
+        assert_eq!(png, [7, 8, 9]);
+        let picture = shelf
+            .render(Format::Bitmap)
+            .unwrap()
+            .into_picture()
+            .unwrap();
+        assert_eq!(picture.argb(), [7, 8, 9]);
+        for other in [Format::Rich, Format::Html, Format::Files] {
+            assert_eq!(shelf.render(other).unwrap_err(), PortError::NotOffered);
+        }
     }
 }

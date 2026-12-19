@@ -38,6 +38,47 @@ pub struct Piece {
     pub png: Vec<u8>,
 }
 
+/// Reads every picture of `set` from `store`. One that cannot be read is skipped and listed.
+pub fn gather(set: &PictureSet, store: &dyn SetStore) -> Gathered {
+    gather_within(set, store, MAX_SET_BYTES)
+}
+
+fn gather_within(set: &PictureSet, store: &dyn SetStore, byte_budget: usize) -> Gathered {
+    let mut gathered = Gathered {
+        pieces: Vec::with_capacity(set.len()),
+        skipped: Vec::new(),
+        numbered: set.steps_on(),
+    };
+    let mut bytes_so_far = 0usize;
+    for (index, item) in set.items().iter().enumerate() {
+        let number = index + 1;
+        match read_png(store, item.id, bytes_so_far, byte_budget) {
+            Some(png) => {
+                bytes_so_far += png.len();
+                gathered.pieces.push(Piece {
+                    number,
+                    size: item.size,
+                    png,
+                });
+            }
+            None => gathered.skipped.push(number),
+        }
+    }
+    gathered
+}
+
+/// A readable PNG that still fits in the budget, or nothing.
+pub(crate) fn read_png(
+    store: &dyn SetStore,
+    id: PictureId,
+    bytes_so_far: usize,
+    byte_budget: usize,
+) -> Option<Vec<u8>> {
+    let png = store.read(id).ok()?;
+    let total = bytes_so_far.checked_add(png.len())?;
+    (png.starts_with(&PNG_SIGNATURE) && total <= byte_budget).then_some(png)
+}
+
 /// What could be read of the set. A picture that could not be read is left out and listed,
 /// so one bad file never stops the others from being pasted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,27 +178,7 @@ impl Collect {
 
     /// Reads every picture of the set. One that cannot be read is skipped and listed.
     pub fn gather(&self) -> Gathered {
-        let mut gathered = Gathered {
-            pieces: Vec::with_capacity(self.set.len()),
-            skipped: Vec::new(),
-            numbered: self.set.steps_on(),
-        };
-        let mut bytes_so_far = 0usize;
-        for (index, item) in self.set.items().iter().enumerate() {
-            let number = index + 1;
-            match self.read_png(item.id, bytes_so_far) {
-                Some(png) => {
-                    bytes_so_far += png.len();
-                    gathered.pieces.push(Piece {
-                        number,
-                        size: item.size,
-                        png,
-                    });
-                }
-                None => gathered.skipped.push(number),
-            }
-        }
-        gathered
+        gather_within(&self.set, &*self.store, self.byte_budget)
     }
 
     /// Empties the set and its files. The new set starts even if the old files cannot all be
@@ -165,13 +186,6 @@ impl Collect {
     pub fn start_new(&mut self) -> Result<(), PortError> {
         self.set.clear();
         self.store.clear()
-    }
-
-    /// A readable PNG that still fits in the budget, or nothing.
-    fn read_png(&self, id: PictureId, bytes_so_far: usize) -> Option<Vec<u8>> {
-        let png = self.store.read(id).ok()?;
-        let total = bytes_so_far.checked_add(png.len())?;
-        (png.starts_with(&PNG_SIGNATURE) && total <= self.byte_budget).then_some(png)
     }
 
     /// Best effort: a file that cannot be deleted now is swept up later.
