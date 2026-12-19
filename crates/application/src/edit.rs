@@ -157,12 +157,7 @@ impl Editing {
         self.history.is_dirty()
     }
 
-    /// The picture was copied, saved or put where it belongs.
-    pub fn mark_safe(&mut self) {
-        self.history.mark_saved();
-    }
-
-    /// As `mark_safe`, for the state that had this `revision`.
+    /// The picture was copied, saved or put where it belongs, as it was when it had this `revision`.
     pub fn mark_safe_as(&mut self, revision: u64) {
         self.history.mark_saved_as(revision);
     }
@@ -744,7 +739,7 @@ mod tests {
     fn a_safe_place_is_reached_by_undo_too() {
         let mut e = editing();
         drag(&mut e, pt(10.0, 10.0), pt(90.0, 90.0));
-        e.mark_safe();
+        e.mark_safe_as(e.revision());
         assert!(!e.is_dirty());
         drag(&mut e, pt(10.0, 60.0), pt(90.0, 60.0));
         assert!(e.is_dirty());

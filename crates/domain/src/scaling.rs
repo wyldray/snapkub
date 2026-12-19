@@ -67,11 +67,6 @@ pub fn scaled(picture: &Picture, size: PxSize) -> Result<Picture, PictureError> 
     Picture::new(size, out)
 }
 
-/// Half as wide and half as high, quickly.
-pub fn halved(picture: &Picture) -> Result<Picture, PictureError> {
-    in_blocks(picture, 2)
-}
-
 /// Every pixel as a block of `times` by `times`, for a close look at something small.
 pub fn magnified(picture: &Picture, times: i32) -> Result<Picture, PictureError> {
     let times = times.max(1);
