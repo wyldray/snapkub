@@ -9,7 +9,7 @@ pub const MAX_BOXES: usize = TextReading::MOST_LINES;
 
 /// Boxes found by single tiles before the ones of one line are joined. Neighbouring tiles see
 /// the same line twice, so this is a few times `MAX_BOXES`. The time that joining takes grows with
-/// the square of this number. At this many it is about a second in the worst case.
+/// the square of this number. At this many it is about a second and a half in the worst case.
 pub const MAX_CANDIDATES: usize = 12_000;
 
 /// Every line is read at this height, in pixels.

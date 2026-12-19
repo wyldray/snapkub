@@ -434,8 +434,8 @@ fn lines_of(seen: &[Seen]) -> Lines {
 /// never end up in one box.
 ///
 /// In the worst case every box is held against every other one, so the time grows with the square
-/// of their number. `MAX_CANDIDATES` keeps it to about a second even for boxes piled on top of
-/// each other, and to a few hundredths of one for the lines of a real picture.
+/// of their number. `MAX_CANDIDATES` keeps it to about a second and a half even for boxes piled on
+/// top of each other, and to a few hundredths of one for rows of text.
 pub fn join(found: &[Found]) -> Vec<Quad> {
     let mut seen: Vec<Seen> = found
         .iter()
