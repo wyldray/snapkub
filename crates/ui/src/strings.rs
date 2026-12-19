@@ -149,6 +149,21 @@ pub mod editor {
     }
 }
 
+pub mod text {
+    pub const TITLE: &str = "ข้อความในภาพ";
+    pub const CLOSE: &str = "ปิด (Esc)";
+    pub const READING: &str = "กำลังอ่านข้อความ";
+    pub const COPY_ALL: &str = "คัดลอกทั้งหมด";
+    pub const COPY_TIP: &str = "คัดลอกทั้งหมด (Ctrl+C)";
+    pub const COPIED: &str = "คัดลอกแล้ว";
+    pub const PARTIAL: &str = "ข้อความอาจไม่ครบ ลองเทียบกับภาพดู";
+    pub const NOTHING: &str = "ไม่เจอข้อความในภาพนี้";
+    pub const NOTHING_HINT: &str = "ลองแคปใหม่ให้ตัวหนังสือใหญ่ขึ้น";
+    pub const FAILED: &str = "อ่านข้อความไม่ได้";
+    pub const FAILED_HINT: &str = "ลองอีกครั้ง หรือปิดแอปที่ไม่ได้ใช้ก่อน";
+    pub const TRY_AGAIN: &str = "ลองอีกครั้ง";
+}
+
 pub mod notice {
     pub const CAPTURE_FAILED: &str = "แคปจอไม่ได้ ลองกดอีกครั้ง";
     pub const SET_FULL: &str = "ชุดนี้ครบ 30 ภาพแล้ว ภาพนี้คัดลอกแยกให้ จบชุดนี้แล้วเริ่มชุดใหม่ได้เลย";

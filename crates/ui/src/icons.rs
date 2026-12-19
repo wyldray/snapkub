@@ -25,6 +25,8 @@ pub const MORE: &str =
 pub const MINUS: &str = "M5.5 12h13";
 pub const PLUS: &str = "M12 5.5v13M5.5 12h13";
 pub const COPY: &str = "M9 11a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2zM15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3";
+pub const AGAIN: &str =
+    "M19.5 12a7.5 7.5 0 1 1-7.5-7.5c2.1 0 4.1.9 5.6 2.3L19.5 8.7M19.5 4.5v4.2h-4.2";
 
 pub const UNDO: &str = "M9 14L5 10l4-4M5 10h10a4.5 4.5 0 0 1 0 9h-2";
 pub const REDO: &str = "M15 14l4-4-4-4M19 10H9a4.5 4.5 0 0 0 0 9h2";
