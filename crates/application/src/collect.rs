@@ -177,12 +177,17 @@ impl Collect {
     }
 
     /// Stores an edited picture in place of the old one. The id and the place stay.
-    pub fn replace(&mut self, id: PictureId, picture: &Picture) -> Result<(), CollectError> {
+    pub fn replace_png(
+        &mut self,
+        id: PictureId,
+        size: PxSize,
+        png: &[u8],
+    ) -> Result<(), CollectError> {
         if self.set.get(id).is_none() {
             return Err(SetError::NotFound.into());
         }
-        self.store.keep(id, &self.codec.encode(picture)?)?;
-        Ok(self.set.replace(id, picture.size())?)
+        self.store.keep(id, png)?;
+        Ok(self.set.replace(id, size)?)
     }
 
     /// Takes a picture out of the set. Its file stays, so `put_back` can undo this until
@@ -376,12 +381,17 @@ mod tests {
         assert!(!memory.has(ids[1]));
     }
 
+    fn replace(c: &mut Collect, id: PictureId, picture: &Picture) -> Result<(), CollectError> {
+        let png = c.codec.encode(picture)?;
+        c.replace_png(id, picture.size(), &png)
+    }
+
     #[test]
     fn an_edit_replaces_the_file_and_the_size_but_not_the_place() {
         let (mut c, memory) = collect();
         let ids: Vec<_> = (1..=3).map(|n| c.add(&picture(n)).unwrap()).collect();
         let edited = Picture::new(PxSize::new(3, 1), vec![9; 3]).unwrap();
-        c.replace(ids[1], &edited).unwrap();
+        replace(&mut c, ids[1], &edited).unwrap();
         assert_eq!(c.set().step_number(ids[1]), Some(2));
         assert_eq!(c.set().get(ids[1]).map(|i| i.size), Some(PxSize::new(3, 1)));
         assert_eq!(
@@ -390,7 +400,7 @@ mod tests {
         );
         *memory.fail_keep.borrow_mut() = true;
         assert_eq!(
-            c.replace(ids[1], &picture(5)),
+            replace(&mut c, ids[1], &picture(5)),
             Err(CollectError::Port(WRONG))
         );
         assert_eq!(c.set().get(ids[1]).map(|i| i.size), Some(PxSize::new(3, 1)));
@@ -406,7 +416,7 @@ mod tests {
         let id = c.add(&picture(1)).unwrap();
         let gone = c.remove(id).unwrap();
         assert_eq!(
-            c.replace(gone.id(), &picture(2)),
+            replace(&mut c, gone.id(), &picture(2)),
             Err(CollectError::Set(SetError::NotFound))
         );
         assert_eq!(memory.count(), 1);

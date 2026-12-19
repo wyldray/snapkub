@@ -635,9 +635,9 @@ fn words_come_back_as_they_were(desktop: isize, host: &Host) {
     }
     words::put(ours, "ตัดให้สั้นลง").unwrap();
     assert_eq!(words::get(ours, 3).unwrap(), "ตัด");
-    // Half of a pair is not a letter, and not a reason to fail either.
-    words::put(ours, "a✂😀").unwrap();
-    assert_eq!(words::get(ours, 3).unwrap(), "a✂\u{fffd}");
+    // Two units are one letter here, and it is never cut in half.
+    words::put(ours, "a✂😀😀").unwrap();
+    assert_eq!(words::get(ours, 3).unwrap(), "a✂😀");
     // A picture is not text.
     let shelf = Shelf::new(Rc::new(PngCodec), single_picture());
     host.clipboard().unwrap().offer(shelf).unwrap();

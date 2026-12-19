@@ -20,7 +20,7 @@ use domain::{
 
 use crate::{
     collect::{Collect, CollectError},
-    ports::{Badge, ClipboardWriter, PictureCodec, PortError, SetStore},
+    ports::{Badge, ClipboardWriter, Offered, PictureCodec, PortError, SetStore},
     set_offer::SetOffer,
     shelf::{Chosen, Shelf},
 };
@@ -74,11 +74,27 @@ struct Waiting {
 }
 
 /// What was put on the clipboard last.
+#[derive(Clone)]
 enum Offer {
-    Latest,
+    /// One picture alone. `chosen` says that people copied it from the editor.
+    One {
+        shelf: Rc<Shelf>,
+        chosen: bool,
+    },
     Set(Rc<SetOffer>),
-    /// One picture that is not the latest, kept here so that it can be packed.
-    Other(Rc<Shelf>),
+}
+
+impl Offer {
+    fn what(&self) -> Rc<dyn Offered> {
+        match self {
+            Self::One {
+                shelf,
+                chosen: true,
+            } => Rc::new(Chosen(shelf.clone())),
+            Self::One { shelf, .. } => shelf.clone(),
+            Self::Set(offer) => offer.clone(),
+        }
+    }
 }
 
 pub struct Pictures {
@@ -92,6 +108,8 @@ pub struct Pictures {
     /// Can still come back, the one that left first at the front.
     removed: VecDeque<Waiting>,
     offer: Option<Offer>,
+    /// The clipboard does not have it yet, because another program was in the way.
+    is_behind: bool,
     /// How many steps of it are known to be unreadable.
     left_out: usize,
     /// How dense the screen was that the latest picture came from.
@@ -108,6 +126,7 @@ impl Pictures {
             latest: None,
             removed: VecDeque::new(),
             offer: None,
+            is_behind: false,
             left_out: 0,
             dpi: 96,
         }
@@ -195,7 +214,7 @@ impl Pictures {
     pub fn rest(&self) {
         let latest = self.latest.iter().map(|l| &l.shelf);
         let offered = match &self.offer {
-            Some(Offer::Other(shelf)) => Some(shelf),
+            Some(Offer::One { shelf, .. }) => Some(shelf),
             _ => None,
         };
         for shelf in latest.chain(self.thumbs.values()).chain(offered) {
@@ -209,8 +228,8 @@ impl Pictures {
             self.copy_set();
         } else if let Some(latest) = &self.latest {
             let shelf = latest.shelf.clone();
-            let done = self.tools.clipboard.offer(shelf);
-            self.offer = done.is_ok().then_some(Offer::Latest);
+            // `copied` says when it did not work.
+            let _ = self.offer_alone(&shelf, false);
         }
     }
 
@@ -225,13 +244,18 @@ impl Pictures {
 
     /// Copies one picture alone, such as one on a pin.
     pub fn copy_other(&mut self, shelf: &Rc<Shelf>) -> Result<(), PortError> {
-        let done = self.tools.clipboard.offer(shelf.clone());
-        let offer = if self.is_latest(shelf) {
-            Offer::Latest
-        } else {
-            Offer::Other(shelf.clone())
-        };
-        self.offer = done.is_ok().then_some(offer);
+        self.offer_alone(shelf, false)
+    }
+
+    fn offer_alone(&mut self, shelf: &Rc<Shelf>, chosen: bool) -> Result<(), PortError> {
+        let shelf = shelf.clone();
+        self.offer(Offer::One { shelf, chosen })
+    }
+
+    fn offer(&mut self, offer: Offer) -> Result<(), PortError> {
+        let done = self.tools.clipboard.offer(offer.what());
+        self.offer = Some(offer);
+        self.is_behind = done.is_err();
         done
     }
 
@@ -240,9 +264,20 @@ impl Pictures {
             .is_some_and(|latest| Rc::ptr_eq(latest, shelf))
     }
 
+    /// Whether `shelf` is the latest picture, and which one of the set it is then.
+    pub fn step_of(&self, shelf: &Rc<Shelf>) -> Option<PictureId> {
+        self.latest_step().filter(|_| self.is_latest(shelf))
+    }
+
+    /// Whether a picture is in the set now.
+    pub fn has(&self, id: PictureId) -> bool {
+        self.collect.set().get(id).is_some()
+    }
+
     pub fn copied(&self) -> Copied {
+        let is_ready = !self.is_behind && self.tools.clipboard.is_ours();
         match &self.offer {
-            Some(Offer::Latest) if self.tools.clipboard.is_ours() => Copied::Picture,
+            Some(Offer::One { shelf, .. }) if is_ready && self.is_latest(shelf) => Copied::Picture,
             Some(Offer::Set(_)) if self.latest_is_in_set() && self.is_set_copied() => {
                 Copied::Set(self.collect.set().len())
             }
@@ -257,37 +292,39 @@ impl Pictures {
         self.collect.picture(id)
     }
 
-    /// Copies what people made of `old` in the editor. If `old` is still the latest picture the new
-    /// one takes its place. Answers where the new one is kept.
-    pub fn copy_edited(
-        &mut self,
-        old: &Rc<Shelf>,
-        picture: Picture,
-    ) -> Result<Rc<Shelf>, PortError> {
-        let was_latest = self.is_latest(old);
-        let shelf = self.copy_chosen(picture)?;
-        if was_latest && let Some(latest) = &mut self.latest {
-            latest.shelf = shelf.clone();
-            self.offer = Some(Offer::Latest);
-        }
-        Ok(shelf)
+    /// Copies a picture from the editor alone, whatever set or pin it belongs to.
+    pub fn copy_chosen(&mut self, shelf: &Rc<Shelf>) -> Result<(), PortError> {
+        self.offer_alone(shelf, true)
     }
 
-    /// Copies a picture from the editor alone, whatever set or pin it belongs to.
-    pub fn copy_chosen(&mut self, picture: Picture) -> Result<Rc<Shelf>, PortError> {
-        let shelf = self.shelve(picture);
-        let done = self.tools.clipboard.offer(Rc::new(Chosen(shelf.clone())));
-        self.offer = done.is_ok().then(|| Offer::Other(shelf.clone()));
-        done.map(|()| shelf)
+    /// People kept `new`, which they made of `old`. Wherever the app itself would still hand out
+    /// `old`, it hands out the new one from now on: what somebody covered must not come back with
+    /// the next paste. A picture in the set only changes with `replace`.
+    pub fn outdate(&mut self, old: &Rc<Shelf>, new: &Rc<Shelf>) {
+        let is_alone = !self.latest_is_in_set();
+        let latest = self.latest.as_mut().map(|l| &mut l.shelf);
+        if let Some(latest) = latest.filter(|l| is_alone && Rc::ptr_eq(l, old)) {
+            *latest = new.clone();
+        }
+        if let Some(Offer::One { shelf, .. }) = &mut self.offer
+            && Rc::ptr_eq(shelf, old)
+        {
+            *shelf = new.clone();
+            self.renew();
+        }
     }
 
     /// Puts an edited picture in the place of the one in the set.
-    pub fn replace(&mut self, id: PictureId, picture: Picture) -> Result<(), CollectError> {
-        self.collect.replace(id, &picture)?;
+    pub fn replace(&mut self, id: PictureId, new: &Rc<Shelf>) -> Result<(), CollectError> {
+        let picture = new.picture()?;
+        // Packed once for the set and for the shelf.
+        new.pack()?;
+        self.collect.replace_png(id, new.size(), &new.png()?)?;
         self.keep_thumb(id, &picture);
-        let shelf = self.shelve(picture);
         if let Some(latest) = self.latest.as_mut().filter(|l| l.id == Some(id)) {
-            latest.shelf = shelf;
+            let old = std::mem::replace(&mut latest.shelf, new.clone());
+            // It may have been copied alone, such as from a pin.
+            self.outdate(&old, new);
         }
         self.follow();
         Ok(())
@@ -333,25 +370,25 @@ impl Pictures {
 
     /// Whether pasting gives all of the set as it is now.
     pub fn is_set_copied(&self) -> bool {
-        matches!(self.offer, Some(Offer::Set(_))) && self.tools.clipboard.is_ours()
+        let is_offered = matches!(self.offer, Some(Offer::Set(_)));
+        is_offered && !self.is_behind && self.tools.clipboard.is_ours()
     }
 
     pub fn copy_set(&mut self) {
-        self.offer_set(|clipboard, offer| clipboard.offer(offer));
+        self.left_out = 0;
+        // `is_set_copied` says when it did not work.
+        let _ = self.offer(Offer::Set(self.set_offer()));
     }
 
-    fn offer_set(&mut self, put: fn(&dyn ClipboardWriter, Rc<SetOffer>) -> Result<(), PortError>) {
-        let offer = SetOffer::new(
+    fn set_offer(&self) -> Rc<SetOffer> {
+        SetOffer::new(
             self.collect.set().clone(),
             self.tools.store.clone(),
             self.tools.codec.clone(),
             self.tools.badge.clone(),
             self.dpi,
             self.tools.heading,
-        );
-        let done = put(&*self.tools.clipboard, offer.clone());
-        self.offer = done.is_ok().then_some(Offer::Set(offer));
-        self.left_out = 0;
+        )
     }
 
     /// Takes a picture out of the set. For `UNDO_STAYS` after `now` it can come back, whatever
@@ -442,17 +479,57 @@ impl Pictures {
         self.follow();
     }
 
-    /// After a change to the set: what was ready to paste is copied again as it is now.
+    /// After a change to the set: if it was ready to paste, it is copied again as it is now.
     fn follow(&mut self) {
-        if !self.is_set_copied() {
-            return;
+        if matches!(self.offer, Some(Offer::Set(_))) {
+            self.renew();
         }
-        if self.collect.set().is_empty() {
-            let _ = self.tools.clipboard.withdraw();
+    }
+
+    /// Puts what is offered on the clipboard again as it is now. What another program copied since
+    /// stays.
+    fn renew(&mut self) {
+        let is_empty = self.collect.set().is_empty();
+        let offer = match &self.offer {
+            Some(Offer::Set(_)) if is_empty => None,
+            Some(Offer::Set(_)) => {
+                self.left_out = 0;
+                Some(Offer::Set(self.set_offer()))
+            }
+            Some(one) => Some(one.clone()),
+            None => return,
+        };
+        let clipboard = &self.tools.clipboard;
+        let done = match &offer {
+            Some(offer) => clipboard.replace(offer.what()),
+            None => clipboard.withdraw(),
+        };
+        self.is_behind = false;
+        match done {
+            Ok(()) => self.offer = offer,
+            Err(PortError::ClipboardTaken) => self.offer = None,
+            // Another program holds the clipboard for a moment. What is on it is from before the
+            // change, and people may have made that to take something out of the picture.
+            Err(_) => self.is_behind = true,
+        }
+    }
+
+    /// Whether people would paste something older than what the app shows. `catch_up` tries to
+    /// mend that.
+    pub fn is_behind(&self) -> bool {
+        self.is_behind
+    }
+
+    pub fn catch_up(&mut self) {
+        if self.is_behind {
+            self.renew();
+        }
+    }
+
+    /// No more tries: nothing of ours counts as copied any more.
+    pub fn stop_catching_up(&mut self) {
+        if std::mem::take(&mut self.is_behind) {
             self.offer = None;
-        } else {
-            // Another program may copy something right now, and that must stay.
-            self.offer_set(|clipboard, offer| clipboard.replace(offer));
         }
     }
 
@@ -466,11 +543,6 @@ impl Pictures {
         self.left_out = now.len();
         if more { now } else { Vec::new() }
     }
-
-    /// The size of a picture of the set.
-    pub fn size_of(&self, id: PictureId) -> Option<PxSize> {
-        self.collect.set().get(id).map(|item| item.size)
-    }
 }
 
 #[cfg(test)]
@@ -479,7 +551,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        ports::{Format, Offered},
+        ports::Format,
         testing::{Memory, Plain, Stamps},
     };
 
@@ -504,7 +576,7 @@ mod tests {
         }
 
         fn replace(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {
-            if self.is_raced.get() {
+            if self.is_raced.get() || !self.is_ours() {
                 self.offer.replace(None);
                 return Err(PortError::ClipboardTaken);
             }
@@ -580,6 +652,23 @@ mod tests {
             self
         }
 
+        fn edited(&self, colour: u32) -> Rc<Shelf> {
+            self.pictures.shelve(one(0xff00_0000 | colour))
+        }
+
+        /// What the editor does when people copy a picture that belongs nowhere else.
+        fn copy_edited(&mut self, old: &Rc<Shelf>, colour: u32) -> Result<Rc<Shelf>, PortError> {
+            let new = self.edited(colour);
+            self.pictures.copy_chosen(&new)?;
+            self.pictures.outdate(old, &new);
+            Ok(new)
+        }
+
+        fn replace(&mut self, id: PictureId, colour: u32) -> Result<(), CollectError> {
+            let new = self.edited(colour);
+            self.pictures.replace(id, &new)
+        }
+
         fn ids(&self) -> Vec<PictureId> {
             let set = self.pictures.open_set().unwrap();
             set.items().iter().map(|i| i.id).collect()
@@ -653,13 +742,13 @@ mod tests {
         r.take(7);
         assert!(!r.board.may_be_remembered());
         let old = r.pictures.latest().unwrap().clone();
-        let new = r.pictures.copy_edited(&old, one(0xff00_0070)).unwrap();
+        let new = r.copy_edited(&old, 0x70).unwrap();
         assert_eq!(r.board.pasted(Format::Bitmap), [0xff00_0070]);
         assert!(r.board.may_be_remembered());
         assert_eq!(r.pictures.copied(), Copied::Picture);
         assert!(r.pictures.is_latest(&new) && !r.pictures.is_latest(&old));
         // It can be edited and copied again and again.
-        r.pictures.copy_edited(&new, one(0xff00_0700)).unwrap();
+        r.copy_edited(&new, 0x700).unwrap();
         let latest = r.pictures.latest().unwrap().picture().unwrap();
         assert_eq!(latest.argb(), [0xff00_0700]);
     }
@@ -670,7 +759,7 @@ mod tests {
         r.take(1);
         let old = r.pictures.latest().unwrap().clone();
         r.take(2);
-        let new = r.pictures.copy_edited(&old, one(0xff00_0010)).unwrap();
+        let new = r.copy_edited(&old, 0x10).unwrap();
         assert_eq!(r.board.pasted(Format::Bitmap), [0xff00_0010]);
         assert_eq!(r.pictures.copied(), Copied::No);
         let latest = r.pictures.latest().unwrap().picture().unwrap();
@@ -686,7 +775,7 @@ mod tests {
         r.take(7);
         let old = r.pictures.latest().unwrap().clone();
         r.board.refuses.set(true);
-        assert!(r.pictures.copy_edited(&old, one(0xff00_0070)).is_err());
+        assert!(r.copy_edited(&old, 0x70).is_err());
         assert!(r.pictures.is_latest(&old));
         assert_eq!(r.pictures.copied(), Copied::No);
     }
@@ -698,7 +787,7 @@ mod tests {
         let picture = r.pictures.picture_of(ids[1]).unwrap();
         assert_eq!(picture.argb(), [0xff00_0002]);
         let offers = r.board.offers.get();
-        r.pictures.replace(ids[1], one(0xff00_0020)).unwrap();
+        r.replace(ids[1], 0x20).unwrap();
         assert_eq!(r.ids(), ids);
         assert_eq!(r.board.offers.get(), offers + 1);
         assert_eq!(r.pictures.copied(), Copied::Set(3));
@@ -707,9 +796,73 @@ mod tests {
         let kept = r.pictures.picture_of(ids[1]).unwrap();
         assert_eq!(kept.argb(), [0xff00_0020]);
         // The latest picture is one of the set. It may not show what was covered there.
-        r.pictures.replace(ids[2], one(0xff00_0030)).unwrap();
+        r.replace(ids[2], 0x30).unwrap();
         let latest = r.pictures.latest().unwrap().picture().unwrap();
         assert_eq!(latest.argb(), [0xff00_0030]);
+    }
+
+    #[test]
+    fn what_is_ready_to_paste_never_stays_behind_an_edit_that_was_kept() {
+        let mut r = rig();
+        r.take(1);
+        // People only save the edited picture. The one before was copied when it was captured.
+        let (old, new) = (r.pictures.latest().unwrap().clone(), r.edited(0x10));
+        r.pictures.outdate(&old, &new);
+        assert_eq!(r.board.pasted(Format::Bitmap), [0xff00_0010]);
+        assert_eq!(r.pictures.copied(), Copied::Picture);
+        // Nobody copied it, so Win+V still may not remember it.
+        assert!(!r.board.may_be_remembered());
+    }
+
+    #[test]
+    fn a_picture_of_the_set_that_was_copied_alone_follows_its_edit() {
+        let mut r = rig().with_set(2);
+        let ids = r.ids();
+        let on_a_pin = r.pictures.latest().unwrap().clone();
+        r.pictures.copy_other(&on_a_pin).unwrap();
+        r.replace(ids[1], 0x20).unwrap();
+        assert_eq!(r.board.pasted(Format::Bitmap), [0xff00_0020]);
+        assert!(!r.board.is_whole_set());
+    }
+
+    #[test]
+    fn an_edit_elsewhere_never_takes_the_latest_picture_out_of_step_with_its_set() {
+        let mut r = rig().with_set(2);
+        let ids = r.ids();
+        let on_a_pin = r.pictures.latest().unwrap().clone();
+        let edited = r.edited(0x20);
+        r.pictures.outdate(&on_a_pin, &edited);
+        assert!(r.pictures.is_latest(&on_a_pin));
+        let kept = r.pictures.picture_of(ids[1]).unwrap();
+        assert_eq!(kept.argb(), [0xff00_0002]);
+    }
+
+    #[test]
+    fn what_could_not_be_copied_at_once_is_copied_later_unless_somebody_else_copies() {
+        let mut r = rig().with_set(2);
+        let ids = r.ids();
+        r.board.refuses.set(true);
+        r.replace(ids[1], 0x20).unwrap();
+        assert!(r.pictures.is_behind() && !r.pictures.is_set_copied());
+        r.pictures.catch_up();
+        assert!(r.pictures.is_behind());
+        r.board.refuses.set(false);
+        let offers = r.board.offers.get();
+        r.pictures.catch_up();
+        assert_eq!(r.board.offers.get(), offers + 1);
+        assert_eq!(r.pictures.copied(), Copied::Set(2));
+        assert!(!r.pictures.is_behind());
+        // Nothing is left to do.
+        r.pictures.catch_up();
+        assert_eq!(r.board.offers.get(), offers + 1);
+
+        r.board.refuses.set(true);
+        r.take(3);
+        r.board.refuses.set(false);
+        r.board.is_raced.set(true);
+        r.pictures.catch_up();
+        assert!(!r.pictures.is_behind());
+        assert_eq!(r.pictures.copied(), Copied::No);
     }
 
     #[test]
@@ -719,7 +872,7 @@ mod tests {
         r.pictures.remove(ids[0], Instant::now());
         let gone = CollectError::Set(SetError::NotFound);
         assert_eq!(r.pictures.picture_of(ids[0]).unwrap_err(), gone);
-        assert_eq!(r.pictures.replace(ids[0], one(9)).unwrap_err(), gone);
+        assert_eq!(r.replace(ids[0], 9).unwrap_err(), gone);
         assert_eq!(r.pictures.copied(), Copied::Set(1));
     }
 

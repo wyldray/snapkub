@@ -182,7 +182,9 @@ pub trait ClipboardWriter {
 /// Keeps the PNG of every picture in the current set outside the heap, so thirty pictures cost
 /// a little memory and not thirty screenfuls. Only the app's own files are ever touched.
 pub trait SetStore {
-    /// Keeps `png` for `id`. A failure leaves whatever was kept for `id` before as it was.
+    /// Keeps `png` for `id`. A failure leaves whatever was kept for `id` before as it was. After
+    /// an edit no file made by `export` may go on showing the picture before it, as far as that can
+    /// be helped.
     fn keep(&self, id: PictureId, png: &[u8]) -> Result<(), PortError>;
     /// Refuses a file of more than `most` bytes without reading it into memory.
     fn read(&self, id: PictureId, most: usize) -> Result<Vec<u8>, PortError>;

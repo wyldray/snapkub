@@ -28,8 +28,8 @@ pub fn put(owner: HWND, words: &str) -> Result<(), PortError> {
     put_bytes(FORMAT, &bytes, false)
 }
 
-/// The text on the clipboard, or the first `most` 16-bit units of it. Another program wrote it, so
-/// neither its length nor its content can be trusted.
+/// The text on the clipboard, or the first `most` characters of it. Another program wrote it,
+/// so neither its length nor its content can be trusted.
 pub fn get(owner: HWND, most: usize) -> Option<String> {
     let _open = Open::new(owner).ok()?;
     // SAFETY: the clipboard is open. The block stays Windows' own.
@@ -40,7 +40,8 @@ pub fn get(owner: HWND, most: usize) -> Option<String> {
         if start.is_null() {
             return None;
         }
-        let len = GlobalSize(block).min(most.saturating_mul(2));
+        // A character is one or two units of two bytes each.
+        let len = GlobalSize(block).min(most.saturating_mul(4));
         let bytes = std::slice::from_raw_parts(start, len);
         let units: Vec<u16> = bytes
             .as_chunks()
@@ -52,5 +53,6 @@ pub fn get(owner: HWND, most: usize) -> Option<String> {
         let _ = GlobalUnlock(block);
         units
     };
-    Some(String::from_utf16_lossy(&units))
+    let letters = char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+    Some(letters.take(most).collect())
 }
