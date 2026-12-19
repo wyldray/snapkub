@@ -1,6 +1,6 @@
 //! Everything that stays on the screen after a capture, and what people do with it there.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use application::pictures::{Pictures, Taken};
 use domain::{geometry::PxRect, picture::Picture};
@@ -50,8 +50,21 @@ pub struct Bench {
     saver: Saver,
     /// What the file dialog is open for is still on the card.
     saving_card: bool,
+    behind: Option<Behind>,
     asks: Vec<Ask>,
 }
+
+/// Another program holds the clipboard, so a change to what is ready to paste has to wait.
+struct Behind {
+    since: Instant,
+    /// When to try again.
+    next: Instant,
+}
+
+/// Each try waits for the other program for a moment, so there may not be too many.
+const TRY_EVERY: Duration = Duration::from_millis(400);
+/// After so long people have to do something about it.
+const TRY_FOR: Duration = Duration::from_secs(8);
 
 impl Bench {
     pub fn new(pictures: Pictures, saver: Saver, kit: Kit) -> Self {
@@ -66,6 +79,7 @@ impl Bench {
             pictures,
             saver,
             saving_card: false,
+            behind: None,
             asks: Vec::new(),
         }
     }
@@ -99,6 +113,7 @@ impl Bench {
     /// The screen is about to be captured: nothing may be in the way. Pins and the editor stay where
     /// they are, under the frozen screen.
     pub fn make_room(&mut self) {
+        self.easel.go_on();
         self.flight = None;
         self.drop_card();
         self.set.clear();
@@ -231,7 +246,8 @@ impl Bench {
         let has_room = !is_choosing && self.card.is_none() && self.easel.in_use().is_none();
         let next = next.sooner(self.set.turn(now, has_room, pictures, asks));
         self.edit_picked();
-        let next = next.sooner(self.run_easel(now));
+        let next = next.sooner(self.run_easel(now, is_choosing));
+        let next = next.sooner(self.catch_up(now));
         // Any of them may have copied something else.
         self.clipboard_taken();
         (std::mem::take(&mut self.asks), next)
@@ -240,16 +256,25 @@ impl Bench {
     // Editing
 
     fn edit_picked(&mut self) {
-        let on_pin = self.pins.picked();
-        let on_pin = on_pin.map(|(id, from)| (Subject::Pin(id), from));
-        let on_board = self.set.picked();
-        let on_board = on_board.map(|(id, from)| (Subject::Step(id), from));
-        if let Some((subject, from)) = on_pin.or(on_board) {
+        if let Some((id, from)) = self.pins.picked()
+            && let Some(shelf) = self.pins.shelf(id).cloned()
+        {
             self.edit(Order {
-                subject,
+                subject: Subject::Pin(id),
+                shelf,
                 from,
                 taken: None,
             });
+        } else if let Some((id, from)) = self.set.picked() {
+            match self.pictures.shelf_of(id) {
+                Ok(shelf) => self.edit(Order {
+                    subject: Subject::Step(id),
+                    shelf,
+                    from,
+                    taken: None,
+                }),
+                Err(_) => self.tell(notice::EDIT_FAILED),
+            }
         }
     }
 
@@ -261,22 +286,46 @@ impl Bench {
         card.close();
         let step = self.pictures.latest_step();
         self.edit(Order {
-            subject: step.map_or(Subject::Alone(latest), Subject::Step),
+            subject: step.map_or(Subject::Alone, Subject::Step),
+            shelf: latest,
             from,
             taken: self.area,
         });
     }
 
     fn edit(&mut self, order: Order) {
-        let (easel, mut around) = self.easel();
-        easel.edit(order, &mut around);
+        self.easel.edit(order, &self.pictures);
     }
 
-    fn run_easel(&mut self, now: Instant) -> Next {
+    fn run_easel(&mut self, now: Instant, is_choosing: bool) -> Next {
         let (easel, mut around) = self.easel();
-        let next = easel.turn(now, &mut around);
+        let next = easel.turn(now, is_choosing, &mut around);
         self.set.make_way(self.easel.in_use());
         next
+    }
+
+    /// Copies a change later that another program was in the way of.
+    fn catch_up(&mut self, now: Instant) -> Next {
+        if !self.pictures.is_behind() {
+            self.behind = None;
+            return Next::Wait;
+        }
+        let behind = self.behind.get_or_insert(Behind {
+            since: now,
+            next: now + TRY_EVERY,
+        });
+        if now < behind.next {
+            return Next::WaitFor(behind.next - now);
+        }
+        behind.next = now + TRY_EVERY;
+        let is_hopeless = now.saturating_duration_since(behind.since) > TRY_FOR;
+        self.pictures.catch_up();
+        if self.pictures.is_behind() && is_hopeless {
+            self.pictures.stop_catching_up();
+            self.tell(notice::COPY_FAILED);
+        }
+        // What shows whether it is copied looks again.
+        Next::Frame
     }
 
     fn easel(&mut self) -> (&mut Easel, Around<'_>) {
@@ -370,7 +419,7 @@ impl Bench {
             return;
         };
         match answer {
-            Answer::Saved => self.easel.saved(),
+            Answer::Saved => self.easel.saved(&mut self.pictures),
             Answer::Failed | Answer::Cancelled => self.easel.not_saved(),
         }
         let on_card = std::mem::take(&mut self.saving_card);
@@ -381,3 +430,6 @@ impl Bench {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

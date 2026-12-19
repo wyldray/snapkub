@@ -67,6 +67,10 @@ impl Desk {
         self.editor.key(key, &self.studio)
     }
 
+    fn escape(&mut self) -> Option<Want> {
+        self.editor.escape(&self.studio)
+    }
+
     fn write(&mut self, words: &str) {
         self.editor.type_words(words, &self.studio);
     }
@@ -111,18 +115,18 @@ fn the_main_button_does_what_the_picture_needs() {
 #[test]
 fn closing_asks_only_when_something_would_be_lost() {
     let mut desk = Desk::new(Home::Clipboard);
-    assert_eq!(desk.editor.escape(), Some(Want::Close));
+    assert_eq!(desk.escape(), Some(Want::Close));
     desk.tool(Tool::Arrow);
     desk.drag((50, 50), (200, 200));
     assert_eq!(desk.choose(EditorCommand::Close), None);
     assert!(desk.editor.is_asking());
     // Esc takes the question back, and the work is still there.
-    assert_eq!(desk.editor.escape(), None);
+    assert_eq!(desk.escape(), None);
     assert!(!desk.editor.is_asking());
     assert_eq!(desk.marks(), 1);
-    desk.editor.escape();
+    desk.escape();
     assert_eq!(desk.choose(EditorCommand::Keep), Some(Want::Finish));
-    desk.editor.escape();
+    desk.escape();
     assert_eq!(desk.choose(EditorCommand::Lose), Some(Want::Close));
 }
 
@@ -138,7 +142,7 @@ fn only_what_was_saved_is_safe() {
     assert!(desk.editor.is_dirty());
     desk.editor.show_done(Done::Saved, desk.editor.revision());
     assert!(!desk.editor.is_dirty());
-    assert_eq!(desk.editor.escape(), Some(Want::Close));
+    assert_eq!(desk.escape(), Some(Want::Close));
     // A file is no reason to forget that the set still has the old picture.
     let mut desk = Desk::new(Home::Set);
     desk.tool(Tool::Arrow);
@@ -276,11 +280,14 @@ fn a_crop_settles_and_comes_to_rest() {
     assert_eq!(desk.editor.document().crop().size(), PxSize::new(201, 151));
     assert!(desk.editor.needs_dress());
     assert!(desk.editor.grown > 1.0);
-    let (changed, next) = desk.editor.step(start, false);
+    let (changed, next) = desk.editor.step(start, false, true);
     assert!(changed && next == Next::Frame);
-    desk.editor.step(start + Duration::from_secs(1), false);
+    desk.editor
+        .step(start + Duration::from_secs(1), false, true);
     assert_eq!(desk.editor.grown, 1.0);
-    let (changed, next) = desk.editor.step(start + Duration::from_secs(1), false);
+    let (changed, next) = desk
+        .editor
+        .step(start + Duration::from_secs(1), false, true);
     assert!(!changed && next == Next::Wait);
 }
 
@@ -403,4 +410,59 @@ fn a_growing_line_is_redrawn_only_at_its_end() {
         matches!(&last, Change::Parts(parts) if parts.iter().all(is_small)),
         "{last:?}"
     );
+}
+
+#[test]
+fn keys_that_the_words_have_no_use_for_go_to_the_picture() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Text);
+    desk.click((60, 60));
+    desk.write("กด");
+    // Nothing is selected, so people mean the picture, with the words on it.
+    assert_eq!(desk.key(C, true), Some(Want::Copy));
+    assert!(!desk.editor.is_writing());
+    assert_eq!(desk.texts(), ["กด"]);
+    desk.tool(Tool::Text);
+    desk.click((60, 300));
+    desk.write("ok");
+    assert_eq!(desk.key(Z, true), None);
+    assert!(!desk.editor.is_writing());
+    assert_eq!(desk.texts(), ["กด"]);
+    desk.click((60, 300));
+    desk.write("ok");
+    desk.key(0x41, true);
+    let words = "ok".to_owned();
+    assert_eq!(
+        desk.key(C, true),
+        Some(Want::CopyWords { words, cut: false })
+    );
+    assert!(desk.editor.is_writing());
+}
+
+#[test]
+fn only_an_active_window_has_a_caret_and_wakes_up_for_it() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Text);
+    desk.click((60, 60));
+    let later = Instant::now() + Duration::from_secs(1);
+    assert!(matches!(
+        desk.editor.step(later, true, true).1,
+        Next::WaitFor(_)
+    ));
+    desk.editor.step(later, true, false);
+    assert_eq!(desk.editor.step(later, true, false), (false, Next::Wait));
+}
+
+#[test]
+fn closing_from_outside_takes_the_words_along_and_asks() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Text);
+    desk.click((60, 60));
+    desk.write("กด");
+    assert_eq!(desk.escape(), None);
+    assert!(desk.editor.is_asking() && !desk.editor.is_writing());
+    assert_eq!(desk.texts(), ["กด"]);
+    // The question does not blink away while the window closes after the answer.
+    assert_eq!(desk.choose(EditorCommand::Lose), Some(Want::Close));
+    assert!(desk.editor.is_asking());
 }

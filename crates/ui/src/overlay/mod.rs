@@ -245,7 +245,7 @@ impl Overlay {
             Input::RightClick | Input::Deactivated | Input::Close => {
                 return Some(OverlayEvent::Cancelled);
             }
-            Input::Key(_) | Input::Char(_) | Input::Leave | Input::Wheel(_) => {}
+            Input::Key(_) | Input::Char(_) | Input::Leave | Input::Wheel(_) | Input::Activated => {}
         }
         None
     }

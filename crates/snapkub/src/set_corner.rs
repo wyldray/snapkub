@@ -30,6 +30,8 @@ pub struct SetCorner {
     board: Option<BoardWindow>,
     /// The lower right corner of the spot people moved it to.
     spot: Option<PxPoint>,
+    /// Where the bar was that a new one takes the place of.
+    before: Option<PxRect>,
     /// The editor is in use, so both lie behind it.
     is_behind: bool,
 }
@@ -45,6 +47,7 @@ impl SetCorner {
             bar: None,
             board: None,
             spot: None,
+            before: None,
             is_behind: false,
         }
     }
@@ -68,6 +71,7 @@ impl SetCorner {
     pub fn clear(&mut self) {
         self.bar = None;
         self.board = None;
+        self.before = None;
     }
 
     pub fn set_preferences(&mut self, preferences: Preferences) {
@@ -114,7 +118,7 @@ impl SetCorner {
         }
         // It shows the last picture. A new one comes up where it was.
         if let Some(bar) = self.bar.take() {
-            self.spot = self.spot.or(Some(lower_right(bar.place())));
+            self.before = Some(bar.place());
         }
     }
 
@@ -138,13 +142,14 @@ impl SetCorner {
         Ok(())
     }
 
-    fn open_bar(&self, pictures: &Pictures) -> Result<Panel<SetBar>, PortError> {
+    fn open_bar(&mut self, pictures: &Pictures) -> Result<Panel<SetBar>, PortError> {
         let items = pictures.open_set().map_or(&[][..], |set| set.items());
         let top = items.last().and_then(|item| pictures.thumb(item.id));
         let is_copied = pictures.is_set_copied();
         let studio = self.kit.studio()?;
         let view = SetBar::new(top.cloned(), items.len(), is_copied, &studio);
         let near = self.board.as_ref().map(BoardWindow::place);
+        let near = near.or(self.before.take());
         let stand = self.stand(view.size(), near)?;
         Panel::open(view, self.kit.clone(), stand)
     }

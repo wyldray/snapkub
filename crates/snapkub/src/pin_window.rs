@@ -229,7 +229,7 @@ impl PinWindow {
         const ZERO: [u16; 2] = [0x30, 0x60];
         let step = if key.shift { FAST_NUDGE } else { NUDGE };
         match key.code {
-            C if key.ctrl => return Some(PinWish::Copy),
+            C if key.ctrl && !key.alt => return Some(PinWish::Copy),
             ENTER if !key.repeat => return Some(PinWish::Edit),
             LEFT => self.nudge(-step, 0),
             UP => self.nudge(0, -step),

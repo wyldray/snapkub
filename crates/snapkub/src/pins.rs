@@ -21,8 +21,8 @@ pub struct PinId(u64);
 pub struct Pins {
     kit: Kit,
     list: Vec<Pin>,
-    /// The one people are editing. It is off the screen meanwhile.
-    aside: Option<Aside>,
+    /// Off the screen while people edit it, or until it can come back.
+    aside: Vec<Aside>,
     /// The one people want to edit, and where they see it.
     picked: Option<(PinId, PxRect)>,
     next: u64,
@@ -37,6 +37,16 @@ struct Aside {
     id: PinId,
     shelf: Rc<Shelf>,
     spot: Spot,
+    stage: Stage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Edited,
+    /// Comes back as soon as nothing is in the way.
+    Returning,
+    /// It could not, and people know. Every turn tries again.
+    Told,
 }
 
 impl Pins {
@@ -44,7 +54,7 @@ impl Pins {
         Self {
             kit,
             list: Vec::new(),
-            aside: None,
+            aside: Vec::new(),
             picked: None,
             next: 0,
         }
@@ -75,7 +85,7 @@ impl Pins {
 
     /// Pins a picture, right where it was taken if that is known.
     pub fn add(&mut self, shelf: Rc<Shelf>, taken: Option<PxRect>) -> Result<(), Notice> {
-        if self.list.len() + usize::from(self.aside.is_some()) >= MOST {
+        if self.list.len() + self.aside.len() >= MOST {
             return Err(notice::TOO_MANY_PINS);
         }
         let window = PinWindow::open(self.kit.clone(), shelf, taken);
@@ -97,30 +107,65 @@ impl Pins {
         Some(pin.window.shelf())
     }
 
+    /// How many are on the screen.
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.list.len()
+    }
+
+    /// As after a click on the button of the first one.
+    #[cfg(test)]
+    pub fn pick_first(&mut self) {
+        self.picked = self.list.first().map(|pin| (pin.id, pin.window.place()));
+    }
+
     /// Takes a pin off the screen until `bring_back`.
     pub fn set_aside(&mut self, id: PinId) {
         if let Some(at) = self.list.iter().position(|pin| pin.id == id) {
             let window = self.list.remove(at).window;
-            self.aside = Some(Aside {
+            self.aside.push(Aside {
                 id,
                 shelf: window.shelf().clone(),
                 spot: window.spot(),
+                stage: Stage::Edited,
             });
         }
     }
 
     /// Pins the one that was set aside again in its old spot, with another picture if there is one.
-    /// A pin that is back already stays as it is.
-    pub fn bring_back(&mut self, id: PinId, edited: Option<Rc<Shelf>>) -> Result<(), Notice> {
-        let Some(aside) = self.aside.as_ref().filter(|aside| aside.id == id) else {
-            return Ok(());
+    /// That happens in the next `turn`. A pin that is back already stays as it is.
+    pub fn bring_back(&mut self, id: PinId, edited: Option<Rc<Shelf>>) {
+        let Some(aside) = self.aside.iter_mut().find(|aside| aside.id == id) else {
+            return;
         };
-        let shelf = edited.unwrap_or_else(|| aside.shelf.clone());
-        let window = PinWindow::open_at(self.kit.clone(), shelf, &aside.spot);
-        let window = window.map_err(|_| notice::PIN_FAILED)?;
-        self.aside = None;
-        self.list.push(Pin { id, window });
-        Ok(())
+        if let Some(edited) = edited {
+            aside.shelf = edited;
+        }
+        if aside.stage == Stage::Edited {
+            aside.stage = Stage::Returning;
+        }
+    }
+
+    fn return_pins(&mut self, asks: &mut Vec<Ask>) {
+        for mut aside in std::mem::take(&mut self.aside) {
+            if aside.stage == Stage::Edited {
+                self.aside.push(aside);
+                continue;
+            }
+            match PinWindow::open_at(self.kit.clone(), aside.shelf.clone(), &aside.spot) {
+                Ok(window) => self.list.push(Pin {
+                    id: aside.id,
+                    window,
+                }),
+                Err(_) => {
+                    if aside.stage == Stage::Returning {
+                        tell(asks, notice::PIN_FAILED);
+                    }
+                    aside.stage = Stage::Told;
+                    self.aside.push(aside);
+                }
+            }
+        }
     }
 
     /// While `is_choosing` the frozen screens lie on top, and nothing new may come up above them.
@@ -131,6 +176,9 @@ impl Pins {
         pictures: &mut Pictures,
         asks: &mut Vec<Ask>,
     ) -> Next {
+        if !is_choosing {
+            self.return_pins(asks);
+        }
         let mut next = Next::Wait;
         for Pin { id, window } in &mut self.list {
             match window.events() {

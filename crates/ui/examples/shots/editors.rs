@@ -104,7 +104,7 @@ pub fn editors(studio: &Studio, dir: &Path) {
     let rest = Touch::default();
     let settle = |desk: &mut Desk| {
         let late = Instant::now() + Duration::from_secs(1);
-        desk.editor.step(late, false);
+        desk.editor.step(late, false, true);
     };
 
     for (name, dark, dpi) in [

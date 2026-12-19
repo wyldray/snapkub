@@ -209,6 +209,7 @@ impl BoardWindow {
         const C: u16 = 0x43;
         const Z: u16 = 0x5A;
         match key.code {
+            _ if key.alt && key.ctrl => return,
             C if key.ctrl => return self.copy(pictures),
             Z if key.ctrl => return self.bring_back(pictures, asks),
             _ => {}

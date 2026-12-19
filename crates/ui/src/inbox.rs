@@ -57,12 +57,13 @@ pub enum Input {
     Char(char),
     /// Another window took the mouse away in the middle of a press.
     Interrupted,
+    /// The keyboard is ours now.
+    Activated,
     /// Another window became the active one.
     Deactivated,
     Close,
 }
 
-/// What happened, oldest first. Windows that share one keep the order of events between them.
 /// What the pointer looks like, so that people know what a press would do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cursor {
@@ -235,6 +236,11 @@ impl platform::window::Handler for Inbox {
             WM_HOTKEY => Input::Key(borrowed(l)),
             WM_CAPTURECHANGED if self.holding.replace(false) => Input::Interrupted,
             WM_ACTIVATE if w.0 as u32 & 0xffff == WA_INACTIVE => Input::Deactivated,
+            WM_ACTIVATE => {
+                self.queue.put(Input::Activated);
+                // Windows itself gives the window the keyboard.
+                return None;
+            }
             WM_CLOSE => Input::Close,
             WM_PAINT => {
                 self.uncovered.set(true);

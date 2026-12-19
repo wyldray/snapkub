@@ -283,11 +283,17 @@ impl Editor {
 
     /// The question before closing, and what its two buttons say.
     fn question(&self) -> [&'static str; 3] {
-        match self.home {
+        let [question, lose, keep] = match self.home {
             Home::Clipboard => words::ASK_COPY,
             Home::Set => words::ASK_SET,
             Home::Pin => words::ASK_PIN,
-        }
+        };
+        let question = if self.ends_app {
+            words::ASK_ENDS
+        } else {
+            question
+        };
+        [question, lose, keep]
     }
 
     /// How large the picture is now, or will be after the crop that people are drawing.

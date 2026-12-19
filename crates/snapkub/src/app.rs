@@ -432,7 +432,8 @@ impl App {
             Err(_) => self.tray.tell(notice::CAPTURE_FAILED),
         }
         self.session = None;
-        Next::Wait
+        // What had to wait for the frozen screens to go comes up now.
+        Next::Frame
     }
 
     /// The picture is ready to paste before the cut is even shown.

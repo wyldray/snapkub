@@ -288,8 +288,12 @@ impl Pictures {
     // Editing
 
     /// A picture of the set as it is now, to edit it.
-    pub fn picture_of(&self, id: PictureId) -> Result<Picture, CollectError> {
-        self.collect.picture(id)
+    pub fn shelf_of(&self, id: PictureId) -> Result<Rc<Shelf>, CollectError> {
+        if let Some(latest) = self.latest().filter(|_| self.latest_step() == Some(id)) {
+            return Ok(latest.clone());
+        }
+        let (size, png) = self.collect.png(id)?;
+        Ok(Shelf::packed(self.tools.codec.clone(), size, png.into()))
     }
 
     /// Copies a picture from the editor alone, whatever set or pin it belongs to.
@@ -784,7 +788,7 @@ mod tests {
     fn an_edited_picture_stays_in_its_place_in_the_set_and_is_copied_with_it() {
         let mut r = rig().with_set(3);
         let ids = r.ids();
-        let picture = r.pictures.picture_of(ids[1]).unwrap();
+        let picture = r.pictures.shelf_of(ids[1]).unwrap().picture().unwrap();
         assert_eq!(picture.argb(), [0xff00_0002]);
         let offers = r.board.offers.get();
         r.replace(ids[1], 0x20).unwrap();
@@ -793,7 +797,7 @@ mod tests {
         assert_eq!(r.pictures.copied(), Copied::Set(3));
         let small = r.pictures.thumb(ids[1]).unwrap().picture().unwrap();
         assert_eq!(small.argb(), [0xff00_0020]);
-        let kept = r.pictures.picture_of(ids[1]).unwrap();
+        let kept = r.pictures.shelf_of(ids[1]).unwrap().picture().unwrap();
         assert_eq!(kept.argb(), [0xff00_0020]);
         // The latest picture is one of the set. It may not show what was covered there.
         r.replace(ids[2], 0x30).unwrap();
@@ -833,7 +837,7 @@ mod tests {
         let edited = r.edited(0x20);
         r.pictures.outdate(&on_a_pin, &edited);
         assert!(r.pictures.is_latest(&on_a_pin));
-        let kept = r.pictures.picture_of(ids[1]).unwrap();
+        let kept = r.pictures.shelf_of(ids[1]).unwrap().picture().unwrap();
         assert_eq!(kept.argb(), [0xff00_0002]);
     }
 
@@ -871,7 +875,7 @@ mod tests {
         let ids = r.ids();
         r.pictures.remove(ids[0], Instant::now());
         let gone = CollectError::Set(SetError::NotFound);
-        assert_eq!(r.pictures.picture_of(ids[0]).unwrap_err(), gone);
+        assert_eq!(r.pictures.shelf_of(ids[0]).map(drop).unwrap_err(), gone);
         assert_eq!(r.replace(ids[0], 9).unwrap_err(), gone);
         assert_eq!(r.pictures.copied(), Copied::Set(1));
     }

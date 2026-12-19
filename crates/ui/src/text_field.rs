@@ -47,8 +47,12 @@ pub enum Wish {
     Finish,
     /// Forget what was typed.
     GiveUp,
-    /// Put this on the clipboard.
-    Copy(String),
+    /// Put these words on the clipboard. With `cut` they go from the field once they are there, and
+    /// an `insert` of nothing does that.
+    Copy {
+        words: String,
+        cut: bool,
+    },
     /// Insert what is on the clipboard.
     Paste,
 }
@@ -159,7 +163,7 @@ impl TextField {
                 self.line.erase_before();
                 self.after_change(studio);
             }
-            keys::DELETE if key.shift => return self.cut(studio),
+            keys::DELETE if key.shift => return self.copy(true),
             keys::DELETE => {
                 if key.ctrl && self.line.selection().is_empty() {
                     let stops = self.letters.word_stops();
@@ -169,28 +173,27 @@ impl TextField {
                 self.after_change(studio);
             }
             keys::INSERT if key.shift => return Wish::Paste,
-            keys::INSERT | keys::C if key.ctrl => return self.copied(),
+            keys::INSERT | keys::C if key.ctrl => return self.copy(false),
             keys::A if key.ctrl => self.line.select_all(),
-            keys::X if key.ctrl => return self.cut(studio),
+            keys::X if key.ctrl => return self.copy(true),
             keys::V if key.ctrl => return Wish::Paste,
             _ => {}
         }
         Wish::Nothing
     }
 
-    fn copied(&self) -> Wish {
+    fn copy(&self, cut: bool) -> Wish {
         match self.line.selected() {
             "" => Wish::Nothing,
-            words => Wish::Copy(words.to_owned()),
+            words => Wish::Copy {
+                words: words.to_owned(),
+                cut,
+            },
         }
     }
 
-    fn cut(&mut self, studio: &Studio) -> Wish {
-        let wish = self.copied();
-        if self.line.cut() {
-            self.after_change(studio);
-        }
-        wish
+    pub fn has_selected(&self) -> bool {
+        !self.line.selected().is_empty()
     }
 
     // The mouse
@@ -211,10 +214,6 @@ impl TextField {
 
     pub fn let_go(&mut self) {
         self.selecting = false;
-    }
-
-    pub fn is_selecting(&self) -> bool {
-        self.selecting
     }
 
     fn place_at(&self, x: f32) -> usize {
@@ -321,8 +320,14 @@ mod tests {
         f.key(&studio, ctrl(keys::A));
         assert_eq!(
             f.key(&studio, ctrl(keys::X)),
-            Wish::Copy("กดปุ่มนี้ ".to_owned())
+            Wish::Copy {
+                words: "กดปุ่มนี้ ".to_owned(),
+                cut: true
+            }
         );
+        // They go once they are on the clipboard.
+        assert_eq!(f.text(), "กดปุ่มนี้ ");
+        f.insert(&studio, "");
         assert_eq!(f.text(), "");
         // Nothing is selected, so nothing replaces what people copied before.
         assert_eq!(f.key(&studio, ctrl(keys::C)), Wish::Nothing);
@@ -339,7 +344,13 @@ mod tests {
         f.drag(PAD + f.letters.x_of(3) + 0.5);
         f.let_go();
         f.drag(900.0);
-        assert_eq!(f.key(&studio, ctrl(keys::C)), Wish::Copy("one".to_owned()));
+        assert_eq!(
+            f.key(&studio, ctrl(keys::C)),
+            Wish::Copy {
+                words: "one".to_owned(),
+                cut: false
+            }
+        );
     }
 
     #[test]

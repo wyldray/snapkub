@@ -27,6 +27,15 @@ impl Shelf {
         })
     }
 
+    /// A picture that is a PNG already.
+    pub fn packed(codec: Rc<dyn PictureCodec>, size: PxSize, png: Arc<[u8]>) -> Rc<Self> {
+        Rc::new(Self {
+            codec,
+            size,
+            kept: RefCell::new(Kept::Packed(png)),
+        })
+    }
+
     pub fn size(&self) -> PxSize {
         self.size
     }

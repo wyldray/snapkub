@@ -604,14 +604,21 @@ impl<V: View> Panel<V> {
 
     /// Handles what people did since the last call.
     pub fn events(&mut self) -> Vec<PanelEvent<V::Command>> {
-        let mut events = Vec::new();
+        std::iter::from_fn(|| self.next_event()).collect()
+    }
+
+    /// The next thing that people did. For a view that looks at later ones differently once it has
+    /// dealt with this one: the letters after a click belong into the text box that it opened.
+    pub fn next_event(&mut self) -> Option<PanelEvent<V::Command>> {
         while let Some(input) = self.inbox.next() {
             if self.is_closing() {
                 continue;
             }
-            events.extend(self.react(input));
+            if let Some(event) = self.react(input) {
+                return Some(event);
+            }
         }
-        events
+        None
     }
 
     fn react(&mut self, input: Input) -> Option<PanelEvent<V::Command>> {
@@ -644,7 +651,8 @@ impl<V: View> Panel<V> {
             Input::Key(key) => self.key(key),
             Input::Char(letter) => self.view.is_typing().then_some(PanelEvent::Typed(letter)),
             Input::Wheel(notches) => Some(PanelEvent::Wheel(notches)),
-            Input::RightClick => None,
+            // Only the next `tick` has to come, for what looks different in an active window.
+            Input::Activated | Input::RightClick => None,
         }
     }
 

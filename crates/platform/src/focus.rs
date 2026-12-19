@@ -3,17 +3,21 @@
 use windows::Win32::{
     Foundation::HWND,
     System::Threading::GetCurrentProcessId,
-    UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow},
+    UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
+    },
 };
 
 #[derive(Clone, Copy, Debug)]
 pub struct Focus(HWND);
 
 impl Focus {
-    /// `None` when no other program has the keyboard.
+    /// `None` when no window that people can see has the keyboard.
     pub fn now() -> Option<Self> {
         let window = active();
-        (!window.is_invalid() && !is_ours(window)).then_some(Self(window))
+        // SAFETY: a window that is gone by now only gives `false`.
+        let is_seen = unsafe { IsWindowVisible(window) }.as_bool();
+        is_seen.then_some(Self(window))
     }
 
     /// Does nothing if people have already moved on to another program themselves.

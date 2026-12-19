@@ -168,12 +168,9 @@ impl Collect {
     }
 
     /// Reads one picture back, so that people can edit it.
-    pub fn picture(&self, id: PictureId) -> Result<Picture, CollectError> {
-        if self.set.get(id).is_none() {
-            return Err(SetError::NotFound.into());
-        }
-        let png = self.store.read(id, self.byte_budget)?;
-        Ok(self.codec.decode(&png)?)
+    pub fn png(&self, id: PictureId) -> Result<(PxSize, Vec<u8>), CollectError> {
+        let item = self.set.get(id).ok_or(SetError::NotFound)?;
+        Ok((item.size, self.store.read(id, self.byte_budget)?))
     }
 
     /// Stores an edited picture in place of the old one. The id and the place stay.

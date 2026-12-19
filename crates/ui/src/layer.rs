@@ -14,11 +14,12 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION},
         UI::WindowsAndMessaging::{
-            HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-            SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-            ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect,
+            HWND_TOPMOST, IsIconic, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos,
+            ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect,
             WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX,
+            WS_POPUP,
         },
     },
     core::w,
@@ -62,10 +63,16 @@ impl Layer {
         .into_iter()
         .filter(|(wanted, _)| *wanted)
         .fold(WINDOW_EX_STYLE(0), |all, (_, one)| all | one);
+        // Windows in the taskbar go away and come back with a click on their button there.
+        let frame = if nature.listed {
+            WS_POPUP | WS_MINIMIZEBOX
+        } else {
+            WS_POPUP
+        };
         let window = Window::new(
             w!("SnapKub"),
             style,
-            WS_POPUP,
+            frame,
             place,
             owner.map(Layer::handle),
             handler,
@@ -90,8 +97,14 @@ impl Layer {
         }
     }
 
-    /// Puts the window in front and gives it the keyboard.
+    /// Puts the window in front and gives it the keyboard, even if people have minimised it.
     pub fn raise(&self) {
+        // SAFETY: the window is ours.
+        unsafe {
+            if IsIconic(self.handle()).as_bool() {
+                let _ = ShowWindow(self.handle(), SW_RESTORE);
+            }
+        }
         focus::take(self.handle());
     }
 

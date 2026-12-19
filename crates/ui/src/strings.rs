@@ -141,6 +141,8 @@ pub mod editor {
     pub const ASK_COPY: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้คัดลอก", "ปิดเลย", "คัดลอกแล้วปิด"];
     pub const ASK_SET: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้เก็บเข้าชุด", "ไม่เก็บ", "เก็บแล้วปิด"];
     pub const ASK_PIN: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้เก็บลงภาพปัก", "ไม่เก็บ", "เก็บแล้วปิด"];
+    /// Instead of the question, when all of the app is about to end.
+    pub const ASK_ENDS: &str = "ปิด SnapKub แล้วที่แก้ไว้จะหาย";
 
     pub fn size(w: i32, h: i32) -> String {
         format!("{w} × {h} px")
@@ -160,7 +162,6 @@ pub mod notice {
         "ชุดครบ 30 ภาพแล้ว เอาภาพที่เอาออกกลับมาไม่ได้ แคปภาพนั้นใหม่ในชุดใหม่ได้เลย";
     pub const EDIT_FAILED: &str = "เปิดภาพนี้แก้ไขไม่ได้ ลองอีกครั้ง";
     pub const TOO_LARGE: &str = "ภาพนี้ใหญ่เกินกว่าจะใส่พื้นหลัง ลองครอปให้เล็กลงก่อน";
-    pub const NOT_IN_SET: &str = "ภาพนี้ไม่อยู่ในชุดแล้ว กดเซฟ หรือกด Ctrl+C เพื่อคัดลอกแทน";
     pub const KEEP_FAILED: &str = "เก็บภาพที่แก้แล้วไม่ได้ ดูว่าที่ว่างในเครื่องเหลือพอไหม";
     pub const TOO_MANY_PINS: &str = "ปักครบ 20 ภาพแล้ว เลิกปักบางภาพก่อน";
     pub const PIN_FAILED: &str = "ปักภาพไม่ได้ ลองอีกครั้ง";

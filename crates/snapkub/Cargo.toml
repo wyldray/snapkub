@@ -11,5 +11,8 @@ domain.workspace = true
 platform.workspace = true
 ui.workspace = true
 
+[dev-dependencies]
+platform = { workspace = true, features = ["stage"] }
+
 [lints]
 workspace = true

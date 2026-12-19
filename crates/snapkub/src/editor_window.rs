@@ -72,6 +72,20 @@ impl EditorWindow {
         })
     }
 
+    /// Where a button of the window is.
+    #[cfg(test)]
+    pub fn button(&self, command: EditorCommand) -> Option<PxPoint> {
+        let controls = self.panel.view.controls();
+        let found = controls.iter().find(|c| c.command == command)?;
+        Some(self.panel.scale().rect_px(found.place).middle())
+    }
+
+    /// Where the corner of the picture is on the window.
+    #[cfg(test)]
+    pub fn picture_corner(&self) -> PxPoint {
+        self.panel.view.sheet_place().origin()
+    }
+
     /// A number that only this state of the picture has.
     pub fn revision(&self) -> u64 {
         self.panel.view.revision()
@@ -108,7 +122,7 @@ impl EditorWindow {
 
     /// Nobody works in it right now.
     pub fn is_still(&self) -> bool {
-        self.panel.is_still() && !self.panel.is_active() && !self.panel.view.is_writing()
+        self.panel.is_still() && !self.panel.is_active()
     }
 
     /// Gives back what is only needed to draw.
@@ -120,8 +134,19 @@ impl EditorWindow {
         self.panel.raise();
     }
 
+    /// Where the picture goes when people are done, and whether the app ends after that.
+    pub fn expect(&mut self, home: Home, ends_app: bool) {
+        // What people see while the window closes is what they answered to.
+        if !self.is_closing() && self.panel.view.expect(home, ends_app) {
+            self.show(self.is_asking());
+        }
+    }
+
     /// Closes the window, or asks in it first if something would be lost.
     pub fn leave(&mut self) {
+        if self.is_closing() {
+            return;
+        }
         let was_asking = self.is_asking();
         if let Ok(studio) = self.kit.studio() {
             let command = EditorCommand::Close;
@@ -147,22 +172,23 @@ impl EditorWindow {
 
     /// Comes back into sight if its monitor is gone.
     pub fn screens_changed(&mut self) {
+        let place = self.panel.place();
+        if let Some((free, _)) = work_area(place.middle()) {
+            self.panel.move_to(place.kept_in(free).origin());
+        }
+        // Only on the screen where it stays does it learn how large everything is there.
         self.panel.settle();
-        self.settle(true);
+        self.settle();
     }
 
     /// After a move: takes on the size that fits the screen it now stands on.
-    fn settle(&mut self, must_be_seen: bool) {
+    fn settle(&mut self) {
         let place = self.panel.place();
         let Some((free, _)) = work_area(place.middle()) else {
             return;
         };
         let ground = (self.panel.scale(), free.size());
-        let moved = place.kept_in(free);
         if ground == self.ground {
-            if must_be_seen {
-                self.panel.move_to(moved.origin());
-            }
             return;
         }
         let Ok(studio) = self.kit.studio() else {
@@ -177,14 +203,15 @@ impl EditorWindow {
 
     /// Handles what people did. Answers what the editor cannot do itself.
     pub fn events(&mut self) -> Vec<Want> {
-        let events = self.panel.events();
         let Ok(studio) = self.kit.studio() else {
+            // Nothing can be drawn either, so nobody sees what their clicks would do.
+            self.panel.events().clear();
             return Vec::new();
         };
         let was_asking = self.is_asking();
         let mut change = Change::Nothing;
         let mut wants = Vec::new();
-        for event in events {
+        while let Some(event) = self.panel.next_event() {
             let (more, want) = self.follow(event, &studio);
             change = change.and(more);
             wants.extend(want.and_then(|want| self.help(want, &studio)));
@@ -208,7 +235,7 @@ impl EditorWindow {
         let editor = &mut self.panel.view;
         match event {
             PanelEvent::Chosen(command) => (Change::Anything, editor.choose(command, studio)),
-            PanelEvent::Dismissed => (Change::Anything, editor.escape()),
+            PanelEvent::Dismissed => (Change::Anything, editor.escape(studio)),
             PanelEvent::Key(key) => (Change::Anything, editor.key(key, studio)),
             PanelEvent::Typed(letter) => {
                 editor.type_words(letter.encode_utf8(&mut [0; 4]), studio);
@@ -223,7 +250,7 @@ impl EditorWindow {
             }
             PanelEvent::Moved => {
                 if !self.panel.is_carried() {
-                    self.settle(false);
+                    self.settle();
                 }
                 (Change::Nothing, None)
             }
@@ -231,14 +258,17 @@ impl EditorWindow {
         }
     }
 
-    /// Does what only needs the clipboard's words.
+    /// Does what only needs the clipboard's words. Answers what is left to do, or did not work.
     fn help(&mut self, want: Want, studio: &Studio) -> Option<Want> {
         match want {
-            Want::CopyWords(words) => {
-                // People see that it failed when they paste, and the words are still here.
-                let _ = self.panel.copy_words(&words);
-                None
-            }
+            Want::CopyWords { words, cut } => match self.panel.copy_words(&words) {
+                Ok(()) if cut => {
+                    self.panel.view.type_words("", studio);
+                    None
+                }
+                Ok(()) => None,
+                Err(_) => Some(Want::CopyWords { words, cut }),
+            },
             Want::PasteWords => {
                 if let Some(words) = self.panel.copied_words(MOST_TYPED) {
                     self.panel.view.type_words(&words, studio);
@@ -265,7 +295,8 @@ impl EditorWindow {
 
     pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
         let calm = self.kit.preferences.calm;
-        let (looks_new, next) = self.panel.view.step(now, calm);
+        let is_active = self.panel.is_active();
+        let (looks_new, next) = self.panel.view.step(now, calm, is_active);
         if looks_new {
             self.show(self.is_asking());
         }

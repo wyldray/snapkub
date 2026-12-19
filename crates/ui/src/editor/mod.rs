@@ -109,8 +109,11 @@ pub enum Want {
     /// Put the finished picture where it belongs, then close.
     Finish,
     Close,
-    /// Put these words on the clipboard.
-    CopyWords(String),
+    /// Put these words on the clipboard. With `cut` the field loses them once they are there.
+    CopyWords {
+        words: String,
+        cut: bool,
+    },
     /// Type the words that are on the clipboard.
     PasteWords,
     /// Say that the picture is too large for a backdrop.
@@ -166,6 +169,8 @@ enum Bar {
 pub struct Editor {
     editing: Editing,
     home: Home,
+    /// The app ends once the question is answered.
+    ends_app: bool,
     plan: Plan,
     scale: Scale,
     writing: Option<Writing>,
@@ -190,6 +195,7 @@ impl Editor {
             plan: Plan::new(editing.document(), scale, free),
             editing,
             home,
+            ends_app: false,
             scale,
             writing: None,
             under: None,
@@ -203,8 +209,12 @@ impl Editor {
         }
     }
 
-    pub fn home(&self) -> Home {
-        self.home
+    /// Where the picture goes can change while people edit it: its set may take it in or lose it.
+    /// `ends_app` says that the app waits for an answer to end. Answers whether that looks different.
+    pub fn expect(&mut self, home: Home, ends_app: bool) -> bool {
+        let is_new = (self.home, self.ends_app) != (home, ends_app);
+        (self.home, self.ends_app) = (home, ends_app);
+        is_new
     }
 
     /// The picture as it is now.
@@ -329,8 +339,15 @@ impl Editor {
                 self.pop(motion::BACKDROP, motion::BACKDROP_FROM_SCALE);
             }
             EditorCommand::Colour(colour) => self.editing.choose(colour),
-            EditorCommand::Lose => return Some(Want::Close),
-            EditorCommand::Keep => return Some(Want::Finish),
+            // The question stays in sight while the window closes, and if keeping fails.
+            EditorCommand::Lose => {
+                self.is_asking = was_asking;
+                return Some(Want::Close);
+            }
+            EditorCommand::Keep => {
+                self.is_asking = was_asking;
+                return Some(Want::Finish);
+            }
         }
         None
     }
@@ -341,8 +358,12 @@ impl Editor {
         (!self.is_asking).then_some(Want::Close)
     }
 
-    /// The Esc key: takes back the smallest thing that is going on.
-    pub fn escape(&mut self) -> Option<Want> {
+    /// The Esc key, or Alt+F4: takes back the smallest thing that is going on.
+    pub fn escape(&mut self, studio: &Studio) -> Option<Want> {
+        // While people type, Esc belongs to the text box. This is Alt+F4 then.
+        if self.is_writing() {
+            return self.choose(EditorCommand::Close, studio);
+        }
         if self.editing.call_off() || std::mem::take(&mut self.is_asking) {
             return None;
         }
@@ -351,7 +372,7 @@ impl Editor {
 
     /// A key that no button took.
     pub fn key(&mut self, key: KeyPress, studio: &Studio) -> Option<Want> {
-        if self.is_writing() {
+        if self.is_writing() && !self.is_for_picture(key) {
             return self.type_key(key, studio);
         }
         if key.alt {
@@ -363,6 +384,7 @@ impl Editor {
             _ if key.repeat => return None,
             // Copies this one picture, wherever it belongs.
             (true, false, C | INSERT) => {
+                self.finish_writing(studio);
                 self.is_asking = false;
                 return Some(Want::Copy);
             }
@@ -375,6 +397,21 @@ impl Editor {
             _ => return None,
         };
         self.choose(command, studio)
+    }
+
+    /// Whether a key that comes while people type is meant for the picture, because the words have
+    /// no use for it.
+    fn is_for_picture(&self, key: KeyPress) -> bool {
+        let has_selected = self
+            .writing
+            .as_ref()
+            .is_some_and(|w| w.field.has_selected());
+        let is_free = match key.code {
+            S | Y | Z => true,
+            C | INSERT => !has_selected,
+            _ => false,
+        };
+        key.ctrl && !key.alt && is_free
     }
 
     fn step_back(&mut self, step: fn(&mut Editing) -> bool) {
@@ -399,7 +436,7 @@ impl Editor {
                 self.writing = None;
                 None
             }
-            Wish::Copy(words) => Some(Want::CopyWords(words)),
+            Wish::Copy { words, cut } => Some(Want::CopyWords { words, cut }),
             Wish::Paste => Some(Want::PasteWords),
         };
         self.lay_field(studio);
@@ -671,7 +708,8 @@ impl Editor {
     }
 
     /// Moves the animations on. Answers whether anything looks different, and when to come back.
-    pub fn step(&mut self, now: Instant, calm: bool) -> (bool, Next) {
+    /// Without the keyboard, as `is_active` tells, there is no caret and nothing to wake up for.
+    pub fn step(&mut self, now: Instant, calm: bool, is_active: bool) -> (bool, Next) {
         let mut changed = false;
         let mut next = Next::Wait;
         let since = |start: Instant| now.saturating_duration_since(start);
@@ -705,9 +743,12 @@ impl Editor {
         }
         if let Some(writing) = &mut self.writing {
             let (shows, left) = writing.field.blink(now);
+            let shows = shows && is_active;
             changed |= shows != writing.caret;
             writing.caret = shows;
-            next = next.sooner(Next::WaitFor(left));
+            if is_active {
+                next = next.sooner(Next::WaitFor(left));
+            }
         }
         (changed, next)
     }

@@ -1,0 +1,194 @@
+//! For tests only: a window station of our own. Windows that open there are never seen, and it has
+//! a clipboard and a keyboard of its own, so a test touches nothing of the person at the computer.
+
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+use application::ports::PortError;
+use domain::geometry::{PxPoint, PxRect};
+use windows::{
+    Win32::{
+        Foundation::{GENERIC_ALL, HWND, LPARAM, RECT, WPARAM},
+        System::{
+            DataExchange::{CloseClipboard, OpenClipboard},
+            StationsAndDesktops::{
+                CreateDesktopW, CreateWindowStationW, DESKTOP_CONTROL_FLAGS, HDESK,
+                SetProcessWindowStation, SetThreadDesktop,
+            },
+            Threading::GetCurrentThreadId,
+        },
+        UI::{
+            Input::KeyboardAndMouse::{SetKeyboardState, VK_CONTROL},
+            WindowsAndMessaging::{
+                EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, GetWindowRect,
+                SW_MINIMIZE, SendMessageW, ShowWindow, WM_CHAR, WM_CLOSE, WM_KEYDOWN,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_APPWINDOW, WS_VISIBLE,
+            },
+        },
+    },
+    core::{BOOL, w},
+};
+
+use crate::error::Step;
+
+/// The clipboard is one for all threads, so one test at a time is on the stage.
+static TAKEN: Mutex<()> = Mutex::new(());
+/// The handle of the desktop. It stays open as long as the process runs.
+static DESKTOP: OnceLock<Option<usize>> = OnceLock::new();
+
+const NO_STAGE: PortError = PortError::System {
+    what: "build the stage",
+    code: 0,
+};
+
+/// Everything this thread opens meanwhile opens on the stage.
+pub struct Stage(#[expect(dead_code, reason = "held, not read")] MutexGuard<'static, ()>);
+
+impl Stage {
+    /// Has to come before anything that opens a window on this thread.
+    pub fn enter() -> Result<Self, PortError> {
+        let taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+        join(desktop()?)?;
+        Ok(Self(taken))
+    }
+
+    /// The window of this thread that the taskbar shows.
+    pub fn listed(&self) -> Option<Actor> {
+        let mut found = HWND::default();
+        // SAFETY: `keep_listed` only runs during the call, while `found` lives.
+        unsafe {
+            let found = LPARAM(&raw mut found as isize);
+            let _ = EnumThreadWindows(GetCurrentThreadId(), Some(keep_listed), found);
+        }
+        (!found.is_invalid()).then_some(Actor(found))
+    }
+
+    /// What happens while another program holds the clipboard.
+    pub fn while_clipboard_is_held<T>(act: impl FnOnce() -> T) -> Result<T, PortError> {
+        let desktop = desktop()?;
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let (tell, is_held) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                // SAFETY: the clipboard is closed by the thread that opened it.
+                let held = join(desktop)
+                    .and_then(|()| unsafe { OpenClipboard(None) }.step("hold the clipboard"));
+                let was_held = held.is_ok();
+                let _ = tell.send(held);
+                let _ = wait.recv();
+                if was_held {
+                    // SAFETY: as above.
+                    let _ = unsafe { CloseClipboard() };
+                }
+            });
+            is_held.recv().unwrap_or(Err(NO_STAGE))?;
+            let answer = act();
+            drop(done);
+            Ok(answer)
+        })
+    }
+}
+
+fn desktop() -> Result<usize, PortError> {
+    DESKTOP.get_or_init(|| open_desktop().ok()).ok_or(NO_STAGE)
+}
+
+fn open_desktop() -> windows::core::Result<usize> {
+    // SAFETY: both handles stay open until the process ends.
+    unsafe {
+        let station = CreateWindowStationW(None, 0, GENERIC_ALL.0, None)?;
+        SetProcessWindowStation(station)?;
+        let flags = DESKTOP_CONTROL_FLAGS(0);
+        let desktop = CreateDesktopW(w!("default"), None, None, flags, GENERIC_ALL.0, None)?;
+        Ok(desktop.0 as usize)
+    }
+}
+
+fn join(desktop: usize) -> Result<(), PortError> {
+    // SAFETY: the handle is that of a desktop, which stays open.
+    unsafe { SetThreadDesktop(HDESK(desktop as *mut _)) }.step("enter the stage")
+}
+
+unsafe extern "system" fn keep_listed(window: HWND, found: LPARAM) -> BOOL {
+    // SAFETY: the window is there during the call, and `found` is the place `listed` gave.
+    unsafe {
+        // `IsWindowVisible` always says no here, because the desktop itself is not seen.
+        let is_shown = GetWindowLongW(window, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
+        let is_app = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW.0 != 0;
+        let is_listed = is_shown && is_app;
+        if is_listed {
+            *(found.0 as *mut HWND) = window;
+        }
+        BOOL::from(!is_listed)
+    }
+}
+
+/// A window that people do something with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Actor(HWND);
+
+impl Actor {
+    /// Places are in pixels of the window.
+    pub fn drag(self, from: PxPoint, to: PxPoint) {
+        self.send(WM_MOUSEMOVE, 0, place(from));
+        self.send(WM_LBUTTONDOWN, 1, place(from));
+        self.send(WM_MOUSEMOVE, 1, place(to));
+        self.send(WM_LBUTTONUP, 0, place(to));
+    }
+
+    pub fn click(self, at: PxPoint) {
+        self.drag(at, at);
+    }
+
+    pub fn key(self, code: u16) {
+        self.send(WM_KEYDOWN, usize::from(code), 1);
+    }
+
+    pub fn ctrl(self, code: u16) {
+        hold_ctrl(true);
+        self.key(code);
+        hold_ctrl(false);
+    }
+
+    pub fn letters(self, words: &str) {
+        for unit in words.encode_utf16() {
+            self.send(WM_CHAR, usize::from(unit), 1);
+        }
+    }
+
+    /// As Alt+F4 does.
+    pub fn close(self) {
+        self.send(WM_CLOSE, 0, 0);
+    }
+
+    /// As a click on the window's button in the taskbar does.
+    pub fn minimise(self) {
+        // SAFETY: a window that is gone by now only gives `false`.
+        let _ = unsafe { ShowWindow(self.0, SW_MINIMIZE) };
+    }
+
+    /// Where it is on the desk. Far outside while it is minimised.
+    pub fn place(self) -> PxRect {
+        let mut place = RECT::default();
+        // SAFETY: `place` outlives the call and stays empty for a window that is gone.
+        let _ = unsafe { GetWindowRect(self.0, &mut place) };
+        let (w, h) = (place.right - place.left, place.bottom - place.top);
+        PxRect::new(place.left, place.top, w, h)
+    }
+
+    fn send(self, message: u32, w: usize, l: isize) {
+        // SAFETY: none of these messages carries a pointer. A window that is gone is an error.
+        unsafe { SendMessageW(self.0, message, Some(WPARAM(w)), Some(LPARAM(l))) };
+    }
+}
+
+fn place(at: PxPoint) -> isize {
+    let half = |v: i32| (v & 0xffff) as isize;
+    half(at.y) << 16 | half(at.x)
+}
+
+fn hold_ctrl(down: bool) {
+    let mut keys = [0; 256];
+    keys[usize::from(VK_CONTROL.0)] = if down { 0x80 } else { 0 };
+    // SAFETY: the state belongs to this thread alone.
+    let _ = unsafe { SetKeyboardState(&keys) };
+}
