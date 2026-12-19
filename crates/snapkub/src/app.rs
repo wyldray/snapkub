@@ -472,12 +472,16 @@ impl App {
 
     // Memory
 
-    /// Once nothing is open, gives back everything that only windows need.
+    /// Once nothing moves, gives back everything that only windows need. What is drawn again later,
+    /// such as a pin in another theme, starts the wait anew.
     fn tidy(&mut self, now: Instant) -> Next {
         let looking = self.menu.is_some() || self.page.is_some() || self.session.is_some();
         if looking || !self.bench.is_resting() {
             self.tidy_at = Some(now + TIDY_AFTER);
             return Next::Wait;
+        }
+        if self.tidy_at.is_none() && self.workshop.is_open() {
+            self.tidy_at = Some(now + TIDY_AFTER);
         }
         let Some(at) = self.tidy_at else {
             return Next::Wait;

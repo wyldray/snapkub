@@ -23,6 +23,8 @@ use crate::asks::Ask;
 pub struct BoardWindow {
     panel: Panel<SetBoard>,
     calm: bool,
+    /// Something on it is sliding.
+    is_moving: bool,
     /// Since when a picture that was taken out waits to come back.
     taken_out: Option<Instant>,
     /// When the pictures were copied last.
@@ -54,6 +56,7 @@ impl BoardWindow {
     pub fn open(kit: Kit, stand: Stand, board: SetBoard) -> Result<Self, PortError> {
         Ok(Self {
             calm: kit.preferences.calm,
+            is_moving: false,
             panel: Panel::open(board, kit, stand)?,
             taken_out: None,
             copied: None,
@@ -81,7 +84,8 @@ impl BoardWindow {
     }
 
     pub fn is_still(&self) -> bool {
-        self.panel.is_still() && self.taken_out.is_none() && self.copied.is_none()
+        let is_waiting = self.taken_out.is_some() || self.copied.is_some();
+        self.panel.is_still() && !self.is_moving && !is_waiting
     }
 
     /// Gives back what is only needed to draw.
@@ -257,7 +261,8 @@ impl BoardWindow {
     pub fn tick(&mut self, now: Instant, pictures: &mut Pictures) -> Result<Next, PortError> {
         let mut next = self.forget_taken_out(now, pictures);
         let ticking = self.step_tick(now);
-        if self.panel.view.step(now, self.calm) || ticking {
+        self.is_moving = self.panel.view.step(now, self.calm);
+        if self.is_moving || ticking {
             self.panel.refresh()?;
             next = Next::Frame;
         }

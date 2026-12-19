@@ -114,6 +114,10 @@ impl Workshop {
         Ok(studio)
     }
 
+    pub fn is_open(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
     /// Frees the tools. The next window that draws gets new ones.
     pub fn close(&self) {
         self.0.take();
