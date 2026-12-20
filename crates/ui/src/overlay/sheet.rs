@@ -22,7 +22,7 @@ use windows::{
             WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
-    core::w,
+    core::{HSTRING, PCWSTR},
 };
 
 use super::{
@@ -31,6 +31,7 @@ use super::{
 };
 use crate::{
     inbox::{Cursor, Inbox, Queue},
+    strings::overlay as words,
     surface::Surface,
 };
 
@@ -55,8 +56,9 @@ impl Sheet {
     pub fn new(screen: Screen, picture: Picture, queue: Rc<Queue>) -> Result<Self, PortError> {
         let origin = screen.place.origin();
         let inbox = Rc::new(Inbox::sharing(queue, origin, Cursor::Cross, true));
+        let title = HSTRING::from(words::TITLE);
         let window = Window::new(
-            w!("SnapKub"),
+            PCWSTR(title.as_ptr()),
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             WS_POPUP,
             screen.place,

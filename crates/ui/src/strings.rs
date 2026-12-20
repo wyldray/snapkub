@@ -198,6 +198,8 @@ pub mod notice {
 }
 
 pub mod overlay {
+    /// Nobody sees this. It is what a screen reader says when the screen freezes.
+    pub const TITLE: &str = "แคปจอ กด Enter เพื่อแคปทั้งจอ หรือ Esc เพื่อยกเลิก";
     pub const DRAG: &str = "ลากเลือก";
     pub const CLICK: &str = "คลิกเอาทั้งหน้าต่าง";
     pub const ENTER: &str = "Enter";
