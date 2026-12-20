@@ -18,8 +18,8 @@ use windows::{
                 AllowSetForegroundWindow, ENDSESSION_CLOSEAPP, FindWindowW,
                 GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW, WINDOW_STYLE,
                 WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROYCLIPBOARD, WM_DISPLAYCHANGE,
-                WM_ENDSESSION, WM_HOTKEY, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WM_SETTINGCHANGE,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_RENDERALLFORMATS, WM_RENDERFORMAT,
+                WM_SETTINGCHANGE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -49,8 +49,10 @@ pub enum HostEvent {
     PreferencesChanged,
     /// A second copy was started.
     OpenedAgain,
-    /// People sign out, or another program asks the app to end.
+    /// Another program asks the app to end.
     AskedToClose,
+    /// People sign out, or an installer needs our files. Nothing can be asked any more.
+    SessionEnds,
     /// Another program copied something over what we offered. It does not come when we replace
     /// our own offer with a new one.
     ClipboardTaken,
@@ -168,13 +170,13 @@ impl Handler for Inner {
                 NIN_SELECT | CHOSEN_BY_KEYBOARD | WM_CONTEXTMENU => HostEvent::TrayClicked,
                 _ => return Some(LRESULT(0)),
             },
-            WM_DISPLAYCHANGE => HostEvent::ScreensChanged,
+            WM_DISPLAYCHANGE | WM_DPICHANGED => HostEvent::ScreensChanged,
             WM_SETTINGCHANGE => HostEvent::PreferencesChanged,
             WM_ENDSESSION if w.0 != 0 => {
                 // An installer that needs our files ends only the app, and the session goes on.
                 let only_us = l.0 as u32 & ENDSESSION_CLOSEAPP != 0;
                 self.session_ends.set(!only_us);
-                HostEvent::AskedToClose
+                HostEvent::SessionEnds
             }
             WM_CLOSE => HostEvent::AskedToClose,
             m if m == self.taskbar_created => HostEvent::TrayLost,

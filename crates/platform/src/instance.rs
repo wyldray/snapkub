@@ -1,9 +1,11 @@
-//! Only one SnapKub runs at a time.
+//! What holds for the process as a whole: only one SnapKub runs at a time, it trusts only Windows'
+//! own libraries, and it leaves nothing behind when it crashes.
 
 use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE},
         System::{
+            Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode},
             LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories},
             Threading::CreateMutexW,
         },
@@ -16,6 +18,15 @@ pub fn trust_only_windows_libraries() {
     // SAFETY: changes only where this process looks for libraries.
     unsafe {
         let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+}
+
+/// Pictures of people's screens and the text in them must not leave the app, and the reports that
+/// Windows makes of a crash hold parts of what was in memory.
+pub fn make_no_crash_reports() {
+    // SAFETY: changes only what Windows does when this process, or one it starts, crashes.
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     }
 }
 

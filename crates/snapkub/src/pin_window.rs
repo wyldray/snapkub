@@ -24,6 +24,8 @@ use ui::{
     pin::{FRAME, PinCommand, Pinned, Strip},
 };
 
+use crate::placing;
+
 /// On the way from the picture to the buttons the pointer may be on neither for a moment.
 const GRACE: Duration = Duration::from_millis(250);
 /// How long the tick after copying stays.
@@ -170,15 +172,18 @@ impl PinWindow {
     /// Comes back into sight if its monitor is gone.
     pub fn screens_changed(&mut self) {
         self.drop_strip();
-        let place = self.panel.place();
-        let middle = place.middle();
+        let middle = self.panel.place().middle();
         let screens = self.kit.source.screens().unwrap_or_default();
-        if !screens.iter().any(|s| s.place.contains(middle))
-            && let Some((free, _)) = work_area(middle)
-        {
-            self.panel.move_to(place.kept_in(free).origin());
+        // People may have hung it over the edge of a screen that is still there on purpose.
+        let is_lost = !screens.iter().any(|s| s.place.contains(middle));
+        if is_lost {
+            placing::bring_in(&mut self.panel);
         }
         self.panel.settle();
+        if is_lost {
+            // On a screen with another scale it has another size.
+            placing::bring_in(&mut self.panel);
+        }
     }
 
     pub fn show_copied(&mut self) {
@@ -301,9 +306,8 @@ impl PinWindow {
         self.ground = None;
         self.panel.view.resize(zoom.size());
         let corner = PxPoint::new(picture.x - frame, picture.y - frame);
-        if self.panel.reshape(corner).is_err() {
-            self.close();
-        }
+        // If it cannot be drawn now, the panel tries again by itself.
+        let _ = self.panel.reshape(corner);
         self.renew_strip();
     }
 
@@ -371,12 +375,11 @@ impl PinWindow {
     }
 
     /// While `is_choosing` the frozen screens lie on top, and no strip may come up above them.
-    pub fn tick(&mut self, now: Instant, is_choosing: bool) -> Result<Next, PortError> {
-        let next = self
-            .forget_copied(now)
+    pub fn tick(&mut self, now: Instant, is_choosing: bool) -> Next {
+        self.forget_copied(now)
             .sooner(self.show_strip(now, is_choosing))
-            .sooner(self.run_strip(now));
-        Ok(next.sooner(self.panel.tick(now)?))
+            .sooner(self.run_strip(now))
+            .sooner(self.panel.tick(now))
     }
 
     fn forget_copied(&mut self, now: Instant) -> Next {
@@ -426,17 +429,16 @@ impl PinWindow {
         let Some(strip) = &mut self.strip else {
             return Next::Wait;
         };
-        match strip.tick(now) {
-            Ok(next) if !strip.is_closed() => next,
-            _ => {
-                self.strip = None;
-                // The pointer may have come back in the meantime.
-                if self.panel.is_pointed() {
-                    Next::Frame
-                } else {
-                    Next::Wait
-                }
-            }
+        let next = strip.tick(now);
+        if !strip.is_closed() {
+            return next;
+        }
+        self.strip = None;
+        // The pointer may have come back in the meantime.
+        if self.panel.is_pointed() {
+            Next::Frame
+        } else {
+            Next::Wait
         }
     }
 }

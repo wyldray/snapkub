@@ -8,6 +8,7 @@ use std::{
 };
 
 use domain::geometry::PxPoint;
+use platform::{focus, session_end};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -24,7 +25,7 @@ use windows::{
                 WHEEL_DELTA, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
                 WM_ERASEBKGND, WM_GETOBJECT, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
                 WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-                WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
+                WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
             },
         },
     },
@@ -67,6 +68,8 @@ pub enum Input {
     Close,
     /// A screen reader wants something.
     Asked(voice::Request),
+    /// People want to sign out, and the window has an objection.
+    SessionEnds,
 }
 
 /// What the pointer looks like, so that people know what a press would do.
@@ -118,6 +121,8 @@ pub struct Inbox {
     /// The window asked for the mouse and did not let go of it yet.
     holding: Cell<bool>,
     uncovered: Cell<bool>,
+    /// Windows may not end now.
+    objects: Cell<bool>,
     /// The first half of a letter that Windows sends in two.
     half: Cell<u16>,
     /// For windows with buttons.
@@ -157,6 +162,7 @@ impl Inbox {
             quiet,
             holding: Cell::new(false),
             uncovered: Cell::new(false),
+            objects: Cell::new(false),
             half: Cell::new(0),
             voice: None,
         }
@@ -206,6 +212,11 @@ impl Inbox {
             _ => char::from_u32(unit.into())?,
         };
         (!letter.is_control()).then_some(letter)
+    }
+
+    /// Whether the window says no when people sign out. They hear why from an `Objection`.
+    pub fn object(&self, objects: bool) {
+        self.objects.set(objects);
     }
 
     /// Windows lost a part of the window's picture since the last call.
@@ -266,12 +277,19 @@ impl platform::window::Handler for Inbox {
                 }
                 return None;
             }
+            WM_QUERYENDSESSION if self.objects.get() && !session_end::is_certain(l) => {
+                Input::SessionEnds
+            }
             WM_PAINT => {
                 self.uncovered.set(true);
                 return None;
             }
             WM_ERASEBKGND => return Some(LRESULT(1)),
             WM_MOUSEACTIVATE if self.quiet => return Some(LRESULT(MA_NOACTIVATE as isize)),
+            WM_MOUSEACTIVATE => {
+                focus::remember();
+                return None;
+            }
             WM_SETCURSOR if l.0 as u32 & 0xffff == HTCLIENT => {
                 self.cursor.get().show();
                 return Some(LRESULT(1));

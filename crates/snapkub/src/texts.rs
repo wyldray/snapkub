@@ -8,9 +8,7 @@ use application::{
     shelf::Shelf,
 };
 use domain::geometry::{PxPoint, PxRect};
-use platform::{
-    event_loop::Next, focus::Focus, preferences::Preferences, reading::Reader, screens::work_area,
-};
+use platform::{event_loop::Next, preferences::Preferences, reading::Reader, screens::work_area};
 use ui::{
     painter::Studio,
     panel::{Keyboard, Kit, Panel, PanelEvent, Stand, View},
@@ -27,15 +25,13 @@ pub struct Texts {
     kit: Kit,
     reader: Reader,
     window: Option<TextWindow>,
-    /// Who had the keyboard before the panel.
-    before: Option<Focus>,
 }
 
 struct TextWindow {
     kit: Kit,
     panel: Panel<TextPanel>,
-    /// What is read, for another try.
-    shelf: Rc<Shelf>,
+    /// What is read, for another try. Gone once the text is there.
+    shelf: Option<Rc<Shelf>>,
 }
 
 /// Up from the lower edge, which stays where it is when the panel takes another height.
@@ -47,14 +43,14 @@ impl Texts {
             kit,
             reader,
             window: None,
-            before: None,
         }
     }
 
     pub fn is_still(&self) -> bool {
-        self.window
-            .as_ref()
-            .is_none_or(|w| w.panel.is_still() && !w.panel.is_active())
+        self.window.as_ref().is_none_or(|w| {
+            // While the line passes over the picture there is always more to draw.
+            w.panel.is_still() && !w.panel.is_active() && !w.panel.view.is_scanning()
+        })
     }
 
     /// Gives back what is only needed to draw.
@@ -82,12 +78,11 @@ impl Texts {
     /// Comes back into sight if its monitor is gone.
     pub fn screens_changed(&mut self) {
         if let Some(window) = &mut self.window {
-            let place = window.panel.place();
-            if let Some((free, _)) = work_area(place.middle()) {
-                window.panel.move_to(place.kept_in(free).origin());
-            }
+            placing::bring_in(&mut window.panel);
+            // Only on the screen where it stays does it learn how large everything is there.
             window.panel.settle();
             window.fit();
+            placing::bring_in(&mut window.panel);
         }
     }
 
@@ -97,9 +92,7 @@ impl Texts {
         if let Some(window) = open {
             window.take(shelf)?;
         } else {
-            let before = self.before.take().or_else(Focus::now);
             self.window = Some(TextWindow::open(self.kit.clone(), shelf, spot)?);
-            self.before = before;
         }
         self.start();
         Ok(())
@@ -109,8 +102,11 @@ impl Texts {
         let Some(window) = &mut self.window else {
             return;
         };
+        let Some(shelf) = &window.shelf else {
+            return;
+        };
         // Packed first, so that only the file is kept while the panel is open.
-        let png = window.shelf.pack().and_then(|()| window.shelf.png());
+        let png = shelf.pack().and_then(|()| shelf.png());
         if png.and_then(|png| self.reader.read(png)).is_err() {
             self.reader.stop();
             window.change(TextPanel::fail);
@@ -133,21 +129,13 @@ impl Texts {
         let Some(window) = &mut self.window else {
             return Next::Wait;
         };
-        // People can paste without waiting for the panel to be gone.
-        if window.panel.is_closing()
-            && let Some(before) = self.before.take()
-            && window.panel.is_active()
-        {
-            before.give_back();
+        let next = window.tick(now);
+        if window.panel.is_closed() {
+            self.reader.stop();
+            self.window = None;
+            return Next::Wait;
         }
-        match window.tick(now) {
-            Ok(next) if !window.panel.is_closed() => next,
-            _ => {
-                self.reader.stop();
-                self.window = None;
-                Next::Wait
-            }
-        }
+        next
     }
 
     fn grant(&mut self, want: Want, asks: &mut Vec<Ask>) {
@@ -155,23 +143,9 @@ impl Texts {
             return;
         };
         match want {
-            Want::CopyAll => {
-                let words = window.panel.view.all_text();
-                match window.panel.copy_words(&words) {
-                    Ok(()) => window.change(TextPanel::copied),
-                    Err(_) => tell(asks, notice::COPY_FAILED),
-                }
-            }
-            Want::CopyWords { words, cut } => match window.panel.copy_words(&words) {
-                Ok(()) if cut => window.type_words(""),
-                Ok(()) => {}
-                Err(_) => tell(asks, notice::COPY_FAILED),
-            },
-            Want::PasteWords => {
-                if let Some(words) = window.panel.copied_words(MOST_TYPED) {
-                    window.type_words(&words);
-                }
-            }
+            Want::CopyAll | Want::CopyWords { .. } => tell(asks, notice::COPY_FAILED),
+            // `TextWindow::help` did it.
+            Want::PasteWords => {}
             Want::TryAgain => {
                 window.change(TextPanel::read_again);
                 self.start();
@@ -210,7 +184,7 @@ impl Texts {
     /// What is in the panel, as the reader gets it.
     #[cfg(test)]
     pub fn shelf(&self) -> Option<&Rc<Shelf>> {
-        self.window.as_ref().map(|w| &w.shelf)
+        self.window.as_ref()?.shelf.as_ref()
     }
 
     #[cfg(test)]
@@ -224,7 +198,7 @@ impl TextWindow {
         let (_, scale) = placing::screen_at(spot).ok_or(PortError::BadPicture)?;
         let mut view = TextPanel::new(&shelf.picture()?, scale);
         view.set_room(room_at(spot));
-        let stand = placing::up_from(spot, view.size()).ok_or(PortError::BadPicture)?;
+        let stand = placing::up_from(spot, view.size(), None).ok_or(PortError::BadPicture)?;
         let stand = Stand {
             anchor: ANCHOR,
             // Ctrl+C and Esc work at once. Whoever was typing gets the keyboard back after that.
@@ -234,7 +208,7 @@ impl TextWindow {
         Ok(Self {
             panel: Panel::open(view, kit.clone(), stand)?,
             kit,
-            shelf,
+            shelf: Some(shelf),
         })
     }
 
@@ -242,13 +216,16 @@ impl TextWindow {
     fn take(&mut self, shelf: Rc<Shelf>) -> Result<(), PortError> {
         let mut view = TextPanel::new(&shelf.picture()?, self.panel.scale());
         view.set_room(self.panel.view.room());
-        self.shelf = shelf;
+        self.shelf = Some(shelf);
         self.change(|old| *old = view);
         self.panel.raise();
         Ok(())
     }
 
     fn show(&mut self, reading: Option<&TextReading>) {
+        if reading.is_some() {
+            self.shelf = None;
+        }
         self.change(|view| match reading {
             Some(reading) => view.show(reading),
             None => view.fail(),
@@ -260,7 +237,7 @@ impl TextWindow {
         let before = self.panel.place();
         change(&mut self.panel.view);
         let after = self.panel.place();
-        // A failed redraw leaves the old look; the next change tries again.
+        // A failed redraw leaves the old look, and the panel tries again by itself.
         let _ = if after.size() != before.size() {
             let free = work_area(before.middle()).map_or(before, |(free, _)| free);
             let wanted = after.offset(0, before.bottom() - after.bottom());
@@ -272,17 +249,13 @@ impl TextWindow {
         };
     }
 
-    fn type_words(&mut self, words: &str) {
-        if let Ok(studio) = self.kit.studio() {
-            self.change(|view| view.type_words(words, &studio));
-        }
-    }
-
     /// After a move: takes on the height that the screen leaves there.
     fn fit(&mut self) {
         let room = room_at(lower_right(self.panel.place()));
         if self.panel.view.room() != room {
             self.change(|view| view.set_room(room));
+            // On a screen with another scale it has another size, too.
+            placing::bring_in(&mut self.panel);
         }
     }
 
@@ -298,7 +271,8 @@ impl TextWindow {
         while let Some(event) = self.panel.next_event() {
             let (more, want) = self.follow(event, &studio);
             change = change.and(more);
-            wants.extend(want);
+            // At once, so that what people type next comes after what they paste.
+            wants.extend(want.and_then(|want| self.help(want, &studio)));
         }
         self.look_at(change);
         wants
@@ -344,6 +318,32 @@ impl TextWindow {
         }
     }
 
+    /// Does what only needs the clipboard's words. Answers what is left to do, or did not work.
+    fn help(&mut self, want: Want, studio: &Studio) -> Option<Want> {
+        match want {
+            Want::CopyAll => {
+                let is_copied = self.panel.copy_words(&self.panel.view.all_text()).is_ok();
+                self.panel.view.set_copied(is_copied);
+                (!is_copied).then_some(Want::CopyAll)
+            }
+            Want::CopyWords { words, cut } => match self.panel.copy_words(&words) {
+                Ok(()) if cut => {
+                    self.panel.view.type_words("", studio);
+                    None
+                }
+                Ok(()) => None,
+                Err(_) => Some(Want::CopyWords { words, cut }),
+            },
+            Want::PasteWords => {
+                if let Some(words) = self.panel.copied_words(MOST_TYPED) {
+                    self.panel.view.type_words(&words, studio);
+                }
+                None
+            }
+            other => Some(other),
+        }
+    }
+
     fn look_at(&mut self, change: Change) {
         match change {
             Change::Nothing => {}
@@ -354,12 +354,12 @@ impl TextWindow {
         }
     }
 
-    fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
+    fn tick(&mut self, now: Instant) -> Next {
         let calm = self.kit.preferences.calm;
         let is_active = self.panel.is_active();
         let (change, next) = self.panel.view.step(now, calm, is_active);
         self.look_at(change);
-        Ok(next.sooner(self.panel.tick(now)?))
+        next.sooner(self.panel.tick(now))
     }
 }
 

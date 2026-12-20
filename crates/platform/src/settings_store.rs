@@ -35,7 +35,8 @@ impl JsonFile {
             .take(LARGEST_FILE)
             .read_to_string(&mut text)
             .ok()?;
-        serde_json::from_str(&text).ok()
+        // Some editors mark the start of a text file this way.
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
     }
 }
 
@@ -125,6 +126,15 @@ mod tests {
         for text in ["", "{", "[]", "null", "{\"hotkey\":{}}"] {
             assert_eq!(read(text), Settings::default(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_file_that_was_changed_in_notepad_still_counts() {
+        let path = std::env::temp_dir().join(format!("snapkub-mark-{}.json", std::process::id()));
+        fs::write(&path, "\u{feff}{\"hotkey\":\"F9\"}").unwrap();
+        let settings = JsonFile::new(path.clone()).load();
+        fs::remove_file(path).unwrap();
+        assert_eq!(settings.hotkey.to_string(), "F9");
     }
 
     #[test]

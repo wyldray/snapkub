@@ -43,7 +43,7 @@ pub struct Hotkey {
 pub enum HotkeyError {
     #[error("this key cannot be a capture key")]
     UnknownKey,
-    #[error("a letter or digit needs Ctrl or Alt, or typing would set off a capture")]
+    #[error("a key that people type with needs Ctrl or Alt, or typing would set off a capture")]
     NeedsModifier,
     #[error("every other program uses this combination")]
     UsedEverywhere,
@@ -80,7 +80,15 @@ impl Hotkey {
             Key::Character(c) if !(c.is_ascii_uppercase() || c.is_ascii_digit()) => {
                 Err(HotkeyError::UnknownKey)
             }
-            Key::Character(_) if !(modifiers.ctrl || modifiers.alt) => {
+            // Taken away from every program, these would be missed while typing.
+            Key::Character(_)
+            | Key::Insert
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
+                if !(modifiers.ctrl || modifiers.alt) =>
+            {
                 Err(HotkeyError::NeedsModifier)
             }
             Key::Character(c) if modifiers == Modifiers::CTRL && EVERYDAY.contains(c) => {
@@ -187,7 +195,7 @@ mod tests {
             "Ctrl + Shift + S",
             "Alt + 4",
             "F12",
-            "Shift + PgUp",
+            "Ctrl + PgUp",
         ] {
             assert_eq!(text.parse::<Hotkey>().unwrap().to_string(), text);
         }

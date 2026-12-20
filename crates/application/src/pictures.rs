@@ -20,7 +20,7 @@ use domain::{
 
 use crate::{
     collect::{Collect, CollectError},
-    ports::{Badge, ClipboardWriter, Offered, PictureCodec, PortError, SetStore},
+    ports::{Badge, ClipboardWriter, CopyCount, Offered, PictureCodec, PortError, SetStore},
     set_offer::SetOffer,
     shelf::{Chosen, Shelf},
 };
@@ -97,6 +97,15 @@ impl Offer {
     }
 }
 
+/// What people would paste while our offer is not on the clipboard yet.
+#[derive(Clone, Copy)]
+enum Behind {
+    /// The offer as it was before a change.
+    Older,
+    /// What was there when people copied, at this count.
+    Other(CopyCount),
+}
+
 pub struct Pictures {
     tools: Tools,
     collect: Collect,
@@ -109,7 +118,7 @@ pub struct Pictures {
     removed: VecDeque<Waiting>,
     offer: Option<Offer>,
     /// The clipboard does not have it yet, because another program was in the way.
-    is_behind: bool,
+    behind: Option<Behind>,
     /// How many steps of it are known to be unreadable.
     left_out: usize,
     /// How dense the screen was that the latest picture came from.
@@ -126,7 +135,7 @@ impl Pictures {
             latest: None,
             removed: VecDeque::new(),
             offer: None,
-            is_behind: false,
+            behind: None,
             left_out: 0,
             dpi: 96,
         }
@@ -253,9 +262,10 @@ impl Pictures {
     }
 
     fn offer(&mut self, offer: Offer) -> Result<(), PortError> {
+        let then = self.tools.clipboard.count();
         let done = self.tools.clipboard.offer(offer.what());
         self.offer = Some(offer);
-        self.is_behind = done.is_err();
+        self.behind = done.is_err().then_some(Behind::Other(then));
         done
     }
 
@@ -275,7 +285,7 @@ impl Pictures {
     }
 
     pub fn copied(&self) -> Copied {
-        let is_ready = !self.is_behind && self.tools.clipboard.is_ours();
+        let is_ready = !self.is_behind() && self.tools.clipboard.is_ours();
         match &self.offer {
             Some(Offer::One { shelf, .. }) if is_ready && self.is_latest(shelf) => Copied::Picture,
             Some(Offer::Set(_)) if self.latest_is_in_set() && self.is_set_copied() => {
@@ -375,7 +385,7 @@ impl Pictures {
     /// Whether pasting gives all of the set as it is now.
     pub fn is_set_copied(&self) -> bool {
         let is_offered = matches!(self.offer, Some(Offer::Set(_)));
-        is_offered && !self.is_behind && self.tools.clipboard.is_ours()
+        is_offered && !self.is_behind() && self.tools.clipboard.is_ours()
     }
 
     pub fn copy_set(&mut self) {
@@ -504,35 +514,36 @@ impl Pictures {
             None => return,
         };
         let clipboard = &self.tools.clipboard;
-        let done = match &offer {
-            Some(offer) => clipboard.replace(offer.what()),
-            None => clipboard.withdraw(),
+        let behind = self.behind.take();
+        let done = match (&offer, behind) {
+            (Some(offer), Some(Behind::Other(then))) => clipboard.offer_late(offer.what(), then),
+            (Some(offer), _) => clipboard.replace(offer.what()),
+            (None, _) => clipboard.withdraw(),
         };
-        self.is_behind = false;
         match done {
             Ok(()) => self.offer = offer,
             Err(PortError::ClipboardTaken) => self.offer = None,
             // Another program holds the clipboard for a moment. What is on it is from before the
             // change, and people may have made that to take something out of the picture.
-            Err(_) => self.is_behind = true,
+            Err(_) => self.behind = behind.or(Some(Behind::Older)),
         }
     }
 
     /// Whether people would paste something older than what the app shows. `catch_up` tries to
     /// mend that.
     pub fn is_behind(&self) -> bool {
-        self.is_behind
+        self.behind.is_some()
     }
 
     pub fn catch_up(&mut self) {
-        if self.is_behind {
+        if self.is_behind() {
             self.renew();
         }
     }
 
     /// No more tries: nothing of ours counts as copied any more.
     pub fn stop_catching_up(&mut self) {
-        if std::mem::take(&mut self.is_behind) {
+        if self.behind.take().is_some() {
             self.offer = None;
         }
     }
@@ -567,6 +578,7 @@ mod tests {
         refuses: Cell<bool>,
         /// Another program copies something just before the next offer that follows a change.
         is_raced: Cell<bool>,
+        count: Cell<u32>,
     }
 
     impl ClipboardWriter for Board {
@@ -575,8 +587,23 @@ mod tests {
                 return Err(PortError::NotOffered);
             }
             self.offers.set(self.offers.get() + 1);
+            self.count.set(self.count.get() + 1);
             self.offer.replace(Some(what));
             Ok(())
+        }
+
+        fn offer_late(&self, what: Rc<dyn Offered>, then: CopyCount) -> Result<(), PortError> {
+            if self.refuses.get() {
+                return Err(PortError::NotOffered);
+            }
+            if self.count() != then && !self.is_ours() {
+                return Err(PortError::ClipboardTaken);
+            }
+            self.offer(what)
+        }
+
+        fn count(&self) -> CopyCount {
+            CopyCount(self.count.get())
         }
 
         fn replace(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {
@@ -598,6 +625,11 @@ mod tests {
     }
 
     impl Board {
+        fn someone_else_copies(&self) {
+            self.count.set(self.count.get() + 1);
+            self.offer.replace(None);
+        }
+
         fn pasted(&self, format: Format) -> Vec<u32> {
             let offer = self.offer.borrow().clone().unwrap();
             let picture = offer.render(format).unwrap().into_picture().unwrap();
@@ -863,10 +895,25 @@ mod tests {
         r.board.refuses.set(true);
         r.take(3);
         r.board.refuses.set(false);
-        r.board.is_raced.set(true);
+        r.board.someone_else_copies();
         r.pictures.catch_up();
         assert!(!r.pictures.is_behind());
         assert_eq!(r.pictures.copied(), Copied::No);
+    }
+
+    #[test]
+    fn a_first_copy_that_did_not_work_at_once_is_made_later() {
+        let mut r = rig();
+        // What is on the clipboard comes from another program.
+        r.board.someone_else_copies();
+        r.board.refuses.set(true);
+        r.take(1);
+        r.pictures.catch_up();
+        assert!(r.pictures.is_behind());
+        r.board.refuses.set(false);
+        r.pictures.catch_up();
+        assert_eq!(r.pictures.copied(), Copied::Picture);
+        assert_eq!(r.board.pasted(Format::Bitmap), [0xff00_0001]);
     }
 
     #[test]

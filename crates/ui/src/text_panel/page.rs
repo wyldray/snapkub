@@ -30,8 +30,6 @@ use crate::{
 
 /// Most characters in one line. What is longer goes on in the next one.
 pub const MOST_TYPED: usize = 2_000;
-const MOST_LINES: usize = 3_000;
-const MOST_CHARACTERS: usize = 200_000;
 /// What a screen reader is told of the lines at one time. All of them would cost more than they
 /// are worth, and nobody listens to thousands of lines in a row.
 const MOST_SPOKEN_LINES: usize = 256;
@@ -346,8 +344,13 @@ impl Page {
             }
         }
         match (key.code, &mut self.caret) {
-            (keys::ESC, _) => Some(Want::Close),
+            (keys::ESC, None) => Some(Want::Close),
             (_, None) => None,
+            // People step out of the line first, so that one key never loses what they corrected.
+            (keys::ESC, _) => {
+                self.caret = None;
+                None
+            }
             (keys::TAB, _) => {
                 self.caret = None;
                 Some(Want::Focus(if key.shift {
@@ -589,9 +592,9 @@ fn fitting(p: &Painter, text: &str, width: f32) -> usize {
 /// The lines as if people had typed them: without signs that could fool them, and none longer than
 /// the caret can handle. Also answers whether there was too much.
 fn rows_of(lines: &[TextLine]) -> (Vec<Row>, bool) {
-    let mut room = MOST_CHARACTERS;
+    let mut room = TextReading::MOST_CHARACTERS;
     let mut rows = Vec::new();
-    for line in lines.iter().take(MOST_LINES) {
+    for line in lines.iter().take(TextReading::MOST_LINES) {
         let clean = Line::new(&line.text, room);
         room -= clean.text().chars().count();
         if clean.text().trim().is_empty() {
@@ -606,7 +609,10 @@ fn rows_of(lines: &[TextLine]) -> (Vec<Row>, bool) {
         }));
     }
     let count: usize = lines.iter().map(|line| line.text.chars().count()).sum();
-    (rows, lines.len() > MOST_LINES || count > MOST_CHARACTERS)
+    (
+        rows,
+        lines.len() > TextReading::MOST_LINES || count > TextReading::MOST_CHARACTERS,
+    )
 }
 
 /// Cuts between two letters wherever `text` is longer than a line may be.

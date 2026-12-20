@@ -170,10 +170,8 @@ impl BoardWindow {
                 self.close();
             }
             BoardCommand::CopyAgain => {
+                // If it does not work the bench tries again for a while, and then says so.
                 self.copy(pictures);
-                if !pictures.is_set_copied() {
-                    asks.push(Ask::Tell(notice::COPY_FAILED.to_owned()));
-                }
             }
             BoardCommand::Picture(id) => self.pick(id),
             BoardCommand::Remove(id) => self.take_out(id, pictures),
@@ -287,7 +285,7 @@ impl BoardWindow {
         let place = self.panel.place();
         change(&mut self.panel.view);
         let after = self.panel.place();
-        // A failed redraw leaves the old look; the next change tries again.
+        // A failed redraw leaves the old look, and the panel tries again by itself.
         let _ = if after.size() == before {
             self.panel.refresh()
         } else {
@@ -297,15 +295,15 @@ impl BoardWindow {
         };
     }
 
-    pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
+    pub fn tick(&mut self, now: Instant) -> Next {
         let ticking = self.step_tick(now);
         self.is_moving = self.panel.view.step(now, self.calm);
         let mut next = Next::Wait;
         if self.is_moving || ticking {
-            self.panel.refresh()?;
+            let _ = self.panel.refresh();
             next = Next::Frame;
         }
-        Ok(next.sooner(self.panel.tick(now)?))
+        next.sooner(self.panel.tick(now))
     }
 
     /// The tick next to the status answers every change with a little jump.

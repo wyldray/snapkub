@@ -19,16 +19,17 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{SetKeyboardState, VK_CONTROL},
             WindowsAndMessaging::{
-                EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, GetWindowRect,
-                SW_MINIMIZE, SendMessageW, ShowWindow, WM_CHAR, WM_CLOSE, WM_KEYDOWN,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_APPWINDOW, WS_VISIBLE,
+                CreateWindowExW, EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongW,
+                GetWindowRect, SW_MINIMIZE, SendMessageW, ShowWindow, WA_INACTIVE, WINDOW_EX_STYLE,
+                WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUERYENDSESSION, WS_EX_APPWINDOW, WS_VISIBLE,
             },
         },
     },
     core::{BOOL, w},
 };
 
-use crate::error::Step;
+use crate::{error::Step, focus::pretence};
 
 /// The clipboard is one for all threads, so one test at a time is on the stage.
 static TAKEN: Mutex<()> = Mutex::new(());
@@ -61,6 +62,36 @@ impl Stage {
         self.shown()
             .into_iter()
             .find(|actor| actor.place() == place)
+    }
+
+    /// A window of another program, as far as the app can tell.
+    pub fn other_program(&self) -> Result<Actor, PortError> {
+        let (style, size) = (WINDOW_STYLE::default(), 100);
+        // SAFETY: the names are constants. The window goes with its thread.
+        let window = unsafe {
+            let class = w!("STATIC");
+            let nature = WINDOW_EX_STYLE::default();
+            CreateWindowExW(
+                nature, class, None, style, 0, 0, size, size, None, None, None, None,
+            )
+        };
+        window.step("open another program").map(Actor)
+    }
+
+    /// People go on with `actor`. Windows itself gives no window here the keyboard.
+    pub fn type_in(&self, actor: Actor) {
+        let before = pretence::active();
+        if before == Some(actor.0) {
+            return;
+        }
+        pretence::set(Some(actor.0));
+        if let Some(before) = before {
+            Actor(before).send(WM_ACTIVATE, WA_INACTIVE as usize, 0);
+        }
+    }
+
+    pub fn is_typing_in(&self, actor: Actor) -> bool {
+        pretence::active() == Some(actor.0)
     }
 
     fn shown(&self) -> Vec<Actor> {
@@ -97,6 +128,12 @@ impl Stage {
             drop(done);
             Ok(answer)
         })
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        pretence::set(None);
     }
 }
 
@@ -175,6 +212,11 @@ impl Actor {
         self.send(WM_CLOSE, 0, 0);
     }
 
+    /// People sign out. Answers whether the window has no objection.
+    pub fn may_end_session(self) -> bool {
+        self.send(WM_QUERYENDSESSION, 0, 0) != 0
+    }
+
     /// As a click on the window's button in the taskbar does.
     pub fn minimise(self) {
         // SAFETY: a window that is gone by now only gives `false`.
@@ -190,9 +232,9 @@ impl Actor {
         PxRect::new(place.left, place.top, w, h)
     }
 
-    fn send(self, message: u32, w: usize, l: isize) {
+    fn send(self, message: u32, w: usize, l: isize) -> isize {
         // SAFETY: none of these messages carries a pointer. A window that is gone is an error.
-        unsafe { SendMessageW(self.0, message, Some(WPARAM(w)), Some(LPARAM(l))) };
+        unsafe { SendMessageW(self.0, message, Some(WPARAM(w)), Some(LPARAM(l))) }.0
     }
 }
 

@@ -36,8 +36,8 @@ pub enum KeyState {
     Listening,
     /// Listening again, because the last try could not work.
     Refused(HotkeyError),
-    /// Another program holds the key that was tried.
-    Taken,
+    /// Another program holds this key.
+    Taken(Hotkey),
 }
 
 pub struct SettingsPage {
@@ -126,17 +126,17 @@ impl SettingsPage {
         DipRect::new(SIDE, r.bottom() + 62.0, WIDTH - 2.0 * SIDE, 46.0)
     }
 
-    fn hint(&self) -> (&'static str, bool) {
-        match self.key_state {
+    fn hint(&self) -> (Cow<'static, str>, bool) {
+        let (words, loud) = match self.key_state {
+            KeyState::Taken(key) => return (words::key_taken(&key.to_string()).into(), true),
             KeyState::Resting => (words::KEY_HINT, false),
             KeyState::Listening | KeyState::Refused(HotkeyError::UnknownKey) => {
                 (words::KEY_CANCEL, false)
             }
             KeyState::Refused(HotkeyError::NeedsModifier) => (words::KEY_NEEDS_MORE, true),
-            KeyState::Taken | KeyState::Refused(HotkeyError::UsedEverywhere) => {
-                (words::KEY_TAKEN, true)
-            }
-        }
+            KeyState::Refused(HotkeyError::UsedEverywhere) => (words::KEY_TAKEN, true),
+        };
+        (words.into(), loud)
     }
 }
 
@@ -214,7 +214,7 @@ impl View for SettingsPage {
         p.text(words::KEY, key, Type::medium(17.0), Align::Left, theme.ink);
         let (hint, loud) = self.hint();
         let colour = if loud { theme.snap_text } else { theme.muted };
-        p.text(hint, right, Type::regular(15.0), Align::Right, colour);
+        p.text(&hint, right, Type::regular(15.0), Align::Right, colour);
 
         let line = |r: DipRect| {
             p.fill(
@@ -315,6 +315,12 @@ impl View for SettingsPage {
         }
         notes
     }
+
+    /// People who pressed a key that cannot be used have to hear that.
+    fn news(&self) -> Vec<String> {
+        let (words, is_problem) = self.hint();
+        is_problem.then(|| words.into_owned()).into_iter().collect()
+    }
 }
 
 impl SettingsPage {
@@ -383,6 +389,7 @@ mod tests {
             Some("Ctrl + D")
         );
     }
+
     #[test]
     fn every_state_of_the_page_names_the_key_button_and_says_why_a_key_was_refused() {
         let states = [
@@ -391,7 +398,7 @@ mod tests {
             KeyState::Refused(HotkeyError::UnknownKey),
             KeyState::Refused(HotkeyError::NeedsModifier),
             KeyState::Refused(HotkeyError::UsedEverywhere),
-            KeyState::Taken,
+            KeyState::Taken(Hotkey::PRINT_SCREEN),
         ];
         for key_state in states {
             for (welcome, snipping_tool, is_on) in [
@@ -418,7 +425,14 @@ mod tests {
                     words::change_key(&Hotkey::PRINT_SCREEN.to_string())
                 };
                 assert!(said.contains(&key.as_str()), "{state}");
-                assert!(said.contains(&page.hint().0), "{state}");
+                let (hint, is_problem) = page.hint();
+                assert!(said.contains(&&*hint), "{state}");
+                // A key that cannot be used is told at once.
+                assert_eq!(
+                    page.news().contains(&hint.into_owned()),
+                    is_problem,
+                    "{state}"
+                );
                 assert_eq!(said.contains(&words::FIRST_TITLE), welcome, "{state}");
                 assert_eq!(said.contains(&words::TRY), welcome, "{state}");
                 assert_eq!(

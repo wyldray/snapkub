@@ -6,7 +6,7 @@ use application::pictures::{Pictures, Taken};
 use domain::{geometry::PxRect, picture::Picture};
 use platform::{
     event_loop::Next,
-    preferences::Preferences,
+    preferences::{Preferences, double_click_time},
     reading::Reader,
     save::{Answer, Saver},
 };
@@ -54,6 +54,8 @@ pub struct Bench {
     saver: Saver,
     /// What the file dialog is open for is still on the card.
     saving_card: bool,
+    /// When people last pressed the card's button for that.
+    asked_at: Option<Instant>,
     behind: Option<Behind>,
     asks: Vec<Ask>,
 }
@@ -84,6 +86,7 @@ impl Bench {
             pictures,
             saver,
             saving_card: false,
+            asked_at: None,
             behind: None,
             asks: Vec::new(),
         }
@@ -370,13 +373,12 @@ impl Bench {
         let Some(card) = &mut self.card else {
             return Next::Wait;
         };
-        match card.tick(now, self.saving_card) {
-            Ok(next) if !card.is_closed() => next,
-            _ => {
-                self.drop_card();
-                Next::Wait
-            }
+        let next = card.tick(now, self.saving_card);
+        if card.is_closed() {
+            self.drop_card();
+            return Next::Wait;
         }
+        next
     }
 
     fn follow_card(&mut self, command: CardCommand) {
@@ -433,14 +435,24 @@ impl Bench {
 
     fn save_latest(&mut self) {
         if self.saver.is_asking() {
-            return self.tell(notice::SAVE_OPEN);
+            // The second half of a double click asks for nothing new.
+            let is_same_click = self
+                .asked_at
+                .is_some_and(|at| at.elapsed() < double_click_time());
+            if !is_same_click {
+                self.tell(notice::SAVE_OPEN);
+            }
+            return;
         }
         let png = match self.pictures.latest() {
             Some(latest) => latest.png(),
             None => return,
         };
         match png.and_then(|png| self.saver.ask(png)) {
-            Ok(()) => self.saving_card = true,
+            Ok(()) => {
+                self.saving_card = true;
+                self.asked_at = Some(Instant::now());
+            }
             Err(_) => self.tell(notice::SAVE_FAILED),
         }
     }

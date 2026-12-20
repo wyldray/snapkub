@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use application::ports::{ClipboardWriter, Format, Offered, PortError, Rendered};
+use application::ports::{ClipboardWriter, CopyCount, Format, Offered, PortError, Rendered};
 use domain::{geometry::PxSize, picture::Picture, picture_set::MAX_PICTURES};
 use windows::{
     Win32::{
@@ -25,8 +25,8 @@ use windows::{
         },
         System::{
             DataExchange::{
-                CloseClipboard, EmptyClipboard, GetClipboardOwner, OpenClipboard,
-                RegisterClipboardFormatW, SetClipboardData,
+                CloseClipboard, EmptyClipboard, GetClipboardOwner, GetClipboardSequenceNumber,
+                OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
             },
             Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
             Ole::{CF_DIB, CF_HDROP},
@@ -276,6 +276,21 @@ impl ClipboardWriter for Clipboard {
     fn offer(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {
         can_be_offered(&*what)?;
         self.put(&Open::new(self.owner)?, what)
+    }
+
+    fn offer_late(&self, what: Rc<dyn Offered>, then: CopyCount) -> Result<(), PortError> {
+        can_be_offered(&*what)?;
+        let open = Open::new(self.owner)?;
+        // It also grows when a program pastes what we offered before.
+        if self.count() != then && !self.is_ours() {
+            return Err(PortError::ClipboardTaken);
+        }
+        self.put(&open, what)
+    }
+
+    fn count(&self) -> CopyCount {
+        // SAFETY: takes no arguments.
+        CopyCount(unsafe { GetClipboardSequenceNumber() })
     }
 
     fn replace(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {

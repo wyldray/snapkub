@@ -10,7 +10,7 @@ use platform::{
     preferences::{Preferences, print_screen_opens_snipping_tool},
 };
 use ui::{
-    panel::{Kit, Panel, PanelEvent, View},
+    panel::{Kit, Panel, PanelEvent, Stand, View},
     settings_page::{KeyState, SettingsCommand, SettingsPage},
     switch::Switch,
 };
@@ -31,6 +31,8 @@ pub enum Wish {
 pub struct SettingsWindow {
     panel: Panel<SettingsPage>,
     calm: bool,
+    /// `false` while another program holds the key that is set.
+    key_works: bool,
     looked: Instant,
 }
 
@@ -48,19 +50,19 @@ impl SettingsWindow {
         let calm = kit.preferences.calm;
         let page = SettingsPage {
             hotkey: with.hotkey,
-            key_state: if with.key_works {
-                KeyState::Resting
-            } else {
-                KeyState::Taken
-            },
+            key_state: state_of(with.hotkey, with.key_works),
             snipping_tool: snipping_tool_has(with.hotkey),
             autostart: Switch::new(with.autostart),
             welcome: with.welcome,
         };
-        let stand = placing::in_the_middle(page.size()).ok_or(PortError::BadPicture)?;
+        let stand = Stand {
+            listed: true,
+            ..placing::in_the_middle(page.size()).ok_or(PortError::BadPicture)?
+        };
         Ok(Self {
             panel: Panel::open(page, kit, stand)?,
             calm,
+            key_works: with.key_works,
             looked: Instant::now(),
         })
     }
@@ -92,15 +94,25 @@ impl SettingsWindow {
     }
 
     pub fn show_key(&mut self, hotkey: Hotkey, works: bool) {
+        self.key_works = works;
         let page = &mut self.panel.view;
         page.hotkey = hotkey;
-        page.key_state = if works {
-            KeyState::Resting
-        } else {
-            KeyState::Taken
-        };
         page.snipping_tool = snipping_tool_has(hotkey);
+        self.rest();
+    }
+
+    /// People tried `key`, and another program has it. The one that is set stays.
+    pub fn show_taken(&mut self, key: Hotkey) {
+        self.panel.view.key_state = KeyState::Taken(key);
         self.redraw();
+    }
+
+    /// The other program let go of the key that is set.
+    pub fn key_works(&mut self) {
+        self.key_works = true;
+        if !self.panel.view.is_listening() {
+            self.rest();
+        }
     }
 
     pub fn show_autostart(&mut self, on: bool) {
@@ -139,24 +151,26 @@ impl SettingsWindow {
         None
     }
 
+    /// No longer listens.
     fn rest(&mut self) {
-        self.panel.view.key_state = KeyState::Resting;
+        let page = &mut self.panel.view;
+        page.key_state = state_of(page.hotkey, self.key_works);
         self.redraw();
     }
 
-    /// A failed redraw leaves the last picture standing; the next change tries again.
+    /// A failed redraw leaves the last picture standing, and the panel tries again by itself.
     fn redraw(&mut self) {
         let _ = self.panel.refresh();
     }
 
-    pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
+    pub fn tick(&mut self, now: Instant) -> Next {
         self.look_at_snipping_tool(now);
         let mut next = Next::WaitFor(LOOK_AGAIN);
         if self.panel.view.autostart.step(now, self.calm) {
             next = Next::Frame;
             self.redraw();
         }
-        Ok(next.sooner(self.panel.tick(now)?))
+        next.sooner(self.panel.tick(now))
     }
 
     fn look_at_snipping_tool(&mut self, now: Instant) {
@@ -169,6 +183,14 @@ impl SettingsWindow {
             self.panel.view.snipping_tool = has;
             self.redraw();
         }
+    }
+}
+
+fn state_of(hotkey: Hotkey, works: bool) -> KeyState {
+    if works {
+        KeyState::Resting
+    } else {
+        KeyState::Taken(hotkey)
     }
 }
 

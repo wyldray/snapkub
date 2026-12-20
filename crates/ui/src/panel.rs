@@ -15,7 +15,10 @@ use domain::{
     motion::{self, Arrival, Farewell},
     picture::Picture,
 };
-use platform::{clipboard::words, dib::Dib, event_loop::Next, focus, preferences::Preferences};
+use platform::{
+    clipboard::words, dib::Dib, event_loop::Next, focus, preferences::Preferences,
+    session_end::Objection,
+};
 
 pub use crate::{
     face::{Face, Stage, Touch},
@@ -39,6 +42,10 @@ const CARRY_FROM: f32 = 6.0;
 /// While a panel is carried, its glass keeps up as long as a look at what is behind is this quick.
 /// The glass of larger ones catches up when they are put down, so that they never lag.
 const QUICK_LOOK: Duration = Duration::from_millis(10);
+
+/// When to try again after the panel could not be drawn, for example because the PC is locked and
+/// nobody may look at what is behind.
+const TRY_AGAIN: Duration = Duration::from_millis(500);
 
 /// What a panel shows and what can be done on it.
 pub trait View {
@@ -198,6 +205,8 @@ pub enum PanelEvent<C> {
     Dismissed,
     /// Another window became active.
     Left,
+    /// People want to sign out, and Windows waits because of `object_to_session_end`.
+    SessionEnds,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,8 +290,8 @@ impl Pose {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grip<C> {
-    /// The whole panel, held at this spot.
-    Panel(PxPoint),
+    /// The whole panel, held at this spot, and whether it has moved.
+    Panel { at: PxPoint, moved: bool },
     /// A button that can be carried, and whether it has left its place.
     Button { what: C, from: PxPoint, left: bool },
     /// A drag that began on the canvas. It goes on outside.
@@ -321,6 +330,12 @@ pub struct Panel<V: View> {
     stale_parts: Vec<PxRect>,
     /// Names the buttons for screen readers.
     numbers: Numbers<V::Command>,
+    /// Why people should not sign out now.
+    objection: Option<Objection>,
+    /// Another window of ours is about to come up in the place of this one.
+    hands_on: bool,
+    /// People still see an old look, because the new one could not be drawn. When to try again.
+    again_at: Option<Instant>,
 }
 
 /// Adds a place. Places that overlap become one, so that nothing is drawn twice.
@@ -329,6 +344,12 @@ fn join(places: &mut Vec<PxRect>, mut place: PxRect) {
         place = place.union(places.swap_remove(i));
     }
     places.push(place);
+}
+
+impl<V: View> Drop for Panel<V> {
+    fn drop(&mut self) {
+        self.give_keyboard_back();
+    }
 }
 
 impl<V: View> Panel<V> {
@@ -404,9 +425,15 @@ impl<V: View> Panel<V> {
             stale: true,
             stale_parts: Vec::new(),
             numbers: Numbers::default(),
+            objection: None,
+            hands_on: false,
+            again_at: None,
         };
         voice::expect_screen_reader();
-        panel.tick(Instant::now())?;
+        let now = Instant::now();
+        let (pose, moving) = panel.step_phase(now, panel.kit.preferences.calm);
+        panel.draw(pose, moving)?;
+        panel.speak();
         panel.shade.reveal();
         panel.layer.reveal();
         if stand.keyboard == Keyboard::AtOnce {
@@ -420,9 +447,25 @@ impl<V: View> Panel<V> {
         focus::is_on(self.layer.handle())
     }
 
-    /// Puts the panel in front of everything and gives it the keyboard.
+    /// Puts the panel in front of everything and gives it the keyboard. That goes back to where it
+    /// was when the panel closes.
     pub fn raise(&self) {
+        if !self.is_active() {
+            focus::remember();
+        }
         self.layer.raise();
+    }
+
+    fn give_keyboard_back(&self) {
+        if !self.hands_on && self.is_active() {
+            focus::go_back();
+        }
+    }
+
+    /// The keyboard stays here when the panel closes. The window that comes up in its place takes
+    /// it over, before this one is dropped.
+    pub fn hand_on(&mut self) {
+        self.hands_on = true;
     }
 
     /// Lies behind `front`, which people are working in, even if it was above everything before.
@@ -447,6 +490,15 @@ impl<V: View> Panel<V> {
         words::get(self.layer.handle(), most)
     }
 
+    /// While there is a reason `why`, Windows does not end without asking people first, and the
+    /// panel hears about it.
+    pub fn object_to_session_end(&mut self, why: Option<&str>) {
+        if why.is_some() != self.objection.is_some() {
+            self.inbox.object(why.is_some());
+            self.objection = why.map(|why| Objection::new(self.layer.handle(), why));
+        }
+    }
+
     pub fn close(&mut self) {
         if !self.is_closing() {
             self.tip = None;
@@ -469,7 +521,7 @@ impl<V: View> Panel<V> {
 
     /// The whole panel is being carried.
     pub fn is_carried(&self) -> bool {
-        matches!(self.grip, Some(Grip::Panel(_)))
+        matches!(self.grip, Some(Grip::Panel { .. }))
     }
 
     /// Nothing moves and nobody touches it.
@@ -480,6 +532,7 @@ impl<V: View> Panel<V> {
             && !self.is_pointed()
             && self.press.is_none()
             && self.tip.is_none()
+            && self.again_at.is_none()
     }
 
     /// Frees what is only needed to draw. Windows keeps showing the panel as it is.
@@ -547,7 +600,14 @@ impl<V: View> Panel<V> {
         self.rebuild()
     }
 
+    /// Makes the panel anew. If that fails, people see the old look until it works.
     fn rebuild(&mut self) -> Result<(), PortError> {
+        let done = self.make_face();
+        self.again_at = done.is_err().then(|| Instant::now() + TRY_AGAIN);
+        done
+    }
+
+    fn make_face(&mut self) -> Result<(), PortError> {
         let behind = look_behind(&self.view, &self.kit, self.place())?;
         let studio = self.kit.studio()?;
         self.face = Face::new(
@@ -671,8 +731,12 @@ impl<V: View> Panel<V> {
                 }
                 self.drop_grip()
             }
-            Input::Deactivated => Some(PanelEvent::Left),
+            Input::Deactivated => {
+                focus::remember();
+                Some(PanelEvent::Left)
+            }
             Input::Close => Some(PanelEvent::Dismissed),
+            Input::SessionEnds => Some(PanelEvent::SessionEnds),
             Input::Key(key) if self.view.is_typing() => Some(PanelEvent::Key(key)),
             Input::Key(key) => self.key(key),
             Input::Char(letter) => self.view.is_typing().then_some(PanelEvent::Typed(letter)),
@@ -747,7 +811,12 @@ impl<V: View> Panel<V> {
                 Some(hand(if is_on { Hand::Over } else { Hand::Away }, at))
             }
             Some(Grip::Canvas) => Some(hand(Hand::Drag, at)),
-            Some(Grip::Panel(from)) => {
+            Some(Grip::Panel { at: from, .. }) => {
+                if at == from {
+                    return None;
+                }
+                let moved = true;
+                self.grip = Some(Grip::Panel { at: from, moved });
                 let to = self.stand.corner;
                 self.carry_to(PxPoint::new(to.x + at.x - from.x, to.y + at.y - from.y));
                 // The window follows the pointer, so the pointer stays where it was on it.
@@ -811,7 +880,7 @@ impl<V: View> Panel<V> {
                     });
                 self.show_press(Some(i));
             }
-            None => self.grip = Some(Grip::Panel(at)),
+            None => self.grip = Some(Grip::Panel { at, moved: false }),
         }
         None
     }
@@ -834,14 +903,14 @@ impl<V: View> Panel<V> {
 
     fn drop_grip(&mut self) -> Option<PanelEvent<V::Command>> {
         match self.grip.take()? {
-            Grip::Panel(_) => {
+            Grip::Panel { moved: true, .. } => {
                 self.settle();
                 Some(PanelEvent::Moved)
             }
             Grip::Button {
                 what, left: true, ..
             } => Some(PanelEvent::Dropped(what)),
-            Grip::Button { .. } | Grip::Canvas => None,
+            Grip::Panel { .. } | Grip::Button { .. } | Grip::Canvas => None,
         }
     }
 
@@ -961,13 +1030,9 @@ impl<V: View> Panel<V> {
                 .map(|s| s.scale)
         });
         if let Some(scale) = scale.filter(|s| *s != self.stand.scale) {
-            let before = self.stand.scale;
             self.stand.scale = scale;
             self.view.rescale(scale);
-            if self.rebuild().is_err() {
-                self.stand.scale = before;
-                self.view.rescale(before);
-            }
+            let _ = self.rebuild();
         }
         self.pour_again();
     }
@@ -985,37 +1050,56 @@ impl<V: View> Panel<V> {
         self.pouring = started.elapsed();
     }
 
-    /// Moves the animations on and shows the result.
-    pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
+    /// Moves the animations on and shows the result. What cannot be drawn now is drawn a little
+    /// later: nobody loses a panel, or what is in it, because of that.
+    pub fn tick(&mut self, now: Instant) -> Next {
         let calm = self.kit.preferences.calm;
         let pressing = self.step_press(now, calm);
         let (pose, moving) = self.step_phase(now, calm);
-        if self.phase == Phase::Closed {
-            return Ok(Next::Wait);
+        if self.is_closing() {
+            // People can go on, such as with pasting, before the panel is gone.
+            self.give_keyboard_back();
         }
+        if self.phase == Phase::Closed {
+            return Next::Wait;
+        }
+        self.stale |= pressing;
+        if self.again_at.is_some_and(|at| now >= at) {
+            let _ = self.rebuild();
+        }
+        // What is left of the old look has another size, so nothing new goes on top of it.
+        if self.again_at.is_none() && self.draw(pose, moving).is_err() {
+            self.again_at = Some(now + TRY_AGAIN);
+        }
+        self.speak();
+        if pressing || moving {
+            return Next::Frame;
+        }
+        match self.again_at {
+            Some(at) => Next::WaitFor(at.saturating_duration_since(now)),
+            None => self.step_tip(now),
+        }
+    }
+
+    /// Draws what is stale and shows it.
+    fn draw(&mut self, pose: Pose, moving: bool) -> Result<(), PortError> {
         let parts = std::mem::take(&mut self.stale_parts);
         if !parts.is_empty() && (moving || self.face.is_resting()) {
             self.stale = true;
         }
-        if self.stale || pressing {
+        if self.stale {
             if self.face.is_resting() {
                 self.pour_again();
             }
             let studio = self.kit.studio()?;
             self.face.draw(&studio, &self.view, self.touch)?;
         }
-        if self.stale || pressing || moving {
-            self.present(pose, moving)?;
-            self.stale = false;
-        } else {
-            self.present_parts(&parts)?;
+        if !self.stale && !moving {
+            return self.present_parts(&parts);
         }
-        self.speak();
-        Ok(if pressing || moving {
-            Next::Frame
-        } else {
-            self.step_tip(now)
-        })
+        self.present(pose, moving)?;
+        self.stale = false;
+        Ok(())
     }
 
     fn present_parts(&mut self, parts: &[PxRect]) -> Result<(), PortError> {

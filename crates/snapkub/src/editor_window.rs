@@ -18,7 +18,10 @@ use ui::{
     editor::{Change, Done, Editor, EditorCommand, Home, MOST_TYPED, Want},
     painter::Studio,
     panel::{Kit, Panel, PanelEvent, Stand, View},
+    strings::editor as words,
 };
+
+use crate::placing;
 
 /// The window starts at least this small, so that people see it grow.
 const GROWS_FROM: f32 = 0.9;
@@ -70,6 +73,11 @@ impl EditorWindow {
             ground: (scale, free.size()),
             pointer: PxPoint::default(),
         })
+    }
+
+    /// Another editor comes up in the place of this one, and takes the keyboard over.
+    pub fn hand_on(&mut self) {
+        self.panel.hand_on();
     }
 
     /// Where a button of the window is.
@@ -172,10 +180,7 @@ impl EditorWindow {
 
     /// Comes back into sight if its monitor is gone.
     pub fn screens_changed(&mut self) {
-        let place = self.panel.place();
-        if let Some((free, _)) = work_area(place.middle()) {
-            self.panel.move_to(place.kept_in(free).origin());
-        }
+        placing::bring_in(&mut self.panel);
         // Only on the screen where it stays does it learn how large everything is there.
         self.panel.settle();
         self.settle();
@@ -197,7 +202,6 @@ impl EditorWindow {
         self.ground = ground;
         self.panel.view.arrange(ground.0, ground.1, &studio);
         let place = self.panel.place().kept_in(free);
-        // A failed look leaves the old one, which the next change replaces.
         let _ = self.panel.reshape(place.origin());
     }
 
@@ -236,6 +240,10 @@ impl EditorWindow {
         match event {
             PanelEvent::Chosen(command) => (Change::Anything, editor.choose(command, studio)),
             PanelEvent::Dismissed => (Change::Anything, editor.escape(studio)),
+            PanelEvent::SessionEnds => {
+                self.leave();
+                (Change::Nothing, None)
+            }
             PanelEvent::Key(key) => (Change::Anything, editor.key(key, studio)),
             PanelEvent::Typed(letter) => {
                 editor.type_words(letter.encode_utf8(&mut [0; 4]), studio);
@@ -281,7 +289,7 @@ impl EditorWindow {
 
     /// Draws the editor again as it is now.
     fn show(&mut self, was_asking: bool) {
-        // A failed redraw leaves the old look; the next change tries again.
+        // A failed redraw leaves the old look, and the panel tries again by itself.
         let _ = if self.panel.view.needs_dress() {
             self.panel.redress()
         } else {
@@ -293,14 +301,16 @@ impl EditorWindow {
         self.panel.set_cursor(self.panel.view.cursor(self.pointer));
     }
 
-    pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
+    pub fn tick(&mut self, now: Instant) -> Next {
         let calm = self.kit.preferences.calm;
         let is_active = self.panel.is_active();
         let (looks_new, next) = self.panel.view.step(now, calm, is_active);
         if looks_new {
             self.show(self.is_asking());
         }
-        Ok(next.sooner(self.panel.tick(now)?))
+        let why = self.is_dirty().then_some(words::WOULD_BE_LOST);
+        self.panel.object_to_session_end(why);
+        next.sooner(self.panel.tick(now))
     }
 }
 

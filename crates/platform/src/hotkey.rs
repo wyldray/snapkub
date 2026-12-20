@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn keys_go_to_windows_and_back() {
-        for text in ["PrtScn", "F1", "F24", "Ctrl + D", "Alt + 9", "PgDn"] {
+        for text in ["PrtScn", "F1", "F24", "Ctrl + D", "Alt + 9", "Ctrl + PgDn"] {
             let key = text.parse::<Hotkey>().unwrap().key();
             assert_eq!(key_from_code(virtual_key(key).0), Some(key), "{text}");
         }

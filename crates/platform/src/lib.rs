@@ -17,6 +17,7 @@ pub mod preferences;
 pub mod reading;
 pub mod save;
 pub mod screens;
+pub mod session_end;
 pub mod set_store;
 pub mod settings_store;
 pub mod shell;

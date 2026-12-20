@@ -1,13 +1,23 @@
 //! The windows of a capture working together, on a stage where nobody sees them.
 
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+mod keyboard;
+mod texts;
+
+use std::{
+    path::PathBuf,
+    rc::Rc,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+};
 
 use application::{
     edit::Tool,
     pictures::{Copied, Tools},
     ports::{PortError, Screen, ScreenSource, TextLine, TextReading},
 };
-use domain::geometry::{PxPoint, PxSize};
+use domain::geometry::{PxPoint, PxSize, Scale};
 use platform::{
     codec::PngCodec,
     event_loop,
@@ -37,14 +47,27 @@ const X: u16 = 0x58;
 const SIZE: PxSize = PxSize::new(300, 200);
 const GREY: u32 = 0xff80_8080;
 
-struct Plain;
+#[derive(Default)]
+struct Plain {
+    /// Nobody may look at the screen, as while the PC is locked.
+    is_locked: AtomicBool,
+    /// People chose another scale for their screens.
+    scale: Mutex<Option<Scale>>,
+}
 
 impl ScreenSource for Plain {
     fn screens(&self) -> Result<Vec<Screen>, PortError> {
-        Desk.screens()
+        let mut screens = Desk.screens()?;
+        if let Some(scale) = *self.scale.lock().unwrap_or_else(PoisonError::into_inner) {
+            screens.iter_mut().for_each(|screen| screen.scale = scale);
+        }
+        Ok(screens)
     }
 
     fn grab(&self, place: PxRect) -> Result<Picture, PortError> {
+        if self.is_locked.load(Relaxed) {
+            return Err(PortError::BadPicture);
+        }
         let count = (place.w * place.h) as usize;
         Ok(Picture::new(place.size(), vec![0xffe0_e0e0; count])?)
     }
@@ -56,6 +79,7 @@ struct Rig {
     asks: Vec<Ask>,
     is_choosing: bool,
     next: Next,
+    screen: Arc<Plain>,
     _host: Host,
     home: PathBuf,
     stage: Stage,
@@ -73,9 +97,10 @@ impl Rig {
         let stage = Stage::enter().unwrap();
         let host = Host::new().unwrap();
         let workshop = Rc::new(Workshop::default());
+        let screen = Arc::new(Plain::default());
         let kit = Kit {
             workshop: workshop.clone(),
-            source: Arc::new(Plain),
+            source: screen.clone(),
             preferences: Preferences {
                 dark: false,
                 calm: true,
@@ -104,6 +129,7 @@ impl Rig {
             asks: Vec::new(),
             is_choosing: false,
             next: Next::Wait,
+            screen,
             _host: host,
             home,
             stage,
@@ -215,6 +241,17 @@ impl Rig {
 
     fn reader(&self) -> Actor {
         self.stage.standing_at(self.text_panel().place()).unwrap()
+    }
+
+    /// Puts the caret into the first line of the text.
+    fn click_first_line(&mut self) {
+        let panel = self.text_panel();
+        let controls = panel.view.controls();
+        let lines = controls.iter().find(|c| c.command == TextCommand::Lines);
+        let lines = panel.scale().rect_px(lines.unwrap().place);
+        let first = PxPoint::new(lines.middle().x, lines.y + panel.scale().px(10.0));
+        self.reader().click(first);
+        self.run(20);
     }
 
     fn copied_words(&self) -> Option<String> {
@@ -450,130 +487,4 @@ fn an_edit_is_copied_as_soon_as_the_other_program_lets_go_of_the_clipboard() {
     assert_eq!(rig.bench.pictures.copied(), Copied::Set(2));
     // Nobody has to hear about it.
     assert_eq!(rig.asks, [Ask::Capture]);
-}
-
-#[test]
-fn the_text_of_the_latest_picture_comes_up_where_its_card_was() {
-    let mut rig = Rig::new();
-    rig.capture();
-    let card = rig.bench.card.as_ref().unwrap().place();
-    rig.bench.follow_card(CardCommand::Read);
-    rig.run(20);
-    assert_eq!(lower_right(rig.text_panel().place()), lower_right(card));
-    assert!(rig.bench.texts.is_reading());
-    rig.settle();
-    assert!(rig.bench.card.is_none());
-}
-
-#[test]
-fn ctrl_c_copies_all_of_the_text_as_people_left_it() {
-    let mut rig = Rig::new();
-    rig.read_from_card();
-    rig.found(&["รวม 1,400 บาท", "Total"]);
-    rig.reader().ctrl(C);
-    rig.run(20);
-    let all = rig.copied_words();
-    assert_eq!(all.as_deref(), Some("รวม 1,400 บาท\r\nTotal"));
-    // The first line is corrected, and the keyboard stays in it.
-    let lines = rig.text_panel().view.controls();
-    let lines = lines.iter().find(|c| c.command == TextCommand::Lines);
-    let first = lines.unwrap().place;
-    let at = rig.text_panel().scale().px(1.0);
-    let corner = rig.text_panel().scale().rect_px(first).origin();
-    rig.reader()
-        .click(PxPoint::new(corner.x + at, corner.y + 10 * at));
-    rig.reader().letters("ยอด");
-    rig.run(20);
-    rig.reader().ctrl(C);
-    rig.run(20);
-    let all = rig.copied_words();
-    assert_eq!(all.as_deref(), Some("ยอดรวม 1,400 บาท\r\nTotal"));
-    assert!(rig.asks.is_empty());
-}
-
-#[test]
-fn a_picture_that_cannot_be_read_says_so_and_can_be_tried_again() {
-    let mut rig = Rig::new();
-    rig.read_from_card();
-    let edge = rig.text_panel().place().bottom();
-    rig.bench.texts.pretend_to_fail();
-    rig.run(20);
-    // The panel is lower now, and stands where it stood.
-    assert_eq!(rig.text_panel().place().bottom(), edge);
-    assert!(!rig.bench.texts.is_reading());
-    assert_eq!(rig.next, Next::Wait);
-    let again = rig.text_panel().view.controls();
-    let again = again.iter().find(|c| c.command == TextCommand::TryAgain);
-    let at = rig.text_panel().scale().rect_px(again.unwrap().place);
-    rig.reader().click(at.middle());
-    rig.run(20);
-    assert!(rig.bench.texts.is_reading());
-    assert!(rig.asks.is_empty());
-}
-
-#[test]
-fn closing_the_panel_ends_the_reading() {
-    let mut rig = Rig::new();
-    rig.read_from_card();
-    assert!(rig.bench.texts.is_reading());
-    rig.reader().key(ESC);
-    rig.run(0);
-    assert!(!rig.bench.texts.is_reading());
-    rig.settle();
-    assert!(rig.bench.texts.panel().is_none());
-    assert!(rig.bench.is_resting());
-}
-
-#[test]
-fn the_reader_gets_the_picture_as_people_see_it_in_the_editor() {
-    let mut rig = Rig::new();
-    rig.capture_and_edit();
-    rig.cover();
-    rig.choose(EditorCommand::Read);
-    let shelf = rig.bench.texts.shelf().unwrap().clone();
-    assert!(is_covered(&shelf.picture().unwrap()));
-    assert!(shelf.is_packed());
-    // The editor stays as it was, with work in it that is not copied yet.
-    assert!(rig.is_editing() && rig.editor().is_dirty());
-    assert!(!is_covered(&rig.latest()));
-}
-
-#[test]
-fn another_picture_takes_the_place_of_the_one_in_the_panel() {
-    let mut rig = Rig::new();
-    rig.read_from_card();
-    rig.found(&["one"]);
-    let before = lower_right(rig.text_panel().place());
-    rig.capture();
-    let card = rig.bench.card.as_ref().unwrap().place();
-    // The card does not lie on the text.
-    assert!(card.intersect(rig.text_panel().place()).is_none());
-    rig.bench.follow_card(CardCommand::Read);
-    rig.run(20);
-    assert!(rig.bench.texts.is_reading());
-    assert_eq!(rig.text_panel().view.all_text(), "");
-    assert_eq!(lower_right(rig.text_panel().place()), before);
-}
-
-#[test]
-fn the_text_and_the_bar_of_the_set_stand_side_by_side() {
-    let mut rig = Rig::new();
-    rig.capture();
-    rig.bench.follow_card(CardCommand::More);
-    rig.capture();
-    rig.bench.follow_card(CardCommand::Read);
-    rig.settle();
-    let (bar, text) = (rig.bench.set.place(), rig.bench.texts.place());
-    assert!(bar.unwrap().intersect(text.unwrap()).is_none());
-}
-
-#[test]
-fn text_that_cannot_be_copied_is_not_called_copied() {
-    let mut rig = Rig::new();
-    rig.read_from_card();
-    rig.found(&["one"]);
-    rig.reader().ctrl(C);
-    Stage::while_clipboard_is_held(|| rig.run(400)).unwrap();
-    assert_eq!(rig.asks, [Ask::Tell(notice::COPY_FAILED.to_owned())]);
-    assert_eq!(rig.text_panel().view.all_text(), "one");
 }

@@ -111,7 +111,7 @@ impl CardWindow {
             return self.show_copied(copied);
         }
         self.panel.view.copied = copied;
-        // A failed redraw leaves the last picture standing; the next change tries again.
+        // A failed redraw leaves the last picture standing, and the panel tries again by itself.
         let _ = self.panel.redress();
     }
 
@@ -137,7 +137,7 @@ impl CardWindow {
     }
 
     /// While `held` people are busy with the card somewhere else, such as in the file dialog.
-    pub fn tick(&mut self, now: Instant, held: bool) -> Result<Next, PortError> {
+    pub fn tick(&mut self, now: Instant, held: bool) -> Next {
         let mut next = self.count_down(now, held);
         if let Some(since) = self.saved {
             let elapsed = now.saturating_duration_since(since);
@@ -149,7 +149,7 @@ impl CardWindow {
                 next = Next::Frame;
             }
         }
-        Ok(next.sooner(self.panel.tick(now)?))
+        next.sooner(self.panel.tick(now))
     }
 
     fn count_down(&mut self, now: Instant, held: bool) -> Next {
@@ -158,7 +158,9 @@ impl CardWindow {
                 .left
                 .saturating_sub(now.saturating_duration_since(since));
         }
-        let rests = held || self.panel.is_pointed() || self.panel.is_closing();
+        // With the keyboard it takes longer to get to a button than a glance does.
+        let is_held = held || self.panel.is_pointed() || self.panel.is_active();
+        let rests = is_held || self.panel.is_closing();
         self.running = (!rests && now >= self.starts).then_some(now);
         if rests {
             return Next::Wait;
@@ -178,7 +180,7 @@ impl CardWindow {
         Next::WaitFor(self.left.min(LINE_STEP))
     }
 
-    /// A failed redraw leaves the last picture standing; the next change tries again.
+    /// A failed redraw leaves the last picture standing, and the panel tries again by itself.
     fn redraw(&mut self) {
         let _ = self.panel.refresh();
     }
