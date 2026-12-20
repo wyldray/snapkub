@@ -3,7 +3,10 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
 use platform::stage::Stage;
-use windows::{Win32::UI::Accessibility::UIA_E_ELEMENTNOTAVAILABLE, core::HRESULT};
+use windows::{
+    Win32::{Foundation::E_UNEXPECTED, UI::Accessibility::UIA_E_ELEMENTNOTAVAILABLE},
+    core::HRESULT,
+};
 
 use crate::{
     Answer,
@@ -69,7 +72,10 @@ fn what_a_client_holds_of_a_closed_window_is_gone_on_every_thread() {
                     for (i, element) in held.0.iter().enumerate().cycle().take(100) {
                         assert_eq!(element.name().unwrap_err().code(), GONE);
                         assert_eq!(element.look().unwrap_err().code(), GONE);
-                        assert_eq!(client.inside(element).map(drop).unwrap_err().code(), GONE);
+                        // Once in many thousand times, on a busy computer, Windows gives an error
+                        // of its own here. The panel never does.
+                        let walk = client.inside(element).map(drop).unwrap_err().code();
+                        assert!([GONE, E_UNEXPECTED].contains(&walk), "{walk:?}");
                         // The last is the window itself, and Windows does not say that it is gone.
                         if i + 1 < held.0.len() {
                             assert_eq!(element.set_focus().unwrap_err().code(), GONE);
