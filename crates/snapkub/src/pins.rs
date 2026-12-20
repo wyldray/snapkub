@@ -189,10 +189,7 @@ impl Pins {
                 Some(PinWish::Edit) => self.picked = Some((*id, window.place())),
                 None => {}
             }
-            match window.tick(now, is_choosing) {
-                Ok(soon) => next = next.sooner(soon),
-                Err(_) => window.close(),
-            }
+            next = next.sooner(window.tick(now, is_choosing));
         }
         self.list.retain(|pin| !pin.window.is_closed());
         next

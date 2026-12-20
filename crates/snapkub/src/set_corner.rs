@@ -182,7 +182,7 @@ impl SetCorner {
     /// Where people moved it to, or else where the other one is, or else in the corner.
     fn stand(&self, size: DipSize, near: Option<PxRect>) -> Result<Stand, PortError> {
         let stand = match self.spot(near) {
-            Some(spot) => placing::up_from(spot, size),
+            Some(spot) => placing::up_from(spot, size, self.beside),
             None => placing::in_the_corner(size, self.beside),
         };
         let stand = stand.ok_or(PortError::BadPicture)?;
@@ -255,7 +255,7 @@ impl SetCorner {
         let is_copied = pictures.is_set_copied();
         if bar.view.is_copied != is_copied && !bar.is_closing() {
             bar.view.is_copied = is_copied;
-            // A failed redraw leaves the old look; the next change tries again.
+            // A failed redraw leaves the old look, and the panel tries again by itself.
             let _ = bar.refresh();
         }
         if wants_board {
@@ -283,25 +283,23 @@ impl SetCorner {
         let Some(bar) = &mut self.bar else {
             return Next::Wait;
         };
-        match bar.tick(now) {
-            Ok(next) if !bar.is_closed() => next,
-            _ => {
-                self.bar = None;
-                Next::Wait
-            }
+        let next = bar.tick(now);
+        if bar.is_closed() {
+            self.bar = None;
+            return Next::Wait;
         }
+        next
     }
 
     fn run_board(&mut self, now: Instant) -> Next {
         let Some(board) = &mut self.board else {
             return Next::Wait;
         };
-        match board.tick(now) {
-            Ok(next) if !board.is_closed() => next,
-            _ => {
-                self.board = None;
-                Next::Wait
-            }
+        let next = board.tick(now);
+        if board.is_closed() {
+            self.board = None;
+            return Next::Wait;
         }
+        next
     }
 }

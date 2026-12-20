@@ -196,7 +196,7 @@ pub fn texts(studio: &Studio, dir: &Path) {
         shot("read", &panel, REST);
         let hand = on_line(&panel, 2, 90.0, scale);
         panel.hand(Hand::Over, hand, false, studio);
-        panel.copied();
+        panel.set_copied(true);
         shot("copied", &panel, REST);
 
         // One line has the caret and a selection, and the pointer is on another.

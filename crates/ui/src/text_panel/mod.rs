@@ -50,7 +50,7 @@ pub enum TextCommand {
 /// What the panel needs its window for.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Want {
-    /// Put `all_text` on the clipboard, and then tell `copied`.
+    /// Put `all_text` on the clipboard, and then tell `set_copied`.
     CopyAll,
     /// Put these words on the clipboard. With `cut` the line loses them once they are there, and
     /// typing nothing does that.
@@ -199,11 +199,20 @@ impl TextPanel {
         self.page().map(Page::all_text).unwrap_or_default()
     }
 
-    /// All of the text is on the clipboard.
-    pub fn copied(&mut self) {
+    /// Whether all of the text is on the clipboard.
+    pub fn set_copied(&mut self, is_copied: bool) {
         if let State::Read(page) = &mut self.state {
-            page.is_copied = true;
+            page.is_copied = is_copied;
         }
+    }
+
+    pub fn is_copied(&self) -> bool {
+        self.page().is_some_and(|page| page.is_copied)
+    }
+
+    /// The line passes over the picture.
+    pub fn is_scanning(&self) -> bool {
+        matches!(self.state, State::Reading { scan: Some(_), .. })
     }
 
     /// Something changed that `dress` draws.
@@ -646,8 +655,7 @@ impl View for TextPanel {
             // Drawn together with the rest.
             TextCommand::Lines => {}
             TextCommand::CopyAll => {
-                let is_copied = self.page().is_some_and(|page| page.is_copied);
-                let (icon, label) = if is_copied {
+                let (icon, label) = if self.is_copied() {
                     (icons::TICK, words::COPIED)
                 } else {
                     (icons::COPY, words::COPY_ALL)

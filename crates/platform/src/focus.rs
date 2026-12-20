@@ -14,10 +14,12 @@ pub struct Focus(HWND);
 impl Focus {
     /// `None` when no window that people can see has the keyboard.
     pub fn now() -> Option<Self> {
-        let window = active();
+        Some(Self(active())).filter(|focus| focus.is_seen())
+    }
+
+    fn is_seen(&self) -> bool {
         // SAFETY: a window that is gone by now only gives `false`.
-        let is_seen = unsafe { IsWindowVisible(window) }.as_bool();
-        is_seen.then_some(Self(window))
+        unsafe { IsWindowVisible(self.0) }.as_bool()
     }
 
     /// Does nothing if people have already moved on to another program themselves.
@@ -28,6 +30,43 @@ impl Focus {
                 let _ = SetForegroundWindow(self.0);
             }
         }
+    }
+}
+
+/// The way back to where people were typing, for a window of ours that they can also leave and come
+/// back to.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WayBack {
+    first: Option<Focus>,
+    latest: Option<Focus>,
+}
+
+impl WayBack {
+    /// Has to be called before the window takes the keyboard.
+    pub fn here() -> Self {
+        Self {
+            first: Focus::now(),
+            latest: None,
+        }
+    }
+
+    /// People went on to another window, and may come back from there.
+    pub fn left(&mut self) {
+        self.first = self.end();
+        self.latest = Focus::now();
+    }
+
+    /// Gives the keyboard back.
+    pub fn go(self) {
+        if let Some(end) = self.end() {
+            end.give_back();
+        }
+    }
+
+    /// What is gone by now, such as a file dialog, leads nowhere.
+    fn end(self) -> Option<Focus> {
+        let places = [self.latest, self.first];
+        places.into_iter().flatten().find(Focus::is_seen)
     }
 }
 

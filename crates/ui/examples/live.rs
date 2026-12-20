@@ -409,9 +409,7 @@ fn show_panel<V: View>(view: V, kit: &Kit, stand: Stand) -> (Panel<V>, Duration)
     let start = Instant::now();
     let mut panel = Panel::open(view, kit.clone(), stand).unwrap();
     let opened = start.elapsed();
-    run_for(Duration::from_millis(400), |now| {
-        (false, panel.tick(now).unwrap())
-    });
+    run_for(Duration::from_millis(400), |now| (false, panel.tick(now)));
     (panel, opened)
 }
 

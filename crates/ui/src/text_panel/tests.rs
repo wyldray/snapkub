@@ -304,7 +304,7 @@ fn the_button_says_copied_until_the_text_or_the_clipboard_changes() {
         Some(Want::CopyAll)
     );
     assert!(!is_copied(&desk));
-    desk.panel.copied();
+    desk.panel.set_copied(true);
     // Looking around changes nothing.
     desk.click((0, 20.0));
     desk.press(DOWN);
@@ -312,12 +312,12 @@ fn the_button_says_copied_until_the_text_or_the_clipboard_changes() {
     assert!(is_copied(&desk));
     desk.write("3");
     assert!(!is_copied(&desk));
-    desk.panel.copied();
+    desk.panel.set_copied(true);
     desk.press(0x08);
     assert!(!is_copied(&desk));
     // A part of the text takes the place of all of it on the clipboard.
     desk.write("3");
-    desk.panel.copied();
+    desk.panel.set_copied(true);
     desk.ctrl(A);
     desk.ctrl(C);
     assert!(!is_copied(&desk));
@@ -420,6 +420,9 @@ fn copying_takes_what_is_selected_or_else_everything() {
         ..KeyPress::default()
     };
     assert_eq!(desk.panel.key(held, &desk.studio), None);
+    // Out of the line first, so that nobody loses what they corrected with one key.
+    assert_eq!(desk.press(ESC), None);
+    assert_eq!(desk.texts(), ["one a  b"]);
     assert_eq!(desk.press(ESC), Some(Want::Close));
 }
 
@@ -600,7 +603,7 @@ fn the_preview_is_drawn_again_only_when_it_changes() {
     assert!(!desk.panel.needs_dress());
     desk.click((0, 20.0));
     desk.write("x");
-    desk.panel.copied();
+    desk.panel.set_copied(true);
     assert!(!desk.panel.needs_dress());
     desk.panel.rescale(Scale::ONE);
     assert!(desk.panel.needs_dress());

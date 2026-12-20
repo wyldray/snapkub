@@ -297,13 +297,12 @@ impl App {
         let Some(menu) = &mut self.menu else {
             return Next::Wait;
         };
-        match menu.tick(now) {
-            Ok(next) if !menu.is_closed() => next,
-            _ => {
-                self.menu = None;
-                Next::Wait
-            }
+        let next = menu.tick(now);
+        if menu.is_closed() {
+            self.menu = None;
+            return Next::Wait;
         }
+        next
     }
 
     fn follow(&mut self, command: MenuCommand) {
@@ -362,13 +361,12 @@ impl App {
         let Some(page) = &mut self.page else {
             return Next::Wait;
         };
-        match page.tick(now) {
-            Ok(next) if !page.is_closed() => next,
-            _ => {
-                self.page = None;
-                Next::Wait
-            }
+        let next = page.tick(now);
+        if page.is_closed() {
+            self.page = None;
+            return Next::Wait;
         }
+        next
     }
 
     fn grant(&mut self, wish: Wish) {

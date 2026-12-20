@@ -217,8 +217,7 @@ impl Job {
                     | JOB_OBJECT_LIMIT_PROCESS_MEMORY
                     // It has no reason to start anything.
                     | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-                    // After a crash nobody asks people about it, and no report with a part of
-                    // their screen in it is made.
+                    // After a crash nobody asks people about it.
                     | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
                 ActiveProcessLimit: 1,
                 ..Default::default()

@@ -22,7 +22,7 @@ use ocr::OpenThaiReader;
 use platform::{
     event_loop,
     host::greet_running_copy,
-    instance::{OnlyOne, trust_only_windows_libraries},
+    instance::{OnlyOne, make_no_crash_reports, trust_only_windows_libraries},
     reading, save, shell,
 };
 use ui::strings;
@@ -33,6 +33,7 @@ use crate::app::App;
 /// runs under each `name`.
 pub fn run(source: Arc<dyn ScreenSource>, name: &str) -> ExitCode {
     trust_only_windows_libraries();
+    make_no_crash_reports();
     let flag = std::env::args_os().nth(1).unwrap_or_default();
     if flag == save::FLAG {
         return save::run_dialog(save::Words {

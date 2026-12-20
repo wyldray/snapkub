@@ -11,8 +11,8 @@ use windows::{
     Win32::{
         Foundation::{LPARAM, POINT, RECT, TRUE},
         Graphics::Gdi::{
-            BitBlt, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
-            ReleaseDC, SRCCOPY,
+            BitBlt, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC, HMONITOR,
+            MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SRCCOPY,
         },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -42,15 +42,15 @@ pub fn pointer() -> PxPoint {
     PxPoint::new(p.x, p.y)
 }
 
-/// The part of a screen that the taskbar leaves free.
+/// What the taskbar leaves of the screen where `near` is, or of the one closest to it.
 pub fn work_area(near: PxPoint) -> Option<(PxRect, Scale)> {
-    let monitors = monitors();
-    let at = monitors
-        .iter()
-        .copied()
-        .find(|m| describe(*m).is_some_and(|(i, _)| rect(i.rcMonitor).contains(near)))
-        .or(monitors.first().copied())?;
-    let (info, scale) = describe(at)?;
+    let near = POINT {
+        x: near.x,
+        y: near.y,
+    };
+    // SAFETY: takes plain values. Without any monitor it gives none, and `describe` sees that.
+    let monitor = unsafe { MonitorFromPoint(near, MONITOR_DEFAULTTONEAREST) };
+    let (info, scale) = describe(monitor)?;
     Some((rect(info.rcWork), scale))
 }
 

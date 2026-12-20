@@ -144,19 +144,19 @@ impl SettingsWindow {
         self.redraw();
     }
 
-    /// A failed redraw leaves the last picture standing; the next change tries again.
+    /// A failed redraw leaves the last picture standing, and the panel tries again by itself.
     fn redraw(&mut self) {
         let _ = self.panel.refresh();
     }
 
-    pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
+    pub fn tick(&mut self, now: Instant) -> Next {
         self.look_at_snipping_tool(now);
         let mut next = Next::WaitFor(LOOK_AGAIN);
         if self.panel.view.autostart.step(now, self.calm) {
             next = Next::Frame;
             self.redraw();
         }
-        Ok(next.sooner(self.panel.tick(now)?))
+        next.sooner(self.panel.tick(now))
     }
 
     fn look_at_snipping_tool(&mut self, now: Instant) {

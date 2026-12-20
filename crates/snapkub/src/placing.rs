@@ -2,7 +2,7 @@
 
 use domain::geometry::{DipSize, PxPoint, PxRect, PxSize, Scale};
 use platform::screens::{pointer, work_area};
-use ui::panel::{Keyboard, Stand};
+use ui::panel::{Keyboard, Panel, Stand, View};
 
 /// The menu grows out of the tray icon, which sits near this spot of its lower edge.
 const MENU_ANCHOR: (f32, f32) = (0.76, 1.0);
@@ -85,9 +85,19 @@ fn next_to(place: PxRect, stands: Option<PxRect>, free: PxRect, gap: i32) -> PxR
     PxRect { x, ..place }
 }
 
-/// The corner that `up_from` takes.
+/// The corner that `up_from` takes. What hangs over the edge of its screen still belongs there, and
+/// not to the screen that the corner has reached.
 pub fn lower_right(place: PxRect) -> PxPoint {
+    let place = work_area(place.middle()).map_or(place, |(free, _)| place.kept_in(free));
     PxPoint::new(place.right(), place.bottom())
+}
+
+/// Moves a panel that hangs over the edge of its screen, or whose screen is gone.
+pub fn bring_in<V: View>(panel: &mut Panel<V>) {
+    let place = panel.place();
+    if let Some((free, _)) = work_area(place.middle()) {
+        panel.move_to(place.kept_in(free).origin());
+    }
 }
 
 /// The screen of what has its lower right corner at `spot`: what the taskbar leaves of it, and its
@@ -97,11 +107,13 @@ pub fn screen_at(spot: PxPoint) -> Option<(PxRect, Scale)> {
     work_area(PxPoint::new(spot.x - 1, spot.y - 1))
 }
 
-/// With its lower right corner at `spot`, or as near as the screen allows.
-pub fn up_from(spot: PxPoint, size: DipSize) -> Option<Stand> {
+/// With its lower right corner at `spot`, or as near as the screen allows. What `stands` there
+/// already stays in sight.
+pub fn up_from(spot: PxPoint, size: DipSize, stands: Option<PxRect>) -> Option<Stand> {
     let (free, scale) = screen_at(spot)?;
     let size = scale.size_px(size);
     let place = PxRect::new(spot.x - size.w, spot.y - size.h, size.w, size.h).kept_in(free);
+    let place = next_to(place, stands, free, scale.px(CORNER_GAP));
     Some(Stand {
         on_top: true,
         keyboard: Keyboard::Never,
@@ -141,7 +153,7 @@ mod tests {
         geometry::PxSize,
         picture_set::{MAX_PICTURES, PictureSet},
     };
-    use ui::{panel::View, set_board::SetBoard};
+    use ui::set_board::SetBoard;
 
     use super::*;
 

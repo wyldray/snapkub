@@ -370,13 +370,12 @@ impl Bench {
         let Some(card) = &mut self.card else {
             return Next::Wait;
         };
-        match card.tick(now, self.saving_card) {
-            Ok(next) if !card.is_closed() => next,
-            _ => {
-                self.drop_card();
-                Next::Wait
-            }
+        let next = card.tick(now, self.saving_card);
+        if card.is_closed() {
+            self.drop_card();
+            return Next::Wait;
         }
+        next
     }
 
     fn follow_card(&mut self, command: CardCommand) {

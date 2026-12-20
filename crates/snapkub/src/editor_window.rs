@@ -11,6 +11,7 @@ use domain::{
 };
 use platform::{
     event_loop::Next,
+    focus::WayBack,
     preferences::Preferences,
     screens::{pointer, work_area},
 };
@@ -19,6 +20,8 @@ use ui::{
     painter::Studio,
     panel::{Kit, Panel, PanelEvent, Stand, View},
 };
+
+use crate::placing;
 
 /// The window starts at least this small, so that people see it grow.
 const GROWS_FROM: f32 = 0.9;
@@ -32,6 +35,7 @@ pub struct EditorWindow {
     ground: (Scale, PxSize),
     /// Where the pointer was seen last.
     pointer: PxPoint,
+    way_back: WayBack,
 }
 
 impl EditorWindow {
@@ -43,6 +47,7 @@ impl EditorWindow {
         density: f32,
         home: Home,
         from: Option<PxRect>,
+        way_back: WayBack,
     ) -> Result<Self, PortError> {
         let near = from.map_or_else(pointer, PxRect::middle);
         let (free, scale) = work_area(near).ok_or(PortError::BadPicture)?;
@@ -69,7 +74,13 @@ impl EditorWindow {
             kit,
             ground: (scale, free.size()),
             pointer: PxPoint::default(),
+            way_back,
         })
+    }
+
+    /// Where the keyboard goes when the window closes. Nowhere at the second call.
+    pub fn take_way_back(&mut self) -> WayBack {
+        std::mem::take(&mut self.way_back)
     }
 
     /// Where a button of the window is.
@@ -172,10 +183,7 @@ impl EditorWindow {
 
     /// Comes back into sight if its monitor is gone.
     pub fn screens_changed(&mut self) {
-        let place = self.panel.place();
-        if let Some((free, _)) = work_area(place.middle()) {
-            self.panel.move_to(place.kept_in(free).origin());
-        }
+        placing::bring_in(&mut self.panel);
         // Only on the screen where it stays does it learn how large everything is there.
         self.panel.settle();
         self.settle();
@@ -197,7 +205,6 @@ impl EditorWindow {
         self.ground = ground;
         self.panel.view.arrange(ground.0, ground.1, &studio);
         let place = self.panel.place().kept_in(free);
-        // A failed look leaves the old one, which the next change replaces.
         let _ = self.panel.reshape(place.origin());
     }
 
@@ -254,6 +261,10 @@ impl EditorWindow {
                 }
                 (Change::Nothing, None)
             }
+            PanelEvent::Left => {
+                self.way_back.left();
+                (Change::Nothing, None)
+            }
             _ => (Change::Nothing, None),
         }
     }
@@ -281,7 +292,7 @@ impl EditorWindow {
 
     /// Draws the editor again as it is now.
     fn show(&mut self, was_asking: bool) {
-        // A failed redraw leaves the old look; the next change tries again.
+        // A failed redraw leaves the old look, and the panel tries again by itself.
         let _ = if self.panel.view.needs_dress() {
             self.panel.redress()
         } else {
@@ -293,14 +304,14 @@ impl EditorWindow {
         self.panel.set_cursor(self.panel.view.cursor(self.pointer));
     }
 
-    pub fn tick(&mut self, now: Instant) -> Result<Next, PortError> {
+    pub fn tick(&mut self, now: Instant) -> Next {
         let calm = self.kit.preferences.calm;
         let is_active = self.panel.is_active();
         let (looks_new, next) = self.panel.view.step(now, calm, is_active);
         if looks_new {
             self.show(self.is_asking());
         }
-        Ok(next.sooner(self.panel.tick(now)?))
+        next.sooner(self.panel.tick(now))
     }
 }
 
