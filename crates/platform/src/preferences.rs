@@ -4,6 +4,7 @@ use std::{mem::size_of, time::Duration};
 
 use windows::{
     Win32::{
+        Graphics::Gdi::{COLOR_WINDOW, GetSysColor},
         System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
@@ -35,13 +36,19 @@ impl Preferences {
         ask(SPI_GETCLIENTAREAANIMATION, 0, &mut animations);
         let size = contrast.cbSize;
         ask(SPI_GETHIGHCONTRAST, size, &mut contrast);
+        let high_contrast = contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
         Self {
-            dark: dword(
-                w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-                w!("AppsUseLightTheme"),
-            ) == Some(0),
+            // The contrast themes come with colours of their own and leave the other switch alone.
+            dark: if high_contrast {
+                windows_are_dark()
+            } else {
+                dword(
+                    w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+                    w!("AppsUseLightTheme"),
+                ) == Some(0)
+            },
             calm: !animations.as_bool(),
-            high_contrast: contrast.dwFlags.contains(HCF_HIGHCONTRASTON),
+            high_contrast,
         }
     }
 }
@@ -52,6 +59,18 @@ pub fn print_screen_opens_snipping_tool() -> bool {
         w!(r"Control Panel\Keyboard"),
         w!("PrintScreenKeyForSnippingEnabled"),
     ) != Some(0)
+}
+
+fn windows_are_dark() -> bool {
+    // SAFETY: takes a number and gives one back.
+    let colour = unsafe { GetSysColor(COLOR_WINDOW) };
+    is_dark(colour)
+}
+
+/// `colour` is as Windows writes it: red in the lowest byte, blue in the third.
+fn is_dark(colour: u32) -> bool {
+    let [red, green, blue, _] = colour.to_le_bytes().map(u32::from);
+    299 * red + 587 * green + 114 * blue < 1000 * 128
 }
 
 /// The second press of a double click comes within this time.
@@ -89,4 +108,22 @@ fn dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     }
     .is_ok()
     .then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_contrast_themes_of_windows_are_told_apart() {
+        // Aquatic, Dusk and Night sky have dark windows, and Desert has light ones.
+        for (colour, dark) in [
+            (0x20_20_20, true),
+            (0x36_32_2D, true),
+            (0, true),
+            (0xEF_FA_FF, false),
+        ] {
+            assert_eq!(is_dark(colour), dark, "{colour:06x}");
+        }
+    }
 }
