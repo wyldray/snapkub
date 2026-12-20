@@ -17,6 +17,9 @@ pub const CLOSE: &str = "M17.5 6.5l-11 11M6.5 6.5l11 11";
 pub const EDIT: &str = "M4.5 19.5l1-4.3L16 4.8a2.3 2.3 0 0 1 3.3 3.3L8.8 18.5z";
 pub const PIN: &str = "M9 4h6l-.8 6 3.3 3.8h-11L9.8 10zM12 13.8V20.5";
 pub const SAVE: &str = "M12 4v11M7.5 10.8L12 15.3l4.5-4.5M5 19.8h14";
+/// A page that goes on below.
+pub const LONG: &str =
+    "M6 14V5.5A1.5 1.5 0 0 1 7.5 4h9A1.5 1.5 0 0 1 18 5.5V14M12 8.5v11.5M7.8 16l4.2 4.2 4.2-4.2";
 pub const DOWN: &str = "M6 9.5l6 6 6-6";
 pub const TICK: &str = "M5 12.5l4.5 4.5L19.5 7";
 pub const READ: &str = "M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8M4 16v1.5A2.5 2.5 0 0 0 6.5 20H8M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8M16 20h1.5a2.5 2.5 0 0 0 2.5-2.5V16M8.5 9h7M12 9v6.5";

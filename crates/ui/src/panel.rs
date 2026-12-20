@@ -16,9 +16,11 @@ use domain::{
     picture::Picture,
 };
 use platform::{
-    clipboard::words, dib::Dib, event_loop::Next, focus, preferences::Preferences,
-    session_end::Objection,
+    clipboard::words, dib::Dib, event_loop::Next, focus, hotkey::BorrowedKeys,
+    preferences::Preferences, session_end::Objection,
 };
+
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 
 pub use crate::{
     face::{Face, Stage, Touch},
@@ -231,6 +233,8 @@ pub enum Keyboard {
     /// It comes up quietly, so people can go on with what they were doing.
     WhenClicked,
     Never,
+    /// Never either, but Enter and Esc come here from every program: Enter presses the main button.
+    EnterAndEsc,
 }
 
 /// Where a panel goes and how it behaves there.
@@ -304,6 +308,8 @@ pub struct Panel<V: View> {
     pub view: V,
     kit: Kit,
     tip: Option<Tip>,
+    /// Goes before the window it belongs to.
+    keys: Option<BorrowedKeys>,
     // Lies on the shadow, so it has to go first.
     layer: Layer,
     shade: Layer,
@@ -383,7 +389,7 @@ impl<V: View> Panel<V> {
         behind: &[u32],
         owner: Option<&Layer>,
     ) -> Result<Self, PortError> {
-        let quiet = stand.keyboard == Keyboard::Never;
+        let quiet = matches!(stand.keyboard, Keyboard::Never | Keyboard::EnterAndEsc);
         let place = place_of(&view, &stand);
         let studio = kit.studio()?;
         let face = Face::new(&studio, &view, kit.theme(), stand.scale, behind)?;
@@ -408,6 +414,7 @@ impl<V: View> Panel<V> {
             view,
             kit,
             tip: None,
+            keys: None,
             layer,
             shade,
             inbox,
@@ -438,8 +445,13 @@ impl<V: View> Panel<V> {
         panel.speak();
         panel.shade.reveal();
         panel.layer.reveal();
-        if stand.keyboard == Keyboard::AtOnce {
-            panel.raise();
+        match stand.keyboard {
+            Keyboard::AtOnce => panel.raise(),
+            Keyboard::EnterAndEsc => {
+                let keys = [VK_RETURN, VK_ESCAPE];
+                panel.keys = Some(BorrowedKeys::new(panel.layer.handle(), &keys));
+            }
+            Keyboard::WhenClicked | Keyboard::Never => {}
         }
         Ok(panel)
     }
@@ -504,6 +516,7 @@ impl<V: View> Panel<V> {
     pub fn close(&mut self) {
         if !self.is_closing() {
             self.tip = None;
+            self.keys = None;
             self.phase = Phase::Closing(Instant::now());
             // Without animations there is no other frame to say it in.
             self.speak();
@@ -969,6 +982,10 @@ impl<V: View> Panel<V> {
                 self.steer_focus(*way)
             }
             ENTER | SPACE if key.repeat => None,
+            ENTER if self.keys.is_some() => {
+                let controls = self.view.controls();
+                self.chosen(controls.iter().position(|c| c.kind == Kind::Main)?)
+            }
             ENTER | SPACE => self.chosen(self.touch.focus?),
             ESC => Some(PanelEvent::Dismissed),
             _ => Some(PanelEvent::Key(key)),

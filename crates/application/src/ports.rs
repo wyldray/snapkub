@@ -3,7 +3,7 @@
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use domain::{
-    geometry::{PxRect, PxSize, Scale},
+    geometry::{PxPoint, PxRect, PxSize, Scale},
     hotkey::Hotkey,
     picture::{Picture, PictureError},
     picture_set::PictureId,
@@ -49,6 +49,18 @@ pub trait WindowFinder {
     /// Visible windows of other programs, front to back.
     fn windows(&self) -> Vec<PxRect>;
 }
+
+/// The wheel of the mouse, turned in the place of people.
+pub trait Wheel {
+    fn pointer(&self) -> PxPoint;
+    fn put_pointer(&self, at: PxPoint);
+    /// Turns it where the pointer is. `WHEEL_NOTCH` is one notch, and less than zero goes down. `false`
+    /// when nothing was turned, because what lies there is not for scrolling.
+    fn turn(&self, by: i32) -> bool;
+}
+
+/// What programs get to hear for one notch.
+pub const WHEEL_NOTCH: i32 = 120;
 
 pub trait PictureCodec {
     fn encode(&self, picture: &Picture) -> Result<Arc<[u8]>, PortError>;

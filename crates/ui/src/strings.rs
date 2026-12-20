@@ -18,6 +18,7 @@ pub mod keys {
 
 pub mod menu {
     pub const CAPTURE: &str = "แคปจอ";
+    pub const LONG: &str = "แคปแบบเลื่อน";
     pub const LATEST: &str = "เปิดภาพล่าสุด";
     pub const SETTINGS: &str = "ตั้งค่า";
     pub const QUIT: &str = "ปิด SnapKub";
@@ -393,7 +394,33 @@ pub mod text {
     }
 }
 
+/// While something is scrolled and taken as one long picture.
+pub mod long {
+    pub const TITLE: &str = "แคปแบบเลื่อน";
+    pub const ROLLING: &str = "กำลังเลื่อนให้";
+    pub const PAUSED: &str = "หยุดรออยู่";
+    pub const COME_BACK: &str = "ย้ายเมาส์เข้ามาในกรอบเพื่อไปต่อ";
+    pub const BY_HAND: &str = "เลื่อนหน้าจอเองได้เลย";
+    pub const END_BY_HAND: &str = "ครบแล้วกดเสร็จ";
+    pub const BEHIND: &str = "เลื่อนเร็วไป";
+    pub const GO_BACK: &str = "เลื่อนกลับขึ้นนิดนึง";
+    pub const DONE: &str = "เสร็จ";
+    pub const DONE_TIP: &str = "เอาเท่าที่ได้ตอนนี้ (Enter)";
+    pub const CANCEL: &str = "ยกเลิก";
+    pub const CANCEL_TIP: &str = "ยกเลิก (Esc)";
+
+    pub fn height(rows: i32) -> String {
+        let (thousands, rest) = (rows / 1000, rows % 1000);
+        if thousands > 0 {
+            format!("ยาว {thousands},{rest:03} px")
+        } else {
+            format!("ยาว {rest} px")
+        }
+    }
+}
+
 pub mod notice {
+    pub const LONG_FULL: &str = "ภาพยาวเท่าที่ทำได้แล้ว ส่วนที่เหลือแคปต่อเป็นอีกภาพได้เลย";
     pub const CAPTURE_FAILED: &str = "แคปจอไม่ได้ ลองกดอีกครั้ง";
     pub const SET_FULL: &str = "ชุดนี้ครบ 30 ภาพแล้ว ภาพนี้คัดลอกแยกให้ จบชุดนี้แล้วเริ่มชุดใหม่ได้เลย";
     pub const NOT_KEPT: &str = "เก็บภาพนี้เข้าชุดไม่ได้ จึงคัดลอกแยกให้ ดูว่าที่ว่างในเครื่องเหลือพอไหม";
@@ -428,11 +455,18 @@ pub mod notice {
 
 pub mod overlay {
     /// What a capture screen is called.
-    pub const TITLE: &str = "เลือกส่วนที่จะแคป กด Enter เอาทั้งจอ กด Esc ยกเลิก";
+    pub const TITLE: &str = "เลือกส่วนที่จะแคป กด Enter เอาทั้งจอ กด Tab แคปแบบเลื่อน กด Esc ยกเลิก";
+    pub const LONG_TITLE: &str =
+        "แคปแบบเลื่อน เลือกส่วนที่เลื่อนได้ กด Enter เอาทั้งจอ กด Tab แคปปกติ กด Esc ยกเลิก";
     pub const DRAG: &str = "ลากเลือก";
+    pub const DRAG_LONG: &str = "ลากคลุมส่วนที่เลื่อนได้";
     pub const CLICK: &str = "คลิกเอาทั้งหน้าต่าง";
     pub const ENTER: &str = "Enter";
     pub const WHOLE: &str = "ทั้งจอ";
+    pub const TAB: &str = "Tab";
+    /// What Tab goes to.
+    pub const LONG: &str = "แคปแบบเลื่อน";
+    pub const SEEN: &str = "แคปปกติ";
     pub const ESC: &str = "Esc";
     pub const CANCEL: &str = "ยกเลิก";
     pub const SNIPPED: &str = "ฉับ";

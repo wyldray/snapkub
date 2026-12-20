@@ -3,7 +3,7 @@
 use std::mem::size_of;
 
 use application::ports::WindowFinder;
-use domain::geometry::PxRect;
+use domain::geometry::{PxPoint, PxRect};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT},
@@ -19,7 +19,7 @@ use windows::{
     core::BOOL,
 };
 
-use crate::screens::rect;
+use crate::{focus, screens::rect};
 
 pub struct Desktop;
 
@@ -30,18 +30,34 @@ const BACKGROUND: [&str; 2] = ["Progman", "WorkerW"];
 
 impl WindowFinder for Desktop {
     fn windows(&self) -> Vec<PxRect> {
-        extern "system" fn each(w: HWND, list: LPARAM) -> BOOL {
-            // SAFETY: `list` is the vector below, alive and not otherwise used during the call.
-            let list = unsafe { &mut *(list.0 as *mut Vec<PxRect>) };
-            list.extend(visible_bounds(w));
-            BOOL::from(list.len() < MOST_WINDOWS)
-        }
-        let mut list: Vec<PxRect> = Vec::new();
-        // SAFETY: the callback only runs inside this call. Stopping early reports an error we expect.
-        unsafe {
-            let _ = EnumWindows(Some(each), LPARAM(&raw mut list as isize));
-        }
-        list
+        all().into_iter().map(|(_, place)| place).collect()
+    }
+}
+
+type Found = Vec<(HWND, PxRect)>;
+
+/// The one in front comes first.
+fn all() -> Found {
+    extern "system" fn each(w: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the vector below, alive and not otherwise used during the call.
+        let list = unsafe { &mut *(list.0 as *mut Found) };
+        list.extend(visible_bounds(w).map(|place| (w, place)));
+        BOOL::from(list.len() < MOST_WINDOWS)
+    }
+    let mut list = Found::new();
+    // SAFETY: the callback only runs inside this call. Stopping early reports an error we expect.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&raw mut list as isize));
+    }
+    list
+}
+
+/// Brings the window at this spot to the front, so that nothing covers it and the wheel reaches it
+/// whatever people have set for windows that they do not work in. Windows of ours do not count, because
+/// nobody sees them in a picture.
+pub fn bring_forward(at: PxPoint) {
+    if let Some((window, _)) = all().into_iter().find(|(_, place)| place.contains(at)) {
+        focus::take(window);
     }
 }
 

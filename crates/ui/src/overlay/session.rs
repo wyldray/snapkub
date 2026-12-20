@@ -13,7 +13,7 @@ use application::{
 use domain::{geometry::PxPoint, picture::Picture};
 use platform::{event_loop::Next, host::Waker, screens};
 
-use super::{Overlay, OverlayEvent};
+use super::{Overlay, OverlayEvent, Take};
 use crate::panel::Kit;
 
 type Frozen = (usize, Result<Picture, PortError>);
@@ -33,6 +33,7 @@ impl Session {
         finder: &dyn WindowFinder,
         waker: Waker,
         eager_hints: bool,
+        take: Take,
     ) -> Result<Self, PortError> {
         let pointer = screens::pointer();
         let capture = Capture::start(&*kit.source, finder, pointer)?;
@@ -61,7 +62,7 @@ impl Session {
                 freeze();
             }
         }
-        let mut overlay = Overlay::new(kit, capture, eager_hints);
+        let mut overlay = Overlay::new(kit, capture, eager_hints, take);
         overlay.add(home, first)?;
         if waiting == 0 {
             overlay.take_focus();

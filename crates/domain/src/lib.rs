@@ -4,6 +4,7 @@
 pub mod document;
 pub mod geometry;
 pub mod hotkey;
+pub mod long_picture;
 pub mod motion;
 pub mod picture;
 pub mod picture_set;

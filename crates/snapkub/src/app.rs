@@ -34,13 +34,14 @@ use platform::{
     settings_store::JsonFile,
     shell,
     tray::TrayIcon,
+    wheel::Mouse,
     windows_finder::Desktop,
 };
 use ui::{
     badge::Disc,
     card, icons,
     menu::{Menu, MenuCommand},
-    overlay::{OverlayEvent, Session},
+    overlay::{OverlayEvent, Session, Take},
     painter::{Studio, Workshop},
     panel::{Keyboard, Kit, Panel, PanelEvent, Stand, View},
     strings::{self, notice},
@@ -49,6 +50,7 @@ use ui::{
 use crate::{
     asks::Ask,
     bench::{Bench, Cut},
+    long_window::{Ended, LongWindow, Part},
     placing,
     settings_window::{Opening, SettingsWindow, Wish},
 };
@@ -72,6 +74,8 @@ const TRAY_TRIES: u8 = 30;
 enum Start {
     Key,
     Button,
+    /// The one for long pictures.
+    LongButton,
 }
 
 /// Fields are dropped from top to bottom: windows first, the host last, because it still answers
@@ -83,6 +87,8 @@ pub struct App {
     bench: Bench,
     /// Last of the windows: what comes after the cut already lies on top of it.
     session: Option<Session>,
+    /// A part of the screen that is scrolled through.
+    long: Option<LongWindow>,
     /// The drawing tools, kept only while a window is open.
     workshop: Rc<Workshop>,
     tidy_at: Option<Instant>,
@@ -144,6 +150,7 @@ impl App {
                 kit,
             ),
             session: None,
+            long: None,
             tidy_at: Some(Instant::now()),
             is_quitting: false,
             tray_next: None,
@@ -196,6 +203,7 @@ impl App {
             .sooner(self.run_settings(now))
             .sooner(self.run_bench(now))
             .sooner(self.run_capture(now))
+            .sooner(self.run_long(now))
             .sooner(self.run_tray(now))
             .sooner(self.tidy(now));
         if self.is_quitting {
@@ -217,6 +225,7 @@ impl App {
             HostEvent::TrayLost => self.show_tray(TRAY_TRIES),
             HostEvent::ScreensChanged => {
                 self.session = None;
+                self.finish_long();
                 self.renew_tray_icon();
                 self.menu = None;
                 self.page = None;
@@ -249,6 +258,9 @@ impl App {
             && page.set_preferences(now).is_err()
         {
             self.page = None;
+        }
+        if let Some(long) = &mut self.long {
+            long.set_preferences(now);
         }
         self.bench.set_preferences(now);
     }
@@ -337,6 +349,7 @@ impl App {
     fn follow(&mut self, command: MenuCommand) {
         match command {
             MenuCommand::Capture => self.capture(Start::Button),
+            MenuCommand::Long => self.capture(Start::LongButton),
             MenuCommand::Settings => {
                 self.open_settings();
                 self.menu = None;
@@ -472,6 +485,10 @@ impl App {
         if self.is_choosing() {
             return;
         }
+        // The same key that began it also ends it.
+        if self.long.is_some() {
+            return self.finish_long();
+        }
         // The last cut may still be showing. Nobody has to wait for it.
         self.session = None;
         // Our own windows never show up in a picture, but they would lie above the frozen screen.
@@ -480,11 +497,15 @@ impl App {
         self.bench.make_room();
         let eager_hints = self.settings.tips_left > 0;
         let waker = self.host.waker();
-        match Session::start(self.kit(), &Desktop, waker, eager_hints) {
+        let take = match start {
+            Start::LongButton => Take::Long,
+            Start::Key | Start::Button => Take::Seen,
+        };
+        match Session::start(self.kit(), &Desktop, waker, eager_hints, take) {
             Ok(mut session) => {
                 self.settings.tips_left = self.settings.tips_left.saturating_sub(1);
                 self.owes_saving |= eager_hints;
-                if start == Start::Button {
+                if start != Start::Key {
                     session.overlay.expect_second_click();
                 }
                 self.session = Some(session);
@@ -503,7 +524,11 @@ impl App {
         };
         match session.turn(now) {
             Ok((Some(OverlayEvent::Chosen(area)), _)) => {
-                self.finish(area);
+                if session.overlay.take() == Take::Long {
+                    self.begin_long(area);
+                } else {
+                    self.finish(area);
+                }
                 // The bench has run in this turn already. The card and the flight that `finish`
                 // started get their first tick at the next frame.
                 return Next::Frame;
@@ -557,8 +582,66 @@ impl App {
         session.overlay.snip(area);
     }
 
+    /// The frozen screens go first, so that what lies behind them can move.
+    fn begin_long(&mut self, area: PxRect) {
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        let screens = session.overlay.capture.screens();
+        let middle = area.middle();
+        let home = screens.iter().find(|s| s.place.contains(middle));
+        let touched = screens.iter().filter(|s| s.place.intersect(area).is_some());
+        let part = Part {
+            area,
+            screen: touched.fold(PxRect::default(), |all, s| all.union(s.place)),
+            scale: home.map_or(Scale::ONE, |s| s.scale),
+        };
+        drop(session);
+        match LongWindow::open(self.kit(), part) {
+            Ok(long) => self.long = Some(long),
+            Err(_) => self.tray.tell(notice::CAPTURE_FAILED),
+        }
+    }
+
+    fn run_long(&mut self, now: Instant) -> Next {
+        let Some(long) = &mut self.long else {
+            return Next::Wait;
+        };
+        let (ended, next) = long.turn(now, &*self.source, &Mouse);
+        match ended {
+            None => return next,
+            Some(Ended::Cancelled) => self.long = None,
+            Some(Ended::Done) => self.finish_long(),
+            Some(Ended::Full) => {
+                self.finish_long();
+                self.tray.tell(notice::LONG_FULL);
+            }
+        }
+        Next::Frame
+    }
+
+    /// Takes what there is so far, the same way as any other picture.
+    fn finish_long(&mut self) {
+        let Some(long) = self.long.take() else {
+            return;
+        };
+        let (Ok(picture), part) = long.finish(&*self.source) else {
+            return self.tray.tell(notice::CAPTURE_FAILED);
+        };
+        let stand = placing::in_the_corner(card::SIZE, self.bench.text_place());
+        self.bench.receive(Cut {
+            picture,
+            area: part.area,
+            // It is longer than what people see there.
+            is_seen: false,
+            dpi: part.scale.dpi(),
+            card: stand.map(|stand| (card_stand(stand), None)),
+        });
+    }
+
     fn run_bench(&mut self, now: Instant) -> Next {
-        let (asks, next) = self.bench.turn(now, self.is_choosing());
+        let is_capturing = self.is_choosing() || self.long.is_some();
+        let (asks, next) = self.bench.turn(now, is_capturing);
         for ask in asks {
             match ask {
                 Ask::Capture => self.capture(Start::Button),
@@ -578,7 +661,10 @@ impl App {
     /// Once nothing moves, gives back everything that only windows need. What is drawn again later,
     /// such as a pin in another theme, starts the wait anew.
     fn tidy(&mut self, now: Instant) -> Next {
-        let looking = self.menu.is_some() || self.page.is_some() || self.session.is_some();
+        let looking = self.menu.is_some()
+            || self.page.is_some()
+            || self.session.is_some()
+            || self.long.is_some();
         if looking || !self.bench.is_resting() {
             self.tidy_at = Some(now + TIDY_AFTER);
             return Next::Wait;

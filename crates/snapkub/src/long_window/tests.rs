@@ -1,0 +1,163 @@
+use std::{
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use application::ports::{Screen, WHEEL_NOTCH};
+use domain::geometry::PxPoint;
+use platform::{
+    event_loop,
+    host::Host,
+    screens::Desk,
+    stage::{Actor, Stage},
+};
+use ui::painter::Workshop;
+
+use super::*;
+
+const ENTER: u16 = 0x0D;
+const ESC: u16 = 0x1B;
+const AREA: PxRect = PxRect::new(200, 150, 300, 240);
+/// How long the page is, and what one notch moves.
+const LENGTH: i32 = 900;
+const NOTCH: i32 = 60;
+
+/// A page that scrolls at once, and the pointer over it.
+#[derive(Default)]
+struct Page {
+    at: Mutex<(i32, PxPoint)>,
+}
+
+fn pixel(x: i32, y: i32) -> u32 {
+    0xFF00_0000 | (y as u32 * 1009 + x as u32 / 4).wrapping_mul(0x9E37_79B1) >> 8
+}
+
+impl ScreenSource for Page {
+    fn screens(&self) -> Result<Vec<Screen>, PortError> {
+        Desk.screens()
+    }
+
+    fn grab(&self, place: PxRect) -> Result<Picture, PortError> {
+        let top = self.at.lock().unwrap().0;
+        let rows = (0..place.h).flat_map(|y| (0..place.w).map(move |x| pixel(x, top + y)));
+        Ok(Picture::new(place.size(), rows.collect())?)
+    }
+}
+
+impl Wheel for Page {
+    fn pointer(&self) -> PxPoint {
+        self.at.lock().unwrap().1
+    }
+
+    fn put_pointer(&self, at: PxPoint) {
+        self.at.lock().unwrap().1 = at;
+    }
+
+    fn turn(&self, by: i32) -> bool {
+        let mut at = self.at.lock().unwrap();
+        at.0 = (at.0 - by * NOTCH / WHEEL_NOTCH).clamp(0, LENGTH - AREA.h);
+        true
+    }
+}
+
+struct Rig {
+    window: LongWindow,
+    page: Arc<Page>,
+    panel: Actor,
+    _host: Host,
+    _stage: Stage,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let stage = Stage::enter().unwrap();
+        let host = Host::new().unwrap();
+        let page = Arc::new(Page::default());
+        let kit = Kit {
+            workshop: Rc::new(Workshop::default()),
+            source: page.clone(),
+            preferences: Preferences {
+                calm: true,
+                ..Preferences::read()
+            },
+        };
+        let part = Part {
+            area: AREA,
+            screen: PxRect::new(0, 0, 1024, 768),
+            scale: Scale::ONE,
+        };
+        let window = LongWindow::open(kit, part).unwrap();
+        let panel = stage.standing_at(window.panel.place()).unwrap();
+        Self {
+            window,
+            page,
+            panel,
+            _host: host,
+            _stage: stage,
+        }
+    }
+
+    /// Lets it run for so long, or until it ends.
+    fn run(&mut self, time: Duration) -> Option<Ended> {
+        let end = Instant::now() + time;
+        let mut ended = None;
+        event_loop::run(|| {
+            let now = Instant::now();
+            let (over, next) = self.window.turn(now, &*self.page, &*self.page);
+            ended = over;
+            if over.is_some() || now >= end {
+                return Next::Quit;
+            }
+            next.sooner(Next::WaitFor(end - now))
+        });
+        ended
+    }
+
+    fn check(self, rows: std::ops::RangeInclusive<i32>) {
+        let (picture, part) = self.window.finish(&*self.page);
+        let picture = picture.unwrap();
+        assert_eq!(part.area, AREA);
+        assert!(rows.contains(&picture.size().h), "{:?}", picture.size());
+        for y in 0..picture.size().h {
+            let is_right = (0..).zip(picture.row(y)).all(|(x, p)| *p == pixel(x, y));
+            assert!(is_right, "row {y}");
+        }
+    }
+}
+
+#[test]
+fn a_page_is_taken_whole_without_a_hand_on_the_mouse() {
+    let mut rig = Rig::new();
+    let place = rig.window.panel.place();
+    assert_eq!(place.intersect(AREA), None);
+    assert_eq!(rig.run(Duration::from_secs(20)), Some(Ended::Done));
+    rig.check(LENGTH..=LENGTH);
+}
+
+#[test]
+fn enter_ends_it_with_what_is_there() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.run(Duration::from_millis(700)), None);
+    rig.panel.key(ENTER);
+    assert_eq!(rig.run(Duration::from_secs(1)), Some(Ended::Done));
+    rig.check(AREA.h..=LENGTH);
+}
+
+#[test]
+fn esc_gives_it_up() {
+    let mut rig = Rig::new();
+    rig.panel.key(ESC);
+    assert_eq!(rig.run(Duration::from_secs(1)), Some(Ended::Cancelled));
+}
+
+#[test]
+fn the_button_ends_it_before_anything_has_moved() {
+    let mut rig = Rig::new();
+    let place = rig.window.panel.place();
+    let size = long_panel::SIZE;
+    rig.panel
+        .click(PxPoint::new(place.w - 100, size.h as i32 / 2));
+    assert_eq!(rig.run(Duration::from_secs(1)), Some(Ended::Done));
+    rig.check(AREA.h..=AREA.h);
+}

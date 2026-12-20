@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use application::scroll_capture::Mode;
 use application::{ports::PictureCodec, shelf::Shelf};
 use domain::{
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
@@ -24,8 +25,9 @@ use domain::{
 use platform::{codec::PngCodec, dib::Dib};
 use ui::{
     card::{Card, Copied},
+    long_panel::LongPanel,
     menu::Menu,
-    overlay::still,
+    overlay::{Take, still},
     painter::{Align, Painter, Studio, Type},
     panel::{Face, Touch, View},
     pin::{Pinned, Strip},
@@ -305,16 +307,23 @@ fn overlay_shots(studio: &Studio, dir: &Path) {
         Picture::new(size, desk.argb().iter().map(|p| p | 0xff00_0000).collect()).unwrap();
     let hole = PxRect::new(126, 144, 924, 552);
     let stills = [
-        ("overlay", hole, Some(PxPoint::new(1049, 695))),
+        ("overlay", hole, Some(PxPoint::new(1049, 695)), Take::Seen),
+        (
+            "overlay-long",
+            hole,
+            Some(PxPoint::new(1049, 695)),
+            Take::Long,
+        ),
         (
             "overlay-full",
             PxRect::new(0, 0, 1920, 1080),
             Some(PxPoint::new(1800, 1000)),
+            Take::Seen,
         ),
-        ("overlay-snip", hole, None),
+        ("overlay-snip", hole, None, Take::Seen),
     ];
-    for (name, hole, pointer) in stills {
-        let out = still(studio, &picture, hole, pointer, scale).unwrap();
+    for (name, hole, pointer, take) in stills {
+        let out = still(studio, &picture, hole, pointer, scale, take).unwrap();
         let out = Picture::new(size, out).unwrap();
         fs::write(
             dir.join(format!("{name}.png")),
@@ -455,6 +464,16 @@ fn main() {
     };
     for (tail, dark) in [("", false), ("-dark", true)] {
         shot(&studio, dir, &format!("menu{tail}"), &menu, dark, 144, rest);
+        for (name, mode) in [
+            ("rolling", Mode::Rolling),
+            ("paused", Mode::Paused),
+            ("by-hand", Mode::ByHand),
+            ("behind", Mode::Behind),
+        ] {
+            let name = format!("long-{name}{tail}");
+            let panel = LongPanel { mode, height: 3240 };
+            shot(&studio, dir, &name, &panel, dark, 144, rest);
+        }
         shot(
             &studio,
             dir,

@@ -25,7 +25,7 @@ use platform::{event_loop::Next, focus, hotkey::BorrowedKeys, preferences::doubl
 use self::{
     base::{Dash, Look, Ring, changes},
     sheet::Sheet,
-    sprites::{Sprite, hint, lens, tag},
+    sprites::{Sign, Sprite, hint, lens, tag},
 };
 pub use self::{session::Session, still::still};
 use crate::{
@@ -50,6 +50,24 @@ pub enum OverlayEvent {
     Cancelled,
 }
 
+/// What happens with the choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// What is seen there.
+    Seen,
+    /// All that can be scrolled to.
+    Long,
+}
+
+impl Take {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Seen => words::TITLE,
+            Self::Long => words::LONG_TITLE,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     Choosing,
@@ -69,7 +87,7 @@ struct Piece<K> {
 #[derive(Clone, PartialEq)]
 struct TagShows {
     text: String,
-    blades: f32,
+    sign: Sign,
     hole: PxRect,
 }
 
@@ -91,6 +109,7 @@ pub struct Overlay {
     borrowed: Option<BorrowedKeys>,
     kit: Kit,
     pub capture: Capture,
+    take: Take,
     /// In the order of the capture's screens. Empty until that screen is frozen.
     sheets: Vec<Option<Sheet>>,
     /// What people did on any of the sheets, in order, in desk coordinates.
@@ -102,7 +121,7 @@ pub struct Overlay {
     painted: Option<Look>,
     tag: Option<Piece<TagShows>>,
     lens: Option<Lens>,
-    hint: Option<Piece<()>>,
+    hint: Option<Piece<Take>>,
     /// Show the hints from the start.
     eager_hints: bool,
     hint_change: Option<(bool, Instant)>,
@@ -115,7 +134,7 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn new(kit: Kit, capture: Capture, eager_hints: bool) -> Self {
+    pub fn new(kit: Kit, capture: Capture, eager_hints: bool, take: Take) -> Self {
         let now = Instant::now();
         Self {
             sheets: capture.screens().iter().map(|_| None).collect(),
@@ -123,6 +142,7 @@ impl Overlay {
             inputs: Rc::default(),
             kit,
             capture,
+            take,
             phase: Phase::Choosing,
             opened: now,
             hop: None,
@@ -150,7 +170,12 @@ impl Overlay {
         let Some(screen) = self.capture.screens().get(index).copied() else {
             return Ok(());
         };
-        let sheet = Sheet::new(screen, picture.clone(), self.inputs.clone())?;
+        let sheet = Sheet::new(
+            screen,
+            picture.clone(),
+            self.inputs.clone(),
+            self.take.title(),
+        )?;
         self.capture.add_shot(index, picture);
         if let Some(slot) = self.sheets.get_mut(index) {
             *slot = Some(sheet);
@@ -165,6 +190,10 @@ impl Overlay {
         self.took_focus = true;
         let home = self.home_of(self.capture.selection.pointer());
         self.borrowed = self.sheet(home).and_then(Sheet::take_focus);
+    }
+
+    pub fn take(&self) -> Take {
+        self.take
     }
 
     pub fn is_over(&self) -> bool {
@@ -224,6 +253,7 @@ impl Overlay {
     fn react(&mut self, input: Input) -> Option<OverlayEvent> {
         const ENTER: u16 = 0x0D;
         const ESC: u16 = 0x1B;
+        const TAB: u16 = 0x09;
         let selection = &mut self.capture.selection;
         match input {
             Input::Move(at) => {
@@ -251,6 +281,7 @@ impl Overlay {
             Input::Key(k) if k.code == ENTER && !k.repeat => {
                 return Some(OverlayEvent::Chosen(selection.whole_screen()));
             }
+            Input::Key(k) if k.code == TAB && !k.repeat => self.take_otherwise(),
             Input::Key(k) if k.code == ESC => return Some(OverlayEvent::Cancelled),
             Input::RightClick | Input::Deactivated | Input::Close | Input::SessionEnds => {
                 return Some(OverlayEvent::Cancelled);
@@ -263,6 +294,16 @@ impl Overlay {
             | Input::Asked(_) => {}
         }
         None
+    }
+
+    fn take_otherwise(&mut self) {
+        self.take = match self.take {
+            Take::Seen => Take::Long,
+            Take::Long => Take::Seen,
+        };
+        for sheet in self.sheets.iter().flatten() {
+            sheet.say(self.take.title());
+        }
     }
 
     /// Moves everything on and paints what changed.
@@ -377,13 +418,13 @@ impl Overlay {
                 let still = self.kit.preferences.calm;
                 TagShows {
                     text: words::SNIPPED.to_owned(),
-                    blades: if still { 0.0 } else { blade_angle(t.min(1.0)) },
+                    sign: Sign::Scissors(if still { 0.0 } else { blade_angle(t.min(1.0)) }),
                     hole,
                 }
             }
             _ => TagShows {
                 text: tag::size_text(hole),
-                blades: 0.0,
+                sign: Sign::of(self.take),
                 hole,
             },
         };
@@ -395,7 +436,7 @@ impl Overlay {
         let at = tag::place(hole, sheet.place, sheet.scale);
         let behind = sheet.behind(look, piece.sprite.glass_at(at));
         piece.sprite.renew(&*self.kit.studio()?, &behind, |p| {
-            tag::write(p, &shows.text, shows.blades);
+            tag::write(p, &shows.text, shows.sign);
         })?;
         piece.sprite.at = Some(at);
         piece.shows = Some(shows);
@@ -444,11 +485,12 @@ impl Overlay {
             return Ok(Next::Wait);
         };
         let rested = now.saturating_duration_since(self.moved_at);
-        let patient = self.eager_hints || rested >= REST;
+        // Few people take long pictures every day, so they see each time how it goes.
+        let patient = self.eager_hints || self.take == Take::Long || rested >= REST;
         let wanted = self.phase == Phase::Choosing
             && !selection.is_dragging()
             && patient
-            && !hint::is_near(selection.pointer(), sheet.place, sheet.scale);
+            && !hint::is_near(self.take, selection.pointer(), sheet.place, sheet.scale);
         if !wanted && self.hint.is_none() {
             return Ok(if patient {
                 Next::Wait
@@ -456,8 +498,13 @@ impl Overlay {
                 Next::WaitFor(REST.saturating_sub(rested))
             });
         }
-        let piece = fit(&mut self.hint, home, sheet.scale, damage, hint::new)?;
-        let at = hint::place(sheet.place, sheet.scale);
+        let take = self.take;
+        if let Some(old) = self.hint.take_if(|p| p.shows.is_some_and(|t| t != take)) {
+            damage.push(old.sprite.cover());
+        }
+        let make = |scale| hint::new(take, scale);
+        let piece = fit(&mut self.hint, home, sheet.scale, damage, make)?;
+        let at = hint::place(take, sheet.place, sheet.scale);
         let glass = piece.sprite.glass_at(at);
         let is_new = piece.shows.is_none();
         if is_new {
@@ -468,9 +515,9 @@ impl Overlay {
             let behind = sheet.behind(look, glass);
             piece
                 .sprite
-                .renew(&*self.kit.studio()?, &behind, hint::write)?;
+                .renew(&*self.kit.studio()?, &behind, |p| hint::write(p, take))?;
             piece.sprite.at = Some(at);
-            piece.shows = Some(());
+            piece.shows = Some(take);
             damage.push(piece.sprite.cover());
         }
         let (on, since) = match self.hint_change {

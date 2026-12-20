@@ -7,6 +7,7 @@ use domain::{
 };
 use platform::dib::Dib;
 
+use super::Take;
 use crate::{
     glass::{Glass, Pane},
     icons,
@@ -76,6 +77,23 @@ impl Sprite {
     }
 }
 
+/// What the tag shows in front of the size.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sign {
+    /// Open by that many degrees.
+    Scissors(f32),
+    Long,
+}
+
+impl Sign {
+    pub fn of(take: Take) -> Self {
+        match take {
+            Take::Seen => Self::Scissors(0.0),
+            Take::Long => Self::Long,
+        }
+    }
+}
+
 pub mod tag {
     use super::*;
 
@@ -109,11 +127,14 @@ pub mod tag {
         format!("{} × {}", hole.w, hole.h)
     }
 
-    /// `blades` opens the scissors by that many degrees.
-    pub fn write(p: &Painter, text: &str, blades: f32) {
+    pub fn write(p: &Painter, text: &str, sign: Sign) {
         let chip = DipRect::new(4.0, 4.0, 32.0, 32.0);
         p.fill(chip, corner::SMALL, SNAP);
-        icons::scissors(p, chip.inset(6.0), 2.6, blades, WHITE);
+        let icon = chip.inset(6.0);
+        match sign {
+            Sign::Scissors(blades) => icons::scissors(p, icon, 2.6, blades, WHITE),
+            Sign::Long => p.icon(icons::LONG, icons::VIEW, icon, 2.4, WHITE),
+        }
         let rest = DipRect::new(36.0, 0.0, SIZE.w - 44.0, SIZE.h);
         p.text(text, rest, Type::medium(16.0), Align::Centre, THEME.ink);
     }
@@ -212,35 +233,48 @@ pub mod lens {
 pub mod hint {
     use super::*;
 
-    pub const SIZE: DipSize = DipSize { w: 600.0, h: 46.0 };
+    const HEIGHT: f32 = 46.0;
     const TOP: f32 = 18.0;
     const KEY_HEIGHT: f32 = 24.0;
     /// It gives way when the pointer comes this close.
     const SHY: f32 = 28.0;
 
-    pub fn new(scale: Scale) -> Result<Sprite, PortError> {
-        Sprite::new(Glass::STRIP, THEME.panel, SIZE, scale)
+    fn size(take: Take) -> DipSize {
+        let w = match take {
+            Take::Seen => 740.0,
+            Take::Long => 800.0,
+        };
+        DipSize { w, h: HEIGHT }
     }
 
-    pub fn place(screen: PxRect, scale: Scale) -> PxPoint {
+    pub fn new(take: Take, scale: Scale) -> Result<Sprite, PortError> {
+        Sprite::new(Glass::STRIP, THEME.panel, size(take), scale)
+    }
+
+    pub fn place(take: Take, screen: PxRect, scale: Scale) -> PxPoint {
         PxPoint::new(
-            screen.x + (screen.w - scale.px(SIZE.w)) / 2,
+            screen.x + (screen.w - scale.px(size(take).w)) / 2,
             screen.y + scale.px(TOP),
         )
     }
 
-    pub fn is_near(pointer: PxPoint, screen: PxRect, scale: Scale) -> bool {
-        let at = place(screen, scale);
-        PxRect::new(at.x, at.y, scale.px(SIZE.w), scale.px(SIZE.h))
+    pub fn is_near(take: Take, pointer: PxPoint, screen: PxRect, scale: Scale) -> bool {
+        let (at, size) = (place(take, screen, scale), scale.size_px(size(take)));
+        PxRect::new(at.x, at.y, size.w, size.h)
             .grow(scale.px(SHY))
             .contains(pointer)
     }
 
-    pub fn write(p: &Painter) {
+    pub fn write(p: &Painter, take: Take) {
+        let (drag, other) = match take {
+            Take::Seen => (words::DRAG, words::LONG),
+            Take::Long => (words::DRAG_LONG, words::SEEN),
+        };
         let parts = [
-            (None, words::DRAG),
+            (None, drag),
             (None, words::CLICK),
             (Some(words::ENTER), words::WHOLE),
+            (Some(words::TAB), other),
             (Some(words::ESC), words::CANCEL),
         ];
         let (text, small) = (Type::regular(15.0), Type::regular(14.0));
@@ -249,21 +283,21 @@ pub mod hint {
             let gap = if key.is_some() { 8.0 } else { 0.0 };
             key_width(key) + gap + p.measure(word, text)
         });
-        let room = SIZE.w - 40.0 - widths.iter().sum::<f32>();
+        let room = size(take).w - 40.0 - widths.iter().sum::<f32>();
         let mut at = DipPoint { x: 20.0, y: 0.0 };
         for ((key, word), w) in parts.into_iter().zip(widths) {
             let mut x = at.x;
             if let Some(key) = key {
-                let top = (SIZE.h - KEY_HEIGHT) / 2.0;
+                let top = (HEIGHT - KEY_HEIGHT) / 2.0;
                 let cap = DipRect::new(x, top, key_width(Some(key)), KEY_HEIGHT);
                 p.fill(cap, corner::SMALL, WHITE);
                 p.outline(cap.inset(0.5), corner::SMALL - 0.5, 1.0, THEME.line);
                 p.text(key, cap, small, Align::Centre, DARK_INK);
                 x = cap.right() + 8.0;
             }
-            let r = DipRect::new(x, at.y, w, SIZE.h);
+            let r = DipRect::new(x, at.y, w, HEIGHT);
             p.text(word, r, text, Align::Left, THEME.ink);
-            at.x += w + room / 3.0;
+            at.x += w + room / 4.0;
         }
     }
 }

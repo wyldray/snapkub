@@ -100,6 +100,36 @@ pub fn bring_in<V: View>(panel: &mut Panel<V>) {
     }
 }
 
+/// Next to a part of the screen, or inside it at an edge when it leaves no room around it. Never under
+/// the pointer, which has work to do there.
+pub fn beside(area: PxRect, gap: i32, size: DipSize) -> Option<Stand> {
+    let (free, scale) = work_area(area.middle())?;
+    let place = beside_place(area.grow(gap), scale.size_px(size), free, pointer())?;
+    Some(Stand {
+        on_top: true,
+        ..Stand::new(place.origin(), scale)
+    })
+}
+
+fn beside_place(area: PxRect, size: PxSize, free: PxRect, pointer: PxPoint) -> Option<PxRect> {
+    let c = area.middle();
+    let (x, y) = (c.x - size.w / 2, c.y - size.h / 2);
+    let at = |x, y| PxRect::new(x, y, size.w, size.h).kept_in(free);
+    let around = [
+        at(x, area.bottom()),
+        at(x, area.y - size.h),
+        at(area.right(), y),
+        at(area.x - size.w, y),
+    ];
+    let inside = [
+        at(x, area.bottom() - size.h),
+        at(x, area.y),
+        at(area.x, area.y),
+    ];
+    let outside = around.into_iter().find(|p| p.intersect(area).is_none());
+    outside.or(inside.into_iter().find(|p| !p.contains(pointer)))
+}
+
 /// The screen of what has its lower right corner at `spot`: what the taskbar leaves of it, and its
 /// scale.
 pub fn screen_at(spot: PxPoint) -> Option<(PxRect, Scale)> {
@@ -181,6 +211,32 @@ mod tests {
             let place = PxRect::new(corner.x - size.w, corner.y - size.h, size.w, size.h);
             let place = place.kept_in(free);
             assert_eq!(place.intersect(free), Some(place), "{free:?}");
+        }
+    }
+
+    #[test]
+    fn what_stands_beside_an_area_covers_it_only_without_room_around() {
+        let free = PxRect::new(0, 0, 1920, 1040);
+        let size = PxSize::new(420, 76);
+        let cases = [
+            (PxRect::new(500, 200, 900, 600), Some((740, 800))),
+            (PxRect::new(500, 200, 900, 840), Some((740, 124))),
+            (PxRect::new(400, 0, 900, 1040), Some((1300, 482))),
+            (PxRect::new(900, 0, 1020, 1040), Some((480, 482))),
+        ];
+        for (area, corner) in cases {
+            let place = beside_place(area, size, free, area.middle()).unwrap();
+            assert_eq!(Some((place.x, place.y)), corner, "{area:?}");
+            assert_eq!(place.intersect(area), None);
+        }
+        for pointer in [
+            free.middle(),
+            PxPoint::new(960, 1000),
+            PxPoint::new(960, 20),
+        ] {
+            let place = beside_place(free, size, free, pointer).unwrap();
+            assert!(!place.contains(pointer) && !place.contains(free.middle()));
+            assert_eq!(place.intersect(free), Some(place));
         }
     }
 

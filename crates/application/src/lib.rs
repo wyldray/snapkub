@@ -8,6 +8,7 @@ pub mod edit;
 pub mod paste;
 pub mod pictures;
 pub mod ports;
+pub mod scroll_capture;
 pub mod set_offer;
 pub mod shelf;
 #[cfg(test)]

@@ -89,7 +89,7 @@ fn is_seen(window: HWND) -> bool {
     unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() }
 }
 
-fn is_ours(window: HWND) -> bool {
+pub(crate) fn is_ours(window: HWND) -> bool {
     let mut process = 0;
     // SAFETY: `process` outlives the call and stays 0 for a window that is gone.
     unsafe {

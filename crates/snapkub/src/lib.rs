@@ -8,6 +8,7 @@ mod board_window;
 mod card_window;
 mod easel;
 mod editor_window;
+mod long_window;
 mod pin_window;
 mod pins;
 mod placing;

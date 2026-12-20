@@ -1,3 +1,4 @@
+pub mod area_ring;
 pub mod badge;
 pub mod card;
 pub mod editor;
@@ -12,6 +13,7 @@ pub mod inbox;
 pub mod kit;
 pub mod layer;
 pub mod letters;
+pub mod long_panel;
 mod mark_icons;
 pub mod menu;
 pub mod overlay;

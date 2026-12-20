@@ -7,10 +7,10 @@ use domain::{
 };
 
 use super::{
-    LINE, SNIPPED_LINE,
+    LINE, SNIPPED_LINE, Take,
     base::{Look, Ring, compose},
     dash,
-    sprites::{hint, lens, tag},
+    sprites::{Sign, hint, lens, tag},
 };
 use crate::{painter::Studio, strings::overlay as words, surface::Surface};
 
@@ -21,6 +21,7 @@ pub fn still(
     hole: PxRect,
     pointer: Option<PxPoint>,
     scale: Scale,
+    take: Take,
 ) -> Result<Vec<u32>, PortError> {
     let place = PxRect::new(0, 0, picture.size().w, picture.size().h);
     let (line, dash) = match pointer {
@@ -39,9 +40,11 @@ pub fn still(
 
     let mut sprites = Vec::new();
     if pointer.is_some() {
-        let mut strip = hint::new(scale)?;
-        let at = hint::place(place, scale);
-        strip.renew(studio, &shown(strip.glass_at(at)), hint::write)?;
+        let mut strip = hint::new(take, scale)?;
+        let at = hint::place(take, place, scale);
+        strip.renew(studio, &shown(strip.glass_at(at)), |p| {
+            hint::write(p, take);
+        })?;
         strip.at = Some(at);
         sprites.push(strip);
     }
@@ -52,7 +55,7 @@ pub fn still(
         None => words::SNIPPED.to_owned(),
     };
     size.renew(studio, &shown(size.glass_at(at)), |p| {
-        tag::write(p, &text, 0.0);
+        tag::write(p, &text, Sign::of(take));
     })?;
     size.at = Some(at);
     sprites.push(size);

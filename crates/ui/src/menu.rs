@@ -14,6 +14,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuCommand {
     Capture,
+    Long,
     Latest,
     Settings,
     Quit,
@@ -39,7 +40,7 @@ impl View for Menu {
     fn size(&self) -> DipSize {
         DipSize {
             w: WIDTH,
-            h: 3.0 * PAD + MAIN_ROW + 3.0 * ROW,
+            h: 3.0 * PAD + MAIN_ROW + 4.0 * ROW,
         }
     }
 
@@ -52,13 +53,14 @@ impl View for Menu {
             } else {
                 Kind::Off
             },
-            ..Control::plain(MenuCommand::Latest, row(0.0))
+            ..Control::plain(MenuCommand::Latest, row(1.0))
         };
         vec![
             Control::main(MenuCommand::Capture, DipRect::new(PAD, PAD, w, MAIN_ROW)),
+            Control::plain(MenuCommand::Long, row(0.0)),
             latest,
-            Control::plain(MenuCommand::Settings, row(1.0)),
-            Control::plain(MenuCommand::Quit, row(2.0)),
+            Control::plain(MenuCommand::Settings, row(2.0)),
+            Control::plain(MenuCommand::Quit, row(3.0)),
         ]
     }
 
@@ -67,6 +69,7 @@ impl View for Menu {
     fn paint_control(&self, c: &Control<MenuCommand>, _: bool, p: &Painter, theme: &Theme) {
         let (icon, label) = match c.command {
             MenuCommand::Capture => return self.paint_capture(c.place, p),
+            MenuCommand::Long => (icons::LONG, words::LONG),
             MenuCommand::Latest => (icons::PICTURE, words::LATEST),
             MenuCommand::Settings => (icons::SLIDERS, words::SETTINGS),
             MenuCommand::Quit => (icons::POWER, words::QUIT),
@@ -85,6 +88,7 @@ impl View for Menu {
     fn spoken(&self, c: &Control<MenuCommand>) -> Spoken {
         match c.command {
             MenuCommand::Capture => Spoken::new(words::CAPTURE).key(&self.hotkey),
+            MenuCommand::Long => Spoken::new(words::LONG),
             MenuCommand::Latest => Spoken::new(words::LATEST),
             MenuCommand::Settings => Spoken::new(words::SETTINGS),
             MenuCommand::Quit => Spoken::new(words::QUIT),
@@ -128,7 +132,10 @@ mod tests {
                 has_latest,
             };
             let scene = assert_named(&menu, &format!("latest: {has_latest}"));
-            assert_eq!(names(&scene), ["แคปจอ", "เปิดภาพล่าสุด", "ตั้งค่า", "ปิด SnapKub"]);
+            assert_eq!(
+                names(&scene),
+                ["แคปจอ", "แคปแบบเลื่อน", "เปิดภาพล่าสุด", "ตั้งค่า", "ปิด SnapKub"]
+            );
             assert_eq!(named(&scene, "แคปจอ").shortcut, "PrtScn");
             // A button that is off still has its name, and says that nothing can be done with it.
             assert_eq!(named(&scene, "เปิดภาพล่าสุด").works, has_latest);

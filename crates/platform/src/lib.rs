@@ -30,5 +30,6 @@ pub mod shell;
 #[cfg(feature = "stage")]
 pub mod stage;
 pub mod tray;
+pub mod wheel;
 pub mod window;
 pub mod windows_finder;

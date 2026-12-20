@@ -37,7 +37,7 @@ use platform::{
 };
 use ui::{
     menu::Menu,
-    overlay::{OverlayEvent, Session},
+    overlay::{OverlayEvent, Session, Take},
     panel::{Kit, Panel, Stand, View},
     settings_page::{KeyState, SettingsPage},
 };
@@ -308,7 +308,8 @@ fn look(dir: &Path) {
         let pattern = Pattern::show(place);
         std::thread::sleep(Duration::from_millis(60));
         let start = Instant::now();
-        let mut session = Session::start(kit.clone(), &Desktop, host.waker(), true).unwrap();
+        let mut session =
+            Session::start(kit.clone(), &Desktop, host.waker(), true, Take::Seen).unwrap();
         let frozen = start.elapsed();
         session.turn(Instant::now()).unwrap();
         let shown = start.elapsed();
@@ -464,7 +465,8 @@ fn again(times: u32) {
         };
         let screens = Desk.screens().unwrap();
         let home = screens[n as usize % screens.len()].place;
-        let mut session = Session::start(kit.clone(), &Desktop, host.waker(), true).unwrap();
+        let mut session =
+            Session::start(kit.clone(), &Desktop, host.waker(), true, Take::Seen).unwrap();
         settle(&mut session, Duration::from_millis(200));
         most = most.max(mb());
         if n == 1 {

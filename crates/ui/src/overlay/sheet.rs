@@ -16,10 +16,11 @@ use windows::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, ReleaseDC,
             SetDIBitsToDevice, ValidateRect,
         },
+        UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_TAB},
         UI::WindowsAndMessaging::{
             GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SW_SHOWNOACTIVATE,
-            SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, WS_EX_LAYERED,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+            WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{HSTRING, PCWSTR},
@@ -31,7 +32,6 @@ use super::{
 };
 use crate::{
     inbox::{Cursor, Inbox, Queue},
-    strings,
     surface::Surface,
 };
 
@@ -53,11 +53,16 @@ pub struct Sheet {
 
 impl Sheet {
     /// Starts invisible; `fade_in` brings it up.
-    pub fn new(screen: Screen, picture: Picture, queue: Rc<Queue>) -> Result<Self, PortError> {
+    pub fn new(
+        screen: Screen,
+        picture: Picture,
+        queue: Rc<Queue>,
+        title: &str,
+    ) -> Result<Self, PortError> {
         let origin = screen.place.origin();
         let inbox = Rc::new(Inbox::sharing(queue, origin, Cursor::Cross, true));
         // Only the text of the window is needed while it is made.
-        let title = HSTRING::from(strings::overlay::TITLE);
+        let title = HSTRING::from(title);
         let window = Window::new(
             PCWSTR(title.as_ptr()),
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -101,7 +106,17 @@ impl Sheet {
         if focus::take(self.window.handle()) {
             return None;
         }
-        Some(BorrowedKeys::new(self.window.handle()))
+        let keys = [VK_RETURN, VK_ESCAPE, VK_TAB];
+        Some(BorrowedKeys::new(self.window.handle(), &keys))
+    }
+
+    /// What a screen reader reads out: what people can do here.
+    pub fn say(&self, words: &str) {
+        let words = HSTRING::from(words);
+        // SAFETY: the window is ours and copies the text.
+        unsafe {
+            let _ = SetWindowTextW(self.window.handle(), &words);
+        }
     }
 
     /// Has to be painted again because Windows lost some of it.

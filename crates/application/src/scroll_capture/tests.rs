@@ -1,0 +1,300 @@
+use std::sync::{Mutex, MutexGuard};
+
+use domain::geometry::{PxSize, Scale};
+
+use super::*;
+use crate::ports::Screen;
+
+const WHITE: u32 = 0xFFFF_FFFF;
+const AREA: PxRect = PxRect::new(40, 30, 300, 200);
+
+/// A page in a window, and how that window scrolls.
+#[derive(Clone, Copy)]
+struct Page {
+    length: i32,
+    title: i32,
+    /// Rows for one notch. Nothing scrolls without any.
+    notch: i32,
+    /// Hears whole notches only.
+    is_coarse: bool,
+    /// Something plays at the lower end.
+    film: i32,
+    /// Nothing above this hears the wheel.
+    bar: i32,
+}
+
+const PAGE: Page = Page {
+    length: 1500,
+    title: 20,
+    notch: 60,
+    is_coarse: false,
+    film: 0,
+    bar: 0,
+};
+
+/// Where the page is, where it glides to, and what else goes on.
+#[derive(Default)]
+struct State {
+    at: i32,
+    to: i32,
+    /// What is left of a notch.
+    rest: i32,
+    time: i32,
+    pointer: PxPoint,
+    turns: Vec<i32>,
+}
+
+struct Desk {
+    page: Page,
+    state: Mutex<State>,
+}
+
+/// One capture on a desk with its own clock.
+struct Try {
+    desk: Desk,
+    capture: ScrollCapture,
+    now: Instant,
+}
+
+fn noise(a: i32, b: i32) -> u32 {
+    let mut v = (a as u32).wrapping_mul(0x9E37_79B1) ^ (b as u32).wrapping_mul(0x85EB_CA77);
+    v = (v ^ (v >> 15)).wrapping_mul(0x2C1B_3C6D);
+    v ^ (v >> 13)
+}
+
+impl Page {
+    fn pixel(&self, x: i32, y: i32, time: i32) -> u32 {
+        if y >= self.length - self.film {
+            return noise(x / 3 + time * 97, y / 3) | 0xFF00_0000;
+        }
+        let is_gap = y % 16 > 9 || x % 8 > 5;
+        let is_ink = noise(x / 2 + 1000 * (y / 16), y % 16).is_multiple_of(3);
+        if is_ink && !is_gap {
+            0xFF00_0000
+        } else {
+            WHITE
+        }
+    }
+
+    fn end(&self) -> i32 {
+        self.length - (AREA.h - self.title)
+    }
+}
+
+impl Desk {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+}
+
+impl Try {
+    fn new(page: Page) -> Self {
+        let now = Instant::now();
+        let state = State {
+            pointer: PxPoint::new(AREA.right(), AREA.bottom()),
+            ..State::default()
+        };
+        Self {
+            desk: Desk {
+                page,
+                state: Mutex::new(state),
+            },
+            capture: ScrollCapture::new(AREA, now),
+            now,
+        }
+    }
+
+    fn look(&mut self) -> Option<End> {
+        self.now += LOOK_AGAIN;
+        let looked = self.capture.look(self.now, &self.desk, &self.desk);
+        looked.unwrap()
+    }
+
+    /// Looks until it ends by itself, or so many times.
+    fn run(&mut self, most: usize) -> Option<End> {
+        (0..most).find_map(|_| self.look())
+    }
+
+    fn scroll(&mut self, rows: i32) {
+        let end = self.desk.page.end();
+        let mut state = self.desk.state();
+        state.to = (state.to + rows).clamp(0, end);
+    }
+
+    /// It has the title and the first `rows` of the page.
+    fn check(self, rows: i32) {
+        let page = self.desk.page;
+        let picture = self.capture.finish().unwrap().unwrap();
+        assert_eq!(picture.size(), PxSize::new(AREA.w, rows + page.title));
+        for y in 0..rows.min(page.length - page.film) {
+            for (x, pixel) in (0..).zip(picture.row(y + page.title)) {
+                assert_eq!(*pixel, page.pixel(x, y, 0), "{x}, {y}");
+            }
+        }
+    }
+}
+
+impl ScreenSource for Desk {
+    fn screens(&self) -> Result<Vec<Screen>, PortError> {
+        Ok(vec![Screen {
+            place: PxRect::new(0, 0, 800, 600),
+            scale: Scale::ONE,
+        }])
+    }
+
+    /// Glides a third of the way with every look.
+    fn grab(&self, place: PxRect) -> Result<Picture, PortError> {
+        let (at, time) = {
+            let mut state = self.state();
+            let left = state.to - state.at;
+            state.at += if left.abs() < 4 { left } else { left / 3 };
+            state.time += 1;
+            (state.at, state.time)
+        };
+        let page = self.page;
+        let pixels = (0..place.w * place.h).map(|i| {
+            let (x, y) = (i % place.w, i / place.w);
+            if y < page.title {
+                return 0xFF33_66CC;
+            }
+            page.pixel(x, y - page.title + at, time)
+        });
+        Ok(Picture::new(place.size(), pixels.collect())?)
+    }
+}
+
+impl Wheel for Desk {
+    fn pointer(&self) -> PxPoint {
+        self.state().pointer
+    }
+
+    fn put_pointer(&self, at: PxPoint) {
+        self.state().pointer = at;
+    }
+
+    fn turn(&self, by: i32) -> bool {
+        let page = self.page;
+        let mut state = self.state();
+        state.turns.push(by);
+        if state.pointer.y < AREA.y + page.bar {
+            return true;
+        }
+        state.rest += by;
+        let unit = if page.is_coarse { WHEEL_NOTCH } else { 1 };
+        let turned = state.rest / unit * unit;
+        state.rest -= turned;
+        state.to = (state.to - turned * page.notch / WHEEL_NOTCH).clamp(0, page.end());
+        true
+    }
+}
+
+#[test]
+fn a_page_is_scrolled_to_its_end_and_comes_out_whole() {
+    let mut this = Try::new(PAGE);
+    assert_eq!(this.run(400), Some(End::Bottom));
+    assert_eq!(this.desk.state().pointer, AREA.middle());
+    // After the first notch it knows how far it may go.
+    assert_eq!(this.desk.state().turns[..2], [-120, -120]);
+    assert_eq!(this.capture.height(), PAGE.length + PAGE.title);
+    this.check(PAGE.length);
+}
+
+#[test]
+fn steps_get_as_long_as_the_view_allows() {
+    for (notch, is_coarse) in [
+        (9, false),
+        (9, true),
+        (60, true),
+        (130, false),
+        (500, false),
+    ] {
+        let page = Page {
+            notch,
+            is_coarse,
+            ..PAGE
+        };
+        let mut this = Try::new(page);
+        assert_eq!(this.run(900), Some(End::Bottom), "{notch}");
+        let turns = this.desk.state().turns.clone();
+        assert!(turns.len() < 40, "{notch}: {turns:?}");
+        this.check(PAGE.length);
+    }
+}
+
+#[test]
+fn something_that_plays_at_the_end_does_not_keep_it_going() {
+    let page = Page { film: 120, ..PAGE };
+    let mut this = Try::new(page);
+    assert_eq!(this.run(900), Some(End::Bottom));
+    this.check(PAGE.length);
+}
+
+#[test]
+fn it_waits_while_the_pointer_is_somewhere_else() {
+    let mut this = Try::new(PAGE);
+    this.run(30);
+    assert_eq!(this.capture.mode(), Mode::Rolling);
+    this.desk.state().pointer = PxPoint::new(700, 500);
+    this.run(30);
+    assert_eq!(this.capture.mode(), Mode::Paused);
+    let turns = this.desk.state().turns.len();
+    assert_eq!(this.run(50), None);
+    assert_eq!(this.desk.state().turns.len(), turns);
+    this.desk.state().pointer = AREA.middle();
+    assert_eq!(this.run(400), Some(End::Bottom));
+    this.check(PAGE.length);
+}
+
+#[test]
+fn the_pointer_stays_where_people_clicked() {
+    let mut this = Try::new(PAGE);
+    let there = PxPoint::new(AREA.x + 60, AREA.y + 90);
+    this.desk.state().pointer = there;
+    this.run(20);
+    assert_eq!(this.desk.state().pointer, there);
+}
+
+#[test]
+fn it_tries_the_middle_when_the_pointer_is_on_a_toolbar() {
+    let mut this = Try::new(Page { bar: 60, ..PAGE });
+    this.desk.state().pointer = PxPoint::new(AREA.x + 60, AREA.y + 40);
+    assert_eq!(this.run(400), Some(End::Bottom));
+    assert_eq!(this.desk.state().pointer, AREA.middle());
+    this.check(PAGE.length);
+}
+
+#[test]
+fn people_scroll_where_the_wheel_does_nothing() {
+    let mut this = Try::new(Page { notch: 0, ..PAGE });
+    assert_eq!(this.run(120), None);
+    assert_eq!(this.capture.mode(), Mode::ByHand);
+    let turns = this.desk.state().turns.len();
+    for _ in 0..5 {
+        this.scroll(70);
+        this.run(12);
+    }
+    // Back up a little, which changes nothing, and then too far.
+    this.scroll(-100);
+    this.run(12);
+    assert_eq!(this.capture.mode(), Mode::ByHand);
+    let end = this.desk.page.end();
+    this.scroll(end);
+    this.run(30);
+    assert_eq!(this.capture.mode(), Mode::Behind);
+    this.scroll(400 - end);
+    this.run(30);
+    assert_eq!(this.capture.mode(), Mode::ByHand);
+    assert_eq!(this.desk.state().turns.len(), turns);
+    // It glided past that spot, and what it showed on the way counts too.
+    let rows = this.capture.height() - PAGE.title;
+    assert!(rows >= 400 + AREA.h - PAGE.title);
+    this.check(rows);
+}
+
+#[test]
+fn an_early_end_gives_what_is_there() {
+    let mut this = Try::new(PAGE);
+    assert!(ScrollCapture::new(AREA, this.now).finish().is_none());
+    this.look();
+    this.check(AREA.h - PAGE.title);
+}
