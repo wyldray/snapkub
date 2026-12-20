@@ -14,6 +14,16 @@ use serde_json::{Value, json};
 /// A real file is far smaller; anything bigger is not ours.
 const LARGEST_FILE: u64 = 64 * 1024;
 
+/// The two files that the app writes in `profile_folder`: the settings, and the file that is written
+/// beside them and then renamed over them.
+pub const FILE_NAMES: [&str; 2] = ["settings.json", "settings.new"];
+
+/// The folder that holds the settings of the person who is signed in.
+pub fn profile_folder() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+    base.join("SnapKub")
+}
+
 pub struct JsonFile {
     path: PathBuf,
 }
@@ -24,8 +34,7 @@ impl JsonFile {
     }
 
     pub fn in_profile() -> Self {
-        let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-        Self::new(base.join("SnapKub").join("settings.json"))
+        Self::new(profile_folder().join(FILE_NAMES[0]))
     }
 
     fn read(&self) -> Option<Value> {

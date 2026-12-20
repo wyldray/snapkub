@@ -26,9 +26,13 @@ pub(crate) fn last_error(what: &'static str) -> PortError {
 
 /// The same for what the standard library did.
 pub(crate) fn told<T>(what: &'static str, result: io::Result<T>) -> Result<T, PortError> {
-    // The error's own text may name a file, so only its number goes on.
-    result.map_err(|e| PortError::System {
+    result.map_err(|e| from_io(what, &e))
+}
+
+/// Only the number of an error of the standard library goes on: its own text may name a file.
+pub(crate) fn from_io(what: &'static str, e: &io::Error) -> PortError {
+    PortError::System {
         what,
         code: e.raw_os_error().unwrap_or(-1),
-    })
+    }
 }

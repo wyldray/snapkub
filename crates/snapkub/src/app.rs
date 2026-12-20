@@ -152,7 +152,7 @@ impl App {
             preferences,
             source,
             store,
-            autostart: RunKey,
+            autostart: RunKey::of_this_program()?,
             tray: tray_icon(&host, &*workshop.studio()?)?,
             workshop,
             keys,

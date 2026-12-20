@@ -23,10 +23,7 @@ use windows::{
     Win32::{
         Foundation::{ERROR_CANCELLED, SYSTEMTIME},
         System::{
-            Com::{
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-            },
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
             SystemInformation::GetLocalTime,
         },
         UI::{
@@ -42,6 +39,7 @@ use windows::{
 };
 
 use crate::{
+    com::Com,
     error::{Step, told},
     host::Waker,
     pipe::{receive_png, send_png},
@@ -174,26 +172,6 @@ fn write(path: &Path, png: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&beside);
     }
     written
-}
-
-/// COM on this thread, until this is dropped.
-struct Com;
-
-impl Com {
-    fn start() -> Result<Self, PortError> {
-        // SAFETY: the matching end is in `Drop`, after everything that uses COM is gone.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
-            .ok()
-            .step("start COM")?;
-        Ok(Self)
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        // SAFETY: matches the successful start on the same thread.
-        unsafe { CoUninitialize() };
-    }
 }
 
 struct Dialog(IFileSaveDialog);
