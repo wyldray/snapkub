@@ -12,8 +12,8 @@ use domain::{
         Head, Icon, LineStyle, PicPoint, PicRect, Shape, Swatch,
     },
     geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
-    picture::{Picture, cut},
-    scaling::{magnified, scaled},
+    picture::Picture,
+    scaling::{magnified, scaled, scaled_rows},
 };
 
 use super::{
@@ -176,7 +176,7 @@ impl View for Editor {
     }
 
     fn rescale(&mut self, scale: Scale) {
-        self.scale = scale;
+        self.reshaped(|editor| editor.scale = scale);
     }
 
     fn dress(&self, stage: &mut Stage) {
@@ -185,7 +185,7 @@ impl View for Editor {
         let theme = stage.theme();
         // Whatever cannot be drawn is left out. The buttons still work.
         let _ = stage.paint(|p| paper(p, self.plan.all(), &theme));
-        stage.shadow(self.fit().sheet(), SHEET_SHADOW, self.plan.canvas());
+        stage.shadow(self.fit().seen(), SHEET_SHADOW, self.plan.canvas());
         let _ = stage.paint(|p| self.paint_name(p, &theme));
         let icons = self.out_icons();
         let all = self.plan.all();
@@ -211,11 +211,13 @@ impl View for Editor {
     }
 
     fn set_out(&self, stage: &mut Stage) {
+        self.lay_seen_rows(stage);
         self.lay_settling_sheet(stage);
     }
 
     fn paint(&self, p: &Painter, theme: &Theme) {
         self.paint_work(p, theme);
+        self.paint_scroll_bar(p, theme);
         self.paint_hint(p, theme);
         let style = Type::regular(15.0);
         if let Some(place) = self.size_place() {
@@ -621,66 +623,89 @@ impl Editor {
 
     // The picture
 
-    /// The picture as it is shown, on its backdrop but without marks.
-    fn sheet(&self) -> Result<Picture, PortError> {
+    /// The picture as it is shown, on its backdrop but without marks. Only the rows of the sheet that are
+    /// in `part`, which is as wide as the sheet.
+    pub(super) fn sheet(&self, part: PxRect) -> Result<Picture, PortError> {
         let (document, fit) = (self.document(), self.fit());
-        let (picture, crop) = (document.picture(), document.crop());
-        let kept = if crop.size() == picture.size() {
-            picture.clone()
-        } else {
-            let whole = PxRect::new(0, 0, picture.size().w, picture.size().h);
-            cut(crop, &[(whole, picture.clone())])?
-        };
-        let image = fit.image();
+        let (picture, crop, image) = (document.picture(), document.crop(), fit.image());
         let shown = if fit.zoom() > 1.0 {
+            let kept = scaled_rows(picture, crop, crop.size(), 0..crop.h)?;
             magnified(&kept, fit.zoom() as i32)?
         } else {
-            scaled(&kept, image.size())?
+            let rows = part.y - image.y..part.bottom() - image.y;
+            scaled_rows(picture, crop, image.size(), rows)?
         };
-        drop(kept);
         let Some(swatch) = document.background() else {
             return Ok(shown);
         };
-        let sheet = fit.sheet();
-        let mut pixels = vec![swatch.argb(); sheet.size().area().unwrap_or(0)];
-        let at = PxPoint::new(image.x - sheet.x, image.y - sheet.y);
+        let mut pixels = vec![swatch.argb(); part.size().area().unwrap_or(0)];
+        let at = PxPoint::new(image.x - part.x, (image.y - part.y).max(0));
         Surface {
             pixels: &mut pixels,
-            size: sheet.size(),
+            size: part.size(),
         }
         .lay_round(
             shown.argb(),
             shown.size(),
             at,
-            PxRect::new(0, 0, sheet.w, sheet.h),
-            BACKGROUND_CORNER * document.density() * fit.zoom(),
+            PxRect::new(0, 0, part.w, part.h),
+            self.corner(),
         );
-        Ok(Picture::new(sheet.size(), pixels)?)
+        Ok(Picture::new(part.size(), pixels)?)
+    }
+
+    /// The corners of the picture on a backdrop, in pixels of the window.
+    pub(super) fn corner(&self) -> f32 {
+        BACKGROUND_CORNER * self.document().density() * self.fit().zoom()
     }
 
     fn lay_sheet(&self, stage: &mut Stage) {
-        let place = self.fit().sheet();
+        let fit = self.fit();
         let room = self.plan.canvas();
         let edge = stage.theme().panel.edge;
-        let line = self.scale.rect_dip(place).inset(-0.5);
+        let line = self.scale.rect_dip(fit.seen()).inset(-0.5);
         let _ = stage.paint(|p| p.outline(line, 0.0, 1.0, edge));
-        // While it settles, `set_out` draws it.
+        // While it settles or is long, `set_out` draws it.
         if self.pop.is_none()
-            && let Ok(sheet) = self.sheet()
+            && !fit.is_long()
+            && let Ok(sheet) = self.sheet(fit.sheet())
         {
-            stage.picture(&sheet, place.origin(), room);
+            stage.picture(&sheet, fit.sheet().origin(), room);
         }
+    }
+
+    /// What people see of a long picture. Nothing else of it is ever scaled or copied.
+    fn lay_seen_rows(&self, stage: &mut Stage) {
+        let (fit, part) = (self.fit(), self.seen_rows());
+        if fit.is_long()
+            && let Ok(rows) = self.sheet(part)
+        {
+            let seen = self.scale.rect_dip(fit.seen());
+            stage.picture(&rows, part.origin(), seen);
+        }
+    }
+
+    /// The rows that have to be drawn so that people see the right ones. Corners are round where the
+    /// picture begins and ends, not where it goes out of sight, so those have to lie outside.
+    pub(super) fn seen_rows(&self) -> PxRect {
+        let fit = self.fit();
+        let beyond = match self.document().background() {
+            Some(_) => self.corner().ceil() as i32,
+            None => 0,
+        };
+        let part = fit.seen().grow(beyond).intersect(fit.sheet());
+        part.unwrap_or(fit.seen())
     }
 
     fn lay_settling_sheet(&self, stage: &mut Stage) {
         let Some(pop) = &self.pop else {
             return;
         };
+        let place = self.fit().sheet();
         let mut kept = pop.sheet.borrow_mut();
         if kept.is_none() {
-            *kept = self.sheet().ok();
+            *kept = self.sheet(place).ok();
         }
-        let place = self.fit().sheet();
         let grown = place.scaled_about(place.middle(), self.grown);
         if let Some(sheet) = &*kept
             && let Ok(sheet) = scaled(sheet, grown.size())
@@ -689,12 +714,17 @@ impl Editor {
         }
     }
 
+    /// Keeps `draw` off what is above and below a long picture, but for a rim as wide as `beyond`.
+    fn in_lane(&self, p: &Painter, beyond: f32, draw: impl FnOnce()) {
+        p.clipped(self.lane().inset(-beyond), draw);
+    }
+
     /// Everything on the picture that changes while people work.
     fn paint_work(&self, p: &Painter, theme: &Theme) {
         self.paint_marks(p);
         if self.fresh < 1.0 {
-            let sheet = self.scale.rect_dip(self.fit().sheet());
-            p.fill(sheet, 0.0, theme.mat.alpha(1.0 - self.fresh));
+            let seen = self.scale.rect_dip(self.fit().seen());
+            p.fill(seen, 0.0, theme.mat.alpha(1.0 - self.fresh));
         }
         match self.editing.cropping() {
             Some(kept) => self.paint_crop(kept, p),
@@ -711,10 +741,12 @@ impl Editor {
         let middle = self.scale.rect_dip(fit.sheet()).centre();
         let zoom = fit.zoom() / self.scale.factor();
         let but = self.writing.as_ref().and_then(|w| w.spot.mark);
-        p.turned(middle, self.grown, 0.0, || {
-            sheet::within(p, document, image, zoom, || {
-                let zero = self.on_window(PicPoint::new(0.0, 0.0));
-                p.placed(zero, zoom, || sheet::draw_marks(p, document, but));
+        self.in_lane(p, 0.0, || {
+            p.turned(middle, self.grown, 0.0, || {
+                sheet::within(p, document, image, zoom, || {
+                    let zero = self.on_window(PicPoint::new(0.0, 0.0));
+                    p.placed(zero, zoom, || sheet::draw_marks(p, document, but));
+                });
             });
         });
     }
@@ -742,15 +774,16 @@ impl Editor {
             .scale
             .rect_dip(self.scale.rect_px(self.box_on_window(kept)));
         let dark = Colour::rgb(0).alpha(DIM);
-        for r in [
+        let gone = [
             DipRect::new(all.x, all.y, all.w, kept.y - all.y),
             DipRect::new(all.x, kept.bottom(), all.w, all.bottom() - kept.bottom()),
             DipRect::new(all.x, kept.y, kept.x - all.x, kept.h),
             DipRect::new(kept.right(), kept.y, all.right() - kept.right(), kept.h),
-        ] {
-            p.fill(r, 0.0, dark);
-        }
-        p.dashes(kept, CROP_LINE, CROP_DASH, SNAP);
+        ];
+        self.in_lane(p, 0.0, || {
+            gone.iter().for_each(|r| p.fill(*r, 0.0, dark));
+        });
+        self.in_lane(p, CROP_LINE, || p.dashes(kept, CROP_LINE, CROP_DASH, SNAP));
     }
 
     /// Shows what can be taken hold of on a mark.
@@ -771,11 +804,15 @@ impl Editor {
                 other => other.outer_bounds(density),
             };
             let around = self.box_on_window(around).inset(-4.0);
-            p.outline(around, corner::SMALL, 3.0, WHITE);
-            p.outline(around, corner::SMALL, 1.5, SNAP);
+            self.in_lane(p, GRIP, || {
+                p.outline(around, corner::SMALL, 3.0, WHITE);
+                p.outline(around, corner::SMALL, 1.5, SNAP);
+            });
         }
-        for (_, at) in grips {
-            let at = self.on_window(at);
+        // What is out of sight cannot be taken hold of.
+        let lane = self.lane().inset(-1.0);
+        let grips = grips.iter().map(|(_, at)| self.on_window(*at));
+        for at in grips.filter(|at| lane.contains(*at)) {
             let half = GRIP / 2.0;
             let r = DipRect::new(at.x - half, at.y - half, GRIP, GRIP);
             p.fill(r.inset(-2.0), 4.0, SNAP);
@@ -874,7 +911,8 @@ impl Editor {
             ink: sheet::colour(colour),
         };
         let field = &writing.field;
-        field.paint(p, writing.place, writing.baseline, &look);
+        let baseline = writing.place.y + writing.above;
+        self.in_lane(p, 0.0, || field.paint(p, writing.place, baseline, &look));
     }
 }
 

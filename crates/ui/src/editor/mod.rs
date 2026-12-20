@@ -4,6 +4,7 @@
 mod font_list;
 mod icon_grid;
 mod line_menu;
+mod long;
 mod look;
 mod plan;
 mod popup;
@@ -41,6 +42,7 @@ use crate::{
 use font_list::FontList;
 use icon_grid::IconGrid;
 use line_menu::{LineMenu, Offer};
+use long::Travel;
 use plan::{Plan, Tray};
 use popup::{Answer, Popup};
 
@@ -197,7 +199,8 @@ struct Writing {
     before: String,
     field: TextField,
     place: DipRect,
-    baseline: f32,
+    /// How far above the foot of the words it reaches.
+    above: f32,
     /// Whether the caret was there when it was drawn last.
     caret: bool,
 }
@@ -214,7 +217,10 @@ struct Pop {
 /// What `dress` drew. When this changes it has to draw again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Dressed {
-    fit: Fit,
+    /// The place of the picture.
+    seen: PxRect,
+    /// Nothing for a long picture: its rows move, and `set_out` draws them.
+    sheet: Option<Fit>,
     background: Option<Swatch>,
     settles: bool,
     bar: Bar,
@@ -240,6 +246,9 @@ pub struct Editor {
     writing: Option<Writing>,
     /// What the pointer is at. Nothing where a press would do nothing.
     under: Option<Under>,
+    /// What the pointer did last, where, and whether Shift was down. A long picture moves under it.
+    last_hand: (Hand, PxPoint, bool),
+    travel: Travel,
     is_asking: bool,
     /// What is open above the bar.
     popup: Option<Popup>,
@@ -265,6 +274,8 @@ impl Editor {
             scale,
             writing: None,
             under: None,
+            last_hand: (Hand::Away, PxPoint::default(), false),
+            travel: Travel::default(),
             is_asking: false,
             popup: None,
             done: None,
@@ -304,9 +315,9 @@ impl Editor {
         sheet::finished(studio, self.document())
     }
 
-    /// Where the picture is on the window.
+    /// Where the picture is on the window, or what people see of a long one.
     pub fn sheet_place(&self) -> PxRect {
-        self.fit().sheet()
+        self.fit().seen()
     }
 
     pub fn is_asking(&self) -> bool {
@@ -340,8 +351,10 @@ impl Editor {
 
     /// The window stands on another screen now. Typing goes on.
     pub fn arrange(&mut self, scale: Scale, free: PxSize, studio: &Studio) {
-        self.scale = scale;
-        self.plan = Plan::new(self.document(), scale, free);
+        self.reshaped(|editor| {
+            editor.scale = scale;
+            editor.plan = Plan::new(editor.document(), scale, free);
+        });
         self.under = None;
         self.lay_field(studio);
         let tray = self.tray();
@@ -351,7 +364,8 @@ impl Editor {
     }
 
     fn fit(&self) -> Fit {
-        Fit::new(self.document(), self.scale.rect_px(self.plan.room()))
+        let room = self.scale.rect_px(self.plan.room());
+        Fit::new(self.document(), room).scrolled(self.scale.px(self.travel.at()))
     }
 
     fn bar(&self) -> Bar {
@@ -382,8 +396,10 @@ impl Editor {
     }
 
     fn look_of_dress(&self) -> Dressed {
+        let fit = self.fit();
         Dressed {
-            fit: self.fit(),
+            seen: fit.seen(),
+            sheet: (!fit.is_long()).then_some(fit),
             background: self.document().background(),
             settles: self.pop.is_some(),
             bar: self.bar(),
@@ -448,7 +464,7 @@ impl Editor {
             }
             EditorCommand::Browse => return Some(Want::Browse),
             EditorCommand::Backdrop => {
-                if self.editing.toggle_backdrop().is_err() {
+                if self.reshaped(|e| e.editing.toggle_backdrop()).is_err() {
                     return Some(Want::TooLarge);
                 }
                 self.pop(motion::BACKDROP, motion::BACKDROP_FROM_SCALE);
@@ -519,7 +535,10 @@ impl Editor {
         // People went on working, so they no longer want to leave.
         self.is_asking = false;
         match self.editing.place(picture) {
-            Ok(()) => None,
+            Ok(()) => {
+                self.reveal_picked();
+                None
+            }
             Err(DocumentError::TooManyPixels) => Some(Want::TooManyPictures),
             Err(_) => Some(Want::TooMany),
         }
@@ -639,6 +658,10 @@ impl Editor {
         if key.alt {
             return None;
         }
+        let is_plain = !key.ctrl && !key.shift;
+        if is_plain && self.popup.is_none() && self.scroll_by_key(key.code) {
+            return None;
+        }
         let command = match (key.ctrl, key.shift, key.code) {
             (true, false, Z) => EditorCommand::Undo,
             (true, false, Y) | (true, true, Z) => EditorCommand::Redo,
@@ -654,7 +677,7 @@ impl Editor {
             }
             (true, false, S) => EditorCommand::Save,
             (false, _, DELETE | BACKSPACE) => {
-                self.editing.delete();
+                self.reshaped(|editor| editor.editing.delete());
                 return None;
             }
             (false, false, code) => TOOL_KEYS.iter().find(|(key, _)| *key == code)?.1,
@@ -679,7 +702,7 @@ impl Editor {
     }
 
     fn step_back(&mut self, step: fn(&mut Editing) -> bool) {
-        if step(&mut self.editing) {
+        if self.reshaped(|editor| step(&mut editor.editing)) {
             self.stepped = Some(Instant::now());
             // The mark under the pointer may be gone.
             self.under = None;
@@ -701,13 +724,14 @@ impl Editor {
             Wish::Paste => Some(Want::PasteWords),
         };
         self.lay_field(studio);
+        self.reveal_field();
         want
     }
 
     /// The wheel turned by so many notches.
     pub fn turn_wheel(&mut self, notches: f32) -> Change {
         let Some(popup) = &mut self.popup else {
-            return Change::Nothing;
+            return self.scroll_by_wheel(notches);
         };
         if let Some(command) = popup.turn_wheel(notches) {
             self.use_line(command);
@@ -725,6 +749,7 @@ impl Editor {
             writing.field.insert(studio, words);
         }
         self.lay_field(studio);
+        self.reveal_field();
     }
 
     fn start_writing(&mut self, spot: Spot, studio: &Studio) {
@@ -744,10 +769,11 @@ impl Editor {
             before,
             field,
             place: DipRect::default(),
-            baseline: 0.0,
+            above: 0.0,
             caret: true,
         });
         self.lay_field(studio);
+        self.reveal_field();
     }
 
     /// As large as the text will be on the picture.
@@ -757,39 +783,57 @@ impl Editor {
         sheet::text_style(face, (px / self.scale.factor()).max(LEAST_TYPED))
     }
 
-    /// Puts the field where the text will be, and keeps all of it in sight.
+    /// Gives the field the size of its words, and puts it where the text will be.
     fn lay_field(&mut self, studio: &Studio) {
         let (style, fit) = (self.typed_style(studio), self.fit());
-        let (scale, canvas) = (self.scale, self.plan.canvas());
+        let room = self.plan.canvas().w - 2.0 * plan::EDGE;
+        let image = self.scale.rect_dip(fit.image());
         let Some(writing) = &mut self.writing else {
             return;
         };
         let field = &mut writing.field;
         field.set_style(studio, style);
-        let image = scale.rect_dip(fit.image());
-        let at = fit.to_screen(writing.spot.at);
-        let (x, y) = (at.x / scale.factor(), at.y / scale.factor());
-        let kept = |v: f32, least: f32, most: f32| v.min(most).max(least);
-        let room = canvas.w - 2.0 * plan::EDGE;
         let w = field
             .wanted_width(studio)
             .min(image.w.max(LEAST_FIELD))
             .min(room);
-        let (above, h) = (style.size * 1.25, style.size * 1.9);
+        field.fit_in(w);
+        writing.above = style.size * 1.25;
+        (writing.place.w, writing.place.h) = (w, style.size * 1.9);
+        self.seat_field();
+    }
+
+    /// Puts the field where the text will be, and keeps all of it in the window. On a long picture it
+    /// stays on the picture instead, and scrolls with it.
+    fn seat_field(&mut self) {
+        let (fit, scale, canvas) = (self.fit(), self.scale, self.plan.canvas());
+        let Some(writing) = &mut self.writing else {
+            return;
+        };
+        let image = scale.rect_dip(fit.image());
+        let at = fit.to_screen(writing.spot.at);
+        let (x, y) = (at.x / scale.factor(), at.y / scale.factor());
+        let kept = |v: f32, least: f32, most: f32| v.min(most).max(least);
+        let DipRect { w, h, .. } = writing.place;
         // First on the picture, as the text itself, then inside the window.
         let x = kept(
             x - text_field::PAD,
             image.x - text_field::PAD,
             image.right() + text_field::PAD - w,
         );
-        writing.place = DipRect::new(
-            kept(x, canvas.x + plan::EDGE, canvas.right() - plan::EDGE - w),
-            kept(y - above, canvas.y, canvas.bottom() - plan::EDGE - h),
-            w,
-            h,
-        );
-        writing.baseline = writing.place.y + above;
-        field.fit_in(w);
+        let (top, bottom) = if fit.is_long() {
+            (image.y, image.bottom())
+        } else {
+            (canvas.y, canvas.bottom() - plan::EDGE)
+        };
+        writing.place.x = kept(x, canvas.x + plan::EDGE, canvas.right() - plan::EDGE - w);
+        writing.place.y = kept(y - writing.above, top, bottom - h);
+    }
+
+    /// Whether the part of the field that people see is here.
+    fn is_on_field(&self, at: DipPoint) -> bool {
+        let is_on = |writing: &Writing| writing.place.contains(at);
+        self.lane().contains(at) && self.writing.as_ref().is_some_and(is_on)
     }
 
     /// Puts what people typed on the picture. Words that find no place there stay in the field.
@@ -813,10 +857,12 @@ impl Editor {
     /// different now.
     pub fn hand(&mut self, what: Hand, at: PxPoint, constrain: bool, studio: &Studio) -> Change {
         let held = self.held_mark();
+        self.last_hand = (what, at, constrain);
         match what {
             Hand::Away => self.under = None,
             Hand::Over => self.under = self.look_under(at),
             Hand::Down => self.press(at, constrain, studio),
+            Hand::Drag if self.travel.is_held() => self.drag_bar(at),
             Hand::Drag => {
                 let before = self.in_hand();
                 self.drag(at, constrain, studio);
@@ -828,6 +874,7 @@ impl Editor {
             }
             Hand::Lost => {
                 self.editing.call_off();
+                self.travel.let_go();
                 self.let_knob_go();
                 if let Some(writing) = &mut self.writing {
                     writing.field.let_go();
@@ -860,8 +907,10 @@ impl Editor {
             _ => return Change::Anything,
         };
         let place = self.box_on_window(place).inset(-look::GRIP);
-        let parts = [Some(place), also].into_iter().flatten();
-        Change::Parts(parts.map(|r| self.scale.rect_px(r)).collect())
+        let place = self.scale.rect_px(place);
+        let lane = self.scale.rect_px(self.lane().inset(-look::GRIP));
+        let parts = [place.intersect(lane), also.map(|r| self.scale.rect_px(r))];
+        Change::Parts(parts.into_iter().flatten().collect())
     }
 
     fn look_under(&self, at: PxPoint) -> Option<Under> {
@@ -883,6 +932,7 @@ impl Editor {
     fn is_on_bar(&self, at: PxPoint) -> bool {
         let at = self.scale.point_dip(at);
         match self.bar() {
+            _ if self.is_on_scroll_way(at) => true,
             Bar::Nothing => false,
             Bar::Pictures => self.plan.browse_bar().contains(at),
             Bar::Colours(tray) => self.plan.bar(tray).contains(at),
@@ -899,7 +949,9 @@ impl Editor {
             Tool::Text | Tool::Step | Tool::Icon | Tool::Picture => 0,
             _ => self.scale.px(BESIDE),
         };
-        self.fit().image().grow(beside).contains(at)
+        let fit = self.fit();
+        let image = fit.image().intersect(fit.seen());
+        image.is_some_and(|image| image.grow(beside).contains(at))
     }
 
     fn press(&mut self, at: PxPoint, shift: bool, studio: &Studio) {
@@ -912,9 +964,13 @@ impl Editor {
             }
             return;
         }
+        let p = self.scale.point_dip(at);
+        if self.is_on_scroll_way(p) {
+            return self.press_scroll_way(p);
+        }
+        let is_on_field = self.is_on_field(p);
         if let Some(writing) = &mut self.writing {
-            let p = self.scale.point_dip(at);
-            if writing.place.contains(p) {
+            if is_on_field {
                 writing.field.press(p.x - writing.place.x, shift);
             } else {
                 // A click beside the field ends the typing. It starts nothing new.
@@ -953,12 +1009,13 @@ impl Editor {
     }
 
     fn let_go(&mut self, studio: &Studio) {
+        self.travel.let_go();
         self.let_knob_go();
         if let Some(writing) = &mut self.writing {
             writing.field.let_go();
             return;
         }
-        match self.editing.release() {
+        match self.reshaped(|editor| editor.editing.release()) {
             Released::Nothing => {}
             Released::Cropped => self.pop(motion::CROPPED, motion::CROPPED_FROM_SCALE),
             Released::Write(spot) => self.start_writing(spot, studio),
@@ -970,8 +1027,8 @@ impl Editor {
         if self.popup.is_some() {
             return Cursor::Arrow;
         }
-        if let Some(writing) = &self.writing {
-            let is_on = writing.place.contains(self.scale.point_dip(at));
+        if self.is_writing() {
+            let is_on = self.is_on_field(self.scale.point_dip(at));
             return if is_on { Cursor::Text } else { Cursor::Arrow };
         }
         match self.under {
@@ -1003,6 +1060,9 @@ impl Editor {
     // Motion
 
     fn pop(&mut self, motion: Motion, from: f32) {
+        if self.fit().is_long() {
+            return;
+        }
         self.pop = Some(Pop {
             motion,
             from,
@@ -1017,6 +1077,12 @@ impl Editor {
     pub fn step(&mut self, now: Instant, calm: bool, is_active: bool) -> (bool, Next) {
         let mut changed = false;
         let mut next = Next::Wait;
+        if self.step_scroll(now, calm) {
+            changed = true;
+            if self.travel.is_moving() {
+                next = Next::Frame;
+            }
+        }
         let since = |start: Instant| now.saturating_duration_since(start);
         if let Some(pop) = &self.pop {
             let elapsed = since(pop.since);

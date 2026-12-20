@@ -27,6 +27,8 @@ const TOOLS_DRAWING: usize = 8;
 const SIDE: f32 = EDGE + BUTTON + 2.0 * TOOLS_PAD;
 /// Around the picture, for its shadow and for drags that begin beside it.
 const MARGIN: f32 = 24.0;
+/// Beside the picture, in its margin.
+const SCROLL_WAY: f32 = 18.0;
 /// Below the picture, for the colours.
 const BOTTOM: f32 = 80.0;
 const COLOURS: DipSize = DipSize { w: 276.0, h: 54.0 };
@@ -134,6 +136,14 @@ impl Plan {
     pub fn room(&self) -> DipRect {
         let (x, y) = (SIDE + MARGIN, TOOLS_TOP);
         DipRect::new(x, y, self.size.w - x - MARGIN, self.size.h - y - BOTTOM)
+    }
+
+    /// The way of the scroll bar of a long picture, as wide as what people can take hold of. It is at the
+    /// right edge, as high as the picture.
+    pub fn scroll_way(&self) -> DipRect {
+        let room = self.room();
+        let x = self.size.w - SCROLL_WAY;
+        DipRect::new(x, room.y, SCROLL_WAY, room.h)
     }
 
     // The header
