@@ -13,6 +13,7 @@ mod pins;
 mod placing;
 mod set_corner;
 mod settings_window;
+mod setup;
 mod texts;
 
 use std::{
@@ -27,6 +28,7 @@ use ocr::OpenThaiReader;
 use platform::{
     event_loop,
     host::greet_running_copy,
+    install::Places,
     instance::{OnlyOne, make_no_crash_reports, trust_only_windows_libraries},
     open, reading, save, shell,
 };
@@ -60,6 +62,17 @@ pub fn run(source: Arc<dyn ScreenSource>, name: &str) -> ExitCode {
     }
     if flag == reading::FLAG {
         return reading::run(&OpenThaiReader::default());
+    }
+    let program = std::env::current_exe().unwrap_or_default();
+    let after_flag = std::env::args_os().nth(2).unwrap_or_default();
+    if let Some(errand) = setup::errand(&program, &flag, &after_flag) {
+        return match Places::of_this_person() {
+            Ok(places) => setup::run(errand, places, source),
+            Err(_) => {
+                shell::alert(strings::APP, strings::setup::CANNOT_SHOW);
+                ExitCode::FAILURE
+            }
+        };
     }
     let Some(_only) = claim(name) else {
         return ExitCode::SUCCESS;

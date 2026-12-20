@@ -18,10 +18,10 @@
 //! itself, copies itself to a folder of its own in the temp folder and starts the copy with
 //! `FINISH_FLAG`. The copy waits for the installed file to be free, removes everything and ends.
 //!
-//! The copy cannot remove itself. Opening it with `FILE_FLAG_DELETE_ON_CLOSE` and letting it inherit
-//! that handle did not make Windows 11 (build 26300) delete it when it ended: it was still there,
-//! both when the copy was started with `Command` and with `CreateProcessW`. So the copy stays in the
-//! temp folder, and the next install or uninstall sweeps it (`sweep_leftovers`).
+//! Windows does not delete a program file while it runs, not even the copy's own. So the copy's file is
+//! opened to be deleted when the last handle to it closes, and that handle is handed on: the copy
+//! inherits it, and passes it to a small program of Windows that waits a moment longer than the copy
+//! (`leave_nothing_behind`). If that fails, the next install sweeps the copy (`sweep_leftovers`).
 
 use std::{
     ffi::{OsStr, OsString},
@@ -34,7 +34,7 @@ use std::{
         process::CommandExt,
     },
     path::{Component, Path, PathBuf, Prefix},
-    process::{Command, ExitCode, Stdio},
+    process::{Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -45,16 +45,18 @@ use windows::{
         Foundation::{
             ERROR_ACCESS_DENIED, ERROR_BAD_PATHNAME, ERROR_DIRECTORY, ERROR_FILE_TOO_LARGE,
             ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER,
-            ERROR_REPARSE_POINT_ENCOUNTERED, ERROR_SHARING_VIOLATION, HANDLE, WIN32_ERROR,
+            ERROR_REPARSE_POINT_ENCOUNTERED, ERROR_SHARING_VIOLATION, HANDLE, HANDLE_FLAG_INHERIT,
+            SetHandleInformation, WIN32_ERROR,
         },
         Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE, FILE_READ_ATTRIBUTES,
             FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
             WIN32_FIND_DATAW,
         },
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ},
-            Threading::{CREATE_BREAKAWAY_FROM_JOB, DETACHED_PROCESS},
+            Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, DETACHED_PROCESS},
         },
         UI::Shell::{
             FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserProgramFiles, IShellLinkW,
@@ -110,10 +112,6 @@ const HELPER_AGE: Duration = Duration::from_secs(10 * 60);
 /// How long the copy waits for the installed file to be free.
 const PATIENCE: Duration = Duration::from_secs(60);
 const WAIT_STEP: Duration = Duration::from_millis(100);
-
-const DONE: u8 = 0;
-const FAILED: u8 = 1;
-const IN_USE: u8 = 2;
 
 /// The values of our entry in Windows' list of programs.
 const ENTRY_NAMES: [&str; 10] = [
@@ -365,7 +363,10 @@ pub fn installed(places: &Places) -> Option<Installed> {
     }
     let version = registry::read_text(&places.uninstall_key, "DisplayVersion", LONGEST_VERSION + 1)
         .filter(|text| is_version(text))?;
-    let desktop_icon = Com::start().is_ok() && points_to(&places.desktop_shortcut(), &program);
+    // Has a name, because COM has to run until the shortcut has been read.
+    let com = Com::start();
+    let desktop_icon = com.is_ok() && points_to(&places.desktop_shortcut(), &program);
+    drop(com);
     Some(Installed {
         version,
         desktop_icon,
@@ -401,14 +402,26 @@ fn uninstall_with(
     Ok(Removal::Done)
 }
 
-/// The whole life of the process that `FINISH_FLAG` starts. `forgets_settings` is whether
-/// `FORGET_SETTINGS_FLAG` came after it.
-pub fn finish_uninstall(places: &Places, forgets_settings: bool) -> ExitCode {
-    ExitCode::from(match finish_after(places, forgets_settings, PATIENCE) {
-        Ok(()) => DONE,
-        Err(Problem::InUse) => IN_USE,
-        Err(Problem::Failed(_)) => FAILED,
-    })
+/// What the process is for that `FINISH_FLAG` starts. `forgets_settings` is whether
+/// `FORGET_SETTINGS_FLAG` came after it. It may take as long as `PATIENCE`.
+pub fn finish_uninstall(places: &Places, forgets_settings: bool) -> Result<(), Problem> {
+    finish_after(places, forgets_settings, PATIENCE)
+}
+
+/// The last thing that the process does that `FINISH_FLAG` starts. What it starts knows nothing about
+/// us. It only keeps the handles that it inherits, and with them goes the file of this process.
+pub fn leave_nothing_behind() {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
+    let folder = Path::new(&windows).join("System32");
+    // It waits for a signal that nobody sends, and gives up.
+    let _ = Command::new(folder.join("waitfor.exe"))
+        .args(["/t", "3", "SnapKubIsGone"])
+        .current_dir(&folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn();
 }
 
 fn finish_after(
@@ -883,6 +896,12 @@ fn hand_over(places: &Places, arguments: &[OsString]) -> Result<(), Problem> {
             return Err(refused("check our own file", ERROR_FILE_TOO_LARGE).into());
         }
         write_from(&copy, &mut source, size)?;
+        // Kept open until this process has ended. They go when nobody has them open any more.
+        for doomed in [&copy, &folder] {
+            if let Ok(handle) = open_to_delete(doomed) {
+                std::mem::forget(handle);
+            }
+        }
         let arguments: Vec<&OsStr> = arguments.iter().map(OsString::as_os_str).collect();
         told(
             "start the copy",
@@ -895,6 +914,22 @@ fn hand_over(places: &Places, arguments: &[OsString]) -> Result<(), Problem> {
         let _ = fs::remove_dir(&folder);
     }
     started
+}
+
+/// A handle that every program gets that is started from now on. When the last one of them closes it,
+/// the file goes, or the folder if it is empty.
+fn open_to_delete(path: &Path) -> io::Result<fs::File> {
+    let handle = fs::OpenOptions::new()
+        .access_mode(DELETE.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+        .custom_flags((FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_BACKUP_SEMANTICS).0)
+        .open(path)?;
+    // SAFETY: the handle is open.
+    unsafe {
+        let raw = HANDLE(handle.as_raw_handle());
+        SetHandleInformation(raw, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)?;
+    }
+    Ok(handle)
 }
 
 /// A program that goes on after this one ends, with nothing to do with this one's windows, input
@@ -1508,6 +1543,7 @@ mod tests {
         let (places, forgets) = places_of_the_parent();
         assert!(!runs_from(&places));
         finish_after(&places, forgets, Duration::from_secs(30)).unwrap();
+        leave_nothing_behind();
     }
 
     // Putting in
@@ -2195,8 +2231,7 @@ mod tests {
         assert!(!places.desktop_shortcut().exists());
         assert_eq!(run_value(&places), None);
 
-        // The copy itself stays in the temp folder, where the next run sweeps it, because Windows
-        // does not delete a program file that ran, even if it was opened to be deleted on close.
+        // The copy itself goes a moment later.
         let helper_folders = || {
             fs::read_dir(&places.scratch)
                 .unwrap()
@@ -2204,11 +2239,7 @@ mod tests {
                 .filter(|entry| is_helper_folder(&entry.file_name()))
                 .count()
         };
-        assert_eq!(helper_folders(), 1);
-        assert!(eventually(|| {
-            sweep_older_than(&places, Duration::ZERO);
-            helper_folders() == 0
-        }));
+        assert!(eventually(|| helper_folders() == 0));
     }
 
     #[test]

@@ -10,6 +10,7 @@ use windows::{
         Foundation::{GENERIC_ALL, HWND, LPARAM, RECT, WPARAM},
         System::{
             DataExchange::{CloseClipboard, OpenClipboard},
+            Registry::{HKEY_CURRENT_USER, RegDeleteTreeW},
             StationsAndDesktops::{
                 CreateDesktopW, CreateWindowStationW, DESKTOP_CONTROL_FLAGS, HDESK,
                 SetProcessWindowStation, SetThreadDesktop,
@@ -26,7 +27,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, w},
+    core::{BOOL, HSTRING, w},
 };
 
 use crate::{error::Step, focus::pretence};
@@ -40,6 +41,22 @@ const NO_STAGE: PortError = PortError::System {
     what: "build the stage",
     code: 0,
 };
+
+/// Where tests keep what they write into the registry.
+pub const TEST_KEYS: &str = r"Software\SnapKub-Test-";
+
+/// Takes away a key that a test made, with everything in it. Does nothing to any other key.
+pub fn forget_registry_key(key: &str) {
+    let is_of_a_test = key
+        .strip_prefix(TEST_KEYS)
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains('\\'));
+    if is_of_a_test {
+        // SAFETY: the text outlives the call.
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key));
+        }
+    }
+}
 
 /// Everything this thread opens meanwhile opens on the stage.
 pub struct Stage(#[expect(dead_code, reason = "held, not read")] MutexGuard<'static, ()>);

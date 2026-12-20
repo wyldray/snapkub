@@ -49,6 +49,76 @@ pub mod settings {
     }
 }
 
+/// The windows that put the app on the computer and take it away.
+pub mod setup {
+    pub const INSTALL_TITLE: &str = "ติดตั้ง SnapKub";
+    pub const UNINSTALL_TITLE: &str = "ถอน SnapKub";
+    /// What Windows shows about the app when people point at its icon.
+    pub const ABOUT: &str = "แคปหน้าจอ แก้ไข แล้ววางได้ทันที";
+    pub const ALREADY_OPEN: &str = "หน้าติดตั้งหรือหน้าถอน SnapKub เปิดอยู่แล้ว";
+    pub const CANNOT_SHOW: &str = "เปิดหน้าติดตั้งไม่ได้ ลองปิดแอปที่ไม่ได้ใช้ แล้วเปิดไฟล์นี้อีกครั้ง";
+
+    pub const WHERE: &str = "ติดตั้งให้เฉพาะบัญชีที่ใช้อยู่ ไว้ที่";
+    pub const SETTINGS_STAY: &str = "การตั้งค่าเดิมยังอยู่ครบ";
+    pub const REPAIRS: &str = "ติดตั้งซ้ำได้ ถ้า SnapKub เปิดไม่ขึ้นหรือไอคอนหาย";
+    pub const DESKTOP_ICON: &str = "ไอคอนบน Desktop";
+    pub const INSTALL: &str = "ติดตั้ง";
+    pub const UPDATE: &str = "อัปเดต";
+    pub const AGAIN: &str = "ติดตั้งอีกครั้ง";
+    pub const INSTALLING: &str = "กำลังติดตั้ง…";
+    pub const INSTALLED: &str = "ติดตั้งเสร็จแล้ว";
+    pub const OPEN_FROM_START: &str = "ครั้งต่อไปเปิดได้จากเมนู Start";
+    pub const OPEN_FROM_BOTH: &str = "ครั้งต่อไปเปิดได้จากเมนู Start หรือไอคอนบน Desktop";
+    pub const OPEN: &str = "เปิด SnapKub";
+    pub const CANNOT_OPEN: &str = "แต่เปิดให้ไม่ได้ ลองอีกครั้ง หรือเปิดจากเมนู Start";
+    pub const NOT_INSTALLED: &str = "ติดตั้งไม่ได้";
+    pub const NO_ROOM: &str = "ดูว่าที่ว่างในเครื่องเหลือพอไหม แล้วลองอีกครั้ง";
+
+    pub const STILL_OPEN: &str = "SnapKub ยังเปิดอยู่";
+    /// The app asks about work that is not kept. This goes on by itself after that.
+    pub const ANSWER_FIRST: &str = "ถ้า SnapKub ถามเรื่องภาพที่ยังไม่ได้เก็บ ตอบก่อน\nแล้วหน้านี้จะทำต่อให้เอง";
+    pub const CLOSE_APP: &str = "ปิด SnapKub";
+    pub const IN_USE: &str = "แอปอื่นใช้ไฟล์ของ SnapKub อยู่ ปิดแอปนั้นแล้วลองอีกครั้ง";
+    pub const TRY_AGAIN: &str = "ลองอีกครั้ง";
+
+    pub const REMOVES: &str = "ลบ SnapKub ออกจากเครื่องนี้";
+    pub const PICTURES_STAY: &str = "ภาพที่เซฟไว้ยังอยู่ครบ";
+    pub const FORGET: &str = "ลบการตั้งค่าด้วย";
+    pub const UNINSTALL: &str = "ถอนการติดตั้ง";
+    pub const REMOVING: &str = "กำลังถอน…";
+    pub const REMOVED: &str = "ถอน SnapKub แล้ว";
+    pub const COME_BACK: &str = "ถ้าอยากใช้อีก เปิดไฟล์ติดตั้งได้ทุกเมื่อ";
+    pub const FINISHED: &str = "เสร็จ";
+    pub const NOT_REMOVED: &str = "ถอนไม่ได้";
+    pub const RESTART_FIRST: &str = "ลองอีกครั้ง ถ้ายังไม่ได้ ให้ปิดแล้วเปิดเครื่องใหม่ก่อน";
+    pub const LEFT_OVER: &str = "ถอนแล้ว แต่ยังมีไฟล์เหลืออยู่";
+    pub const REMOVE_FOLDER: &str = "ลบโฟลเดอร์นี้เองได้เลย";
+
+    pub fn version(version: &str) -> String {
+        format!("เวอร์ชัน {version}")
+    }
+
+    pub fn update(was: &str, now: &str) -> String {
+        format!("อัปเดตจาก {was} เป็น {now}")
+    }
+
+    pub fn is_there(version: &str) -> String {
+        format!("เครื่องนี้มีเวอร์ชัน {version} อยู่แล้ว")
+    }
+
+    pub fn is_newer(there: &str) -> String {
+        format!("เครื่องนี้มีเวอร์ชันใหม่กว่า คือ {there}")
+    }
+
+    pub fn goes_back(version: &str) -> String {
+        format!("ถ้าติดตั้งต่อ จะกลับไปเป็นเวอร์ชัน {version}")
+    }
+
+    pub fn instead(version: &str) -> String {
+        format!("ใช้เวอร์ชัน {version} แทน")
+    }
+}
+
 pub mod card {
     pub const TITLE: &str = "ภาพที่แคป";
     pub const COPIED: &str = "คัดลอกแล้ว วางได้เลย";

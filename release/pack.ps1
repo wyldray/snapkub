@@ -1,6 +1,7 @@
-# Builds SnapKub and puts it into a zip with everything that has to go with it:
+# Builds SnapKub, as an installer and as a zip for people who do not want to install it:
 #   pwsh release/pack.ps1
-# The result is target/package/SnapKub-<version>.zip. Nothing is sent anywhere.
+# The results are target/package/SnapKub-Setup-<version>.exe and SnapKub-<version>.zip. Both hold the
+# same program, which installs itself when its file name says "setup". Nothing is sent anywhere.
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -9,7 +10,6 @@ Set-Location (Split-Path $PSScriptRoot)
 $target = 'x86_64-pc-windows-msvc'
 # Not the usual folder, because a SnapKub that is running from there cannot be replaced.
 $builds = 'target/next'
-cargo build --quiet --release --locked --package snapkub --target-dir $builds
 
 $about = cargo metadata --format-version 1 --locked --filter-platform $target | ConvertFrom-Json
 $version = ($about.packages | Where-Object name -EQ 'snapkub').version
@@ -53,13 +53,22 @@ $parts += $crates | Group-Object { Get-Licence $_ } | Sort-Object { $_.Group[0].
 }
 
 $package = 'target/package'
-$folder = Join-Path $package 'SnapKub'
-if (Test-Path $package) { Remove-Item $package -Recurse -Force }
-New-Item $folder -ItemType Directory | Out-Null
+# Put together elsewhere, because people may have a SnapKub open that they started from the results.
+$folder = Join-Path $builds 'SnapKub'
+if (Test-Path $folder) { Remove-Item $folder -Recurse -Force }
+New-Item $folder, $package -ItemType Directory -Force | Out-Null
+$licences = Join-Path $folder 'LICENSES.txt'
+$parts -join "`n" | Set-Content $licences -Encoding utf8
+
+# The installer puts the licences next to the program, so they go into it.
+$env:SNAPKUB_LICENCES = (Resolve-Path $licences).Path
+try { cargo build --quiet --release --locked --package snapkub --target-dir $builds }
+finally { Remove-Item Env:SNAPKUB_LICENCES }
 Copy-Item "$builds/release/snapkub.exe" (Join-Path $folder 'SnapKub.exe')
 Copy-Item 'release/วิธีใช้.txt' $folder
-$parts -join "`n" | Set-Content (Join-Path $folder 'LICENSES.txt') -Encoding utf8
+$setup = Join-Path $package "SnapKub-Setup-$version.exe"
+Copy-Item "$builds/release/snapkub.exe" $setup
 
 $zip = Join-Path $package "SnapKub-$version.zip"
-Compress-Archive $folder $zip
-Get-Item $zip, (Join-Path $folder '*') | Select-Object Name, Length
+Compress-Archive $folder $zip -Force
+Get-Item $setup, $zip, (Join-Path $folder '*') | Select-Object Name, Length

@@ -182,6 +182,28 @@ pub fn greet_running_copy() -> bool {
     }
 }
 
+/// Asks the copy that runs to end, as Windows does with a window. It asks people first if work would be
+/// lost. Answers whether there is one.
+pub fn ask_running_copy_to_end() -> bool {
+    // SAFETY: as in `greet_running_copy`. People's press on our button is what it answers to, so it may
+    // come to the front with its question.
+    unsafe {
+        let Ok(window) = FindWindowW(CLASS, TITLE) else {
+            return false;
+        };
+        let mut process = 0;
+        GetWindowThreadProcessId(window, Some(&mut process));
+        let _ = AllowSetForegroundWindow(process);
+        let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+        true
+    }
+}
+
+pub fn is_there_a_running_copy() -> bool {
+    // SAFETY: both names are constant strings.
+    unsafe { FindWindowW(CLASS, TITLE).is_ok() }
+}
+
 fn opened_again_message() -> u32 {
     // SAFETY: the name is a constant string.
     unsafe { RegisterWindowMessageW(w!("SnapKub.OpenedAgain")) }

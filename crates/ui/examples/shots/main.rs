@@ -32,6 +32,7 @@ use ui::{
     set_bar::SetBar,
     set_board::SetBoard,
     settings_page::{KeyState, SettingsPage},
+    setup_page::{Reason, SetupPage, Standing, Step, Work},
     surface::Surface,
     switch::Switch,
     theme::{Colour, Theme},
@@ -324,6 +325,48 @@ fn overlay_shots(studio: &Studio, dir: &Path) {
 }
 
 /// A made-up report, as a picture.
+fn setups(studio: &Studio, dir: &Path) {
+    let page = |work, step, standing| SetupPage {
+        work,
+        step,
+        version: "0.2.0",
+        standing,
+        folder: r"C:\Users\somebody\AppData\Local\Programs\SnapKub".to_owned(),
+        desktop_icon: Switch::new(true),
+        autostart: Switch::new(false),
+        forgets: Switch::new(false),
+    };
+    let (put, take) = (Work::Install, Work::Uninstall);
+    let nothing = || Standing::Nothing;
+    for (name, page, dark) in [
+        ("setup", page(put, Step::Ready, nothing()), false),
+        ("setup-dark", page(put, Step::Ready, nothing()), true),
+        ("setup-busy", page(put, Step::Busy, nothing()), false),
+        (
+            "setup-update",
+            page(put, Step::Ready, Standing::Older("0.1.0".to_owned())),
+            false,
+        ),
+        ("setup-waiting", page(put, Step::Waiting, nothing()), false),
+        ("setup-done", page(put, Step::Done, nothing()), false),
+        ("setup-done-dark", page(put, Step::Done, nothing()), true),
+        (
+            "setup-failed",
+            page(put, Step::Failed(Reason::Refused), nothing()),
+            false,
+        ),
+        ("remove", page(take, Step::Ready, nothing()), false),
+        ("remove-done", page(take, Step::Done, nothing()), false),
+        (
+            "remove-left",
+            page(take, Step::Failed(Reason::LeftOver), nothing()),
+            false,
+        ),
+    ] {
+        shot(studio, dir, name, &page, dark, 144, Touch::default());
+    }
+}
+
 fn report(studio: &Studio, scale: Scale, w: f32, h: f32) -> Picture {
     let size = PxSize::new(scale.px(w), scale.px(h));
     let mut dib = Dib::new(size).unwrap();
@@ -422,6 +465,7 @@ fn main() {
             rest,
         );
     }
+    setups(&studio, dir);
     overlay_shots(&studio, dir);
     cards(&studio, dir);
     pins(&studio, dir);
