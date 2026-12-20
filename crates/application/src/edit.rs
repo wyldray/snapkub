@@ -2,13 +2,14 @@
 //!
 //! There is no tool for moving things. Each tool takes hold of what it made itself: with the arrow
 //! in the hand an arrow can be moved or bent, and everything else is ground to draw on. So an arrow can
-//! start right on a step number, and nobody has to change tools to put something right.
+//! start right on a step number. A click that draws nothing goes to whatever is there, and takes up the
+//! tool that made it. What was just drawn is the mark that colours and sizes go to.
 
 use domain::{
     document::{
-        Badge, Bend, Choices, Document, DocumentError, Figure, FontName, Handle, Head, History,
-        Icon, LineStyle, LineWidth, Mark, MarkId, PicPoint, PicRect, Shape, StrokeBuilder, Swatch,
-        Text,
+        Badge, Bend, Choices, Document, DocumentError, Figure, Handle, Head, History, Icon,
+        Lettering, LineStyle, LineWidth, Mark, MarkId, PicPoint, PicRect, Shape, StrokeBuilder,
+        Swatch, Text,
     },
     picture::Picture,
 };
@@ -29,7 +30,7 @@ pub enum Tool {
     Crop,
 }
 
-/// What colours and the Delete key go to.
+/// What colours, sizes and the Delete key go to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picked {
     /// Nothing that is there already: a colour is for what comes next.
@@ -70,8 +71,11 @@ pub enum Released {
 enum Grip {
     Drawing {
         before: Document,
-        /// Where the press was.
+        /// Where the press was, and how far off it may have been.
         from: PicPoint,
+        reach: f32,
+        /// Before that, it may still become a click.
+        is_drag: bool,
         /// What the pen has drawn. Every other tool only needs `from` and where the pointer is now, so it
         /// collects nothing.
         points: Option<StrokeBuilder>,
@@ -92,18 +96,32 @@ enum Grip {
     },
 }
 
-/// The part of the pointer's reach that a held mark stays where it is.
+/// Within this part of the pointer's reach, a held mark stays where it is and nothing is drawn.
 const SLACK: f32 = 0.4;
+/// The grips of a mark that people chose by hand can be taken hold of from this much further off.
+const WIDER: f32 = 1.5;
+
+/// What people change step by step until it is right. All that they try is one step for undo.
+#[derive(Clone, Copy, PartialEq)]
+enum Trial {
+    Width(MarkId),
+    Size(MarkId),
+    FirstNumber,
+    Place(MarkId),
+}
 
 pub struct Editing {
     history: History,
     tool: Tool,
-    colour: Swatch,
     choices: Choices,
     picked: Picked,
+    /// People have just drawn what is picked, and did not touch it since.
+    is_fresh: bool,
     grip: Option<Grip>,
-    /// The mark whose width people are trying out, and the picture with the last one of them.
-    tried: Option<(MarkId, u64)>,
+    /// What people are trying out, and the picture with the last of it.
+    tried: Option<(Trial, u64)>,
+    /// What the first step number will say, as long as there is none.
+    first_number: u32,
 }
 
 impl Editing {
@@ -112,17 +130,27 @@ impl Editing {
         Self {
             history: History::new(Document::new(picture).at_density(density)),
             tool: Tool::Pen,
-            colour: Swatch::default(),
             choices: Choices::default(),
             picked: Picked::Nothing,
+            is_fresh: false,
             grip: None,
             tried: None,
+            first_number: 1,
         }
     }
 
-    /// Begins with what people chose on the picture before.
-    pub fn with_choices(self, choices: Choices) -> Self {
-        Self { choices, ..self }
+    /// Begins with what people had in the hand and what they chose on the picture before.
+    pub fn with_choices(self, tool: Tool, choices: Choices) -> Self {
+        // These two do something to this one picture, and are no way to begin with the next.
+        let tool = match tool {
+            Tool::Crop | Tool::Picture => Tool::Pen,
+            _ => tool,
+        };
+        Self {
+            tool,
+            choices,
+            ..self
+        }
     }
 
     /// The picture as it is now, with what is being drawn.
@@ -134,12 +162,35 @@ impl Editing {
         self.tool
     }
 
+    /// What the tool in the hand draws with, or the backdrop while colours go to that.
     pub fn colour(&self) -> Swatch {
-        self.colour
+        if self.is_highlighting() {
+            self.choices.highlight
+        } else {
+            self.choices.colour
+        }
+    }
+
+    fn remember_colour(&mut self, colour: Swatch) {
+        if self.is_highlighting() {
+            self.choices.highlight = colour;
+        } else {
+            self.choices.colour = colour;
+        }
+    }
+
+    fn is_highlighting(&self) -> bool {
+        self.tool == Tool::Highlighter && self.picked != Picked::Backdrop
     }
 
     pub fn choices(&self) -> &Choices {
         &self.choices
+    }
+
+    /// Whether there is anything that the tool in the hand made.
+    pub fn has_own_marks(&self) -> bool {
+        let mut marks = self.document().marks().iter();
+        marks.any(|mark| maker(&mark.shape) == self.tool)
     }
 
     pub fn picked(&self) -> Picked {
@@ -198,7 +249,7 @@ impl Editing {
     pub fn toggle_backdrop(&mut self) -> Result<(), DocumentError> {
         self.let_go();
         let now = self.document();
-        let next = now.background().is_none().then_some(self.colour);
+        let next = now.background().is_none().then_some(self.choices.colour);
         let document = now.with_background(next)?;
         self.history.commit(document);
         self.picked = match next {
@@ -211,7 +262,7 @@ impl Editing {
     /// The colour for what comes next, and for what was touched last.
     pub fn choose(&mut self, colour: Swatch) {
         self.let_go();
-        self.colour = colour;
+        self.remember_colour(colour);
         let now = self.document();
         let next = match self.picked {
             Picked::Nothing => return,
@@ -228,37 +279,73 @@ impl Editing {
         }
     }
 
-    /// What the picture looks like with this font in the text that was touched last. Nothing if that was
-    /// no text, or if it has this font already. Letters of another font need other room: `seat` answers
-    /// where words that stand at a spot have to go, and how their lines break there.
-    pub fn in_font(
+    /// What the picture looks like with these letters in the text that was touched last. Nothing if that
+    /// was no text, or if it has them already. Other letters need other room: `seat` answers where words
+    /// that stand at a spot have to go, and how their lines break there.
+    pub fn in_letters(
         &self,
-        font: Option<&FontName>,
+        letters: &Lettering,
         seat: impl FnOnce(&Document, PicPoint, &str) -> (PicPoint, String),
     ) -> Option<Document> {
         let Picked::Mark(id) = self.picked else {
             return None;
         };
         let now = self.document();
-        let Shape::Text { at, font: old, .. } = &now.mark(id)?.shape else {
+        let Shape::Text {
+            at, letters: old, ..
+        } = &now.mark(id)?.shape
+        else {
             return None;
         };
-        if old.as_ref() == font {
+        if old == letters {
             return None;
         }
-        let next = now.with_font(id, font.cloned()).ok()?;
+        let next = now.with_letters(id, letters.clone()).ok()?;
         let (at, words) = seat(&next, *at, self.words(id)?);
         reworded(&next, id, at, &words).ok()
     }
 
-    /// The font for what comes next, and for the text that was touched last. `next` is what `in_font`
-    /// made of the picture.
-    pub fn choose_font(&mut self, font: Option<FontName>, next: Option<Document>) {
+    /// The letters for what comes next, and for the text that was touched last. `next` is what
+    /// `in_letters` made of the picture. People try many sizes until one is right.
+    pub fn choose_letters(&mut self, letters: Lettering, next: Option<Document>) {
         self.let_go();
-        self.choices.font = font;
-        if let Some(next) = next {
+        let is_size = self.choices.letters.font == letters.font;
+        self.choices.letters = letters;
+        match (next, self.picked) {
+            (Some(next), Picked::Mark(id)) if is_size => self.try_out(Trial::Size(id), next),
+            (Some(next), _) => self.history.commit(next),
+            (None, _) => {}
+        }
+    }
+
+    /// What the first step number says, or will say.
+    pub fn first_number(&self) -> u32 {
+        let now = self.document();
+        if now.has_steps() {
+            now.first_number()
+        } else {
+            self.first_number
+        }
+    }
+
+    /// Step numbers on this picture begin at this one, for a picture that is not the first of several.
+    pub fn choose_first_number(&mut self, number: u32) {
+        self.let_go();
+        let next = self.document().counted_from(number);
+        self.first_number = next.first_number();
+        if next.has_steps() {
+            self.try_out(Trial::FirstNumber, next);
+        }
+    }
+
+    /// One more try takes the place of the one before it.
+    fn try_out(&mut self, trial: Trial, next: Document) {
+        if self.tried == Some((trial, self.revision())) {
+            self.history.amend(next);
+        } else {
             self.history.commit(next);
         }
+        self.tried = Some((trial, self.revision()));
     }
 
     /// The badge for the next step number, and for the one that was touched last.
@@ -267,26 +354,27 @@ impl Editing {
         self.change_picked(|now, id| now.with_badge(id, badge));
     }
 
-    /// The figure that is drawn next, and for the one that was touched last.
+    /// The figure that is drawn next, and for the one that was touched last. One that was just drawn stays
+    /// what it is: people choose another because they want that one too.
     pub fn choose_figure(&mut self, figure: Figure, is_filled: bool) {
+        let is_next = self.is_fresh && figure != self.choices.figure;
         (self.choices.figure, self.choices.is_filled) = (figure, is_filled);
-        self.change_picked(|now, id| now.with_figure(id, figure, is_filled));
+        if !is_next {
+            self.change_picked(|now, id| now.with_figure(id, figure, is_filled));
+        }
     }
 
     /// How thick the line of what is drawn next is, and of what was touched last. People try many of them
-    /// until one is right, so all that they try are one step.
+    /// until one is right.
     pub fn choose_width(&mut self, width: LineWidth) {
         self.choices.line.width = width;
         let Picked::Mark(id) = self.picked else {
             return;
         };
         self.let_go();
-        if self.tried != Some((id, self.revision())) {
-            self.change_picked(|now, id| now.with_width(id, width));
-        } else if let Ok(next) = self.document().with_width(id, width) {
-            self.history.amend(next);
+        if let Ok(next) = self.document().with_width(id, width) {
+            self.try_out(Trial::Width(id), next);
         }
-        self.tried = Some((id, self.revision()));
     }
 
     /// The style of the line of what is drawn next, and of what was touched last.
@@ -307,18 +395,21 @@ impl Editing {
         self.change_picked(|now, id| now.with_bend(id, bend));
     }
 
-    /// The icon that is placed next, and for the one that was touched last.
+    /// The icon that is placed next, and for the one that was touched last, but not for one that was just
+    /// placed.
     pub fn choose_icon(&mut self, icon: Icon) {
         self.choices.icon = Some(icon);
-        self.change_picked(|now, id| now.with_icon(id, icon));
+        if !self.is_fresh {
+            self.change_picked(|now, id| now.with_icon(id, icon));
+        }
     }
 
-    /// Puts a picture in the middle, ready to be moved. Fails when there is no room for more marks or
-    /// for more pictures.
-    pub fn place(&mut self, picture: Picture) -> Result<(), DocumentError> {
+    /// Puts a picture in the middle of what people see, ready to be moved. Fails when there is no room for
+    /// more marks or for more pictures.
+    pub fn place(&mut self, picture: Picture, seen: PicRect) -> Result<(), DocumentError> {
         self.let_go();
         let now = self.document();
-        let (next, mark) = now.with_mark(now.picture_in_the_middle(picture.weakened()?))?;
+        let (next, mark) = now.with_mark(now.picture_in_the_middle(seen, picture.weakened()?))?;
         self.history.commit(next);
         self.tool = Tool::Picture;
         self.picked = Picked::Mark(mark);
@@ -354,29 +445,26 @@ impl Editing {
             return Under::Grip(id, handle);
         }
         // What other tools made may lie on top, as an arrow does on the number it starts from.
-        match document.hit(at, reach, |shape| self.holds(shape)) {
-            Some(id) => match document.handle_at(id, at, reach) {
+        if let Some(id) = document.hit(at, reach, |mark| self.holds(mark)) {
+            return match document.handle_at(id, at, reach) {
                 Some(handle) => Under::Grip(id, handle),
                 None => Under::Mark(id),
-            },
-            None => Under::Ground,
+            };
         }
+        // Next to what people chose by hand they more likely aim at its grips than at the ground.
+        let chosen = match self.picked {
+            Picked::Mark(id) if !self.is_fresh => Some(id),
+            _ => None,
+        };
+        let grip = chosen.and_then(|id| Some((id, document.handle_at(id, at, WIDER * reach)?)));
+        grip.map_or(Under::Ground, |(id, handle)| Under::Grip(id, handle))
     }
 
-    /// Whether the tool in the hand made this mark. Lines drawn by hand stay as they are: going over
-    /// one again is how people draw.
-    fn holds(&self, shape: &Shape) -> bool {
-        matches!(
-            (self.tool, shape),
-            (Tool::Highlighter, Shape::Highlighter { .. })
-                | (Tool::Arrow, Shape::Arrow { .. })
-                | (Tool::Figure, Shape::Figure { .. })
-                | (Tool::Text, Shape::Text { .. })
-                | (Tool::Step, Shape::Step { .. })
-                | (Tool::Icon, Shape::Icon { .. })
-                | (Tool::Picture, Shape::Picture { .. })
-                | (Tool::Cover, Shape::Cover { .. })
-        )
+    /// Whether the tool in the hand made this mark. Going over a line again is how people draw, so the pen
+    /// only holds one that they clicked on before.
+    fn holds(&self, mark: &Mark) -> bool {
+        self.tool == maker(&mark.shape)
+            && (self.tool != Tool::Pen || self.picked == Picked::Mark(mark.id))
     }
 
     /// The button went down. Answers with a spot when people want to type there.
@@ -385,30 +473,9 @@ impl Editing {
         let (mark, handle) = match self.under(at, reach) {
             Under::Grip(id, handle) => (id, Some(handle)),
             Under::Mark(id) => (id, None),
-            Under::Ground => return self.press_ground(at),
+            Under::Ground => return self.press_ground(at, reach),
         };
-        self.picked = Picked::Mark(mark);
-        let shape = self.document().mark(mark).map(|m| &m.shape);
-        let colour = shape.and_then(Shape::colour);
-        let line = shape.and_then(Shape::line);
-        match shape {
-            Some(Shape::Text { font, .. }) => self.choices.font = font.clone(),
-            Some(Shape::Step { badge, .. }) => self.choices.badge = *badge,
-            Some(Shape::Icon { icon, .. }) => self.choices.icon = Some(*icon),
-            Some(Shape::Figure {
-                figure, is_filled, ..
-            }) => (self.choices.figure, self.choices.is_filled) = (*figure, *is_filled),
-            Some(Shape::Arrow { head, course, .. }) => {
-                (self.choices.head, self.choices.bend) = (*head, course.bend());
-            }
-            _ => {}
-        }
-        if let Some(colour) = colour {
-            self.colour = colour;
-        }
-        if let Some(line) = line {
-            self.choices.line = line;
-        }
+        self.pick(mark);
         self.history.begin_drag();
         self.grip = Some(Grip::Holding {
             before: self.document().clone(),
@@ -421,23 +488,87 @@ impl Editing {
         None
     }
 
-    fn press_ground(&mut self, at: PicPoint) -> Option<Spot> {
+    /// Colours and sizes go to this mark from now on, and what is drawn next looks like it.
+    fn pick(&mut self, mark: MarkId) {
+        (self.picked, self.is_fresh) = (Picked::Mark(mark), false);
+        let shape = self.document().mark(mark).map(|m| m.shape.clone());
+        let colour = shape.as_ref().and_then(Shape::colour);
+        let line = shape.as_ref().and_then(Shape::line);
+        match &shape {
+            Some(Shape::Text { letters, .. }) => self.choices.letters = letters.clone(),
+            Some(Shape::Step { badge, .. }) => self.choices.badge = *badge,
+            Some(Shape::Icon { icon, .. }) => self.choices.icon = Some(*icon),
+            Some(Shape::Figure {
+                figure, is_filled, ..
+            }) => (self.choices.figure, self.choices.is_filled) = (*figure, *is_filled),
+            Some(Shape::Arrow { head, course, .. }) => {
+                (self.choices.head, self.choices.bend) = (*head, course.bend());
+            }
+            _ => {}
+        }
+        if let Some(colour) = colour {
+            self.remember_colour(colour);
+        }
+        if let Some(line) = line {
+            self.choices.line = line;
+        }
+    }
+
+    /// Esc: colours and sizes are only for what comes next again. Answers whether anything was picked.
+    pub fn unpick(&mut self) -> bool {
+        std::mem::replace(&mut self.picked, Picked::Nothing) != Picked::Nothing
+    }
+
+    /// Moves what was touched last by so many picture pixels, for the arrow keys. Answers whether there was
+    /// anything to move.
+    pub fn nudge(&mut self, dx: f32, dy: f32) -> bool {
+        let Picked::Mark(id) = self.picked else {
+            return false;
+        };
+        self.let_go();
+        if let Ok(next) = self.document().with_moved(id, dx, dy) {
+            self.try_out(Trial::Place(id), next);
+        }
+        true
+    }
+
+    /// The button went down and came up at the same spot, with a tool that only draws when it is dragged.
+    /// Whatever is there gets picked, whoever made it.
+    fn click(&mut self, at: PicPoint, reach: f32) {
+        let Some(id) = self.document().hit(at, reach, |_| true) else {
+            return;
+        };
+        if let Some(tool) = self.document().mark(id).map(|m| maker(&m.shape)) {
+            self.tool = tool;
+            self.pick(id);
+        }
+    }
+
+    fn press_ground(&mut self, at: PicPoint, reach: f32) -> Option<Spot> {
         self.picked = Picked::Nothing;
         match self.tool {
             Tool::Text => return Some(Spot { at, mark: None }),
-            Tool::Picture => {}
+            Tool::Picture => self.click(at, reach),
             Tool::Step | Tool::Icon => {
+                let before = if self.document().has_steps() {
+                    self.document().clone()
+                } else {
+                    self.document().counted_from(self.first_number)
+                };
                 self.history.begin_drag();
-                let before = self.document().clone();
                 // It is there at once, and turns or grows if people go on to drag.
                 let icon = self.choices.icon.unwrap_or_default();
-                self.add(match self.tool {
-                    Tool::Step => before.step_at(at, self.colour, self.choices.badge),
-                    _ => before.icon_at(at, self.colour, self.choices.line, icon),
-                });
+                let colour = self.colour();
+                let shape = match self.tool {
+                    Tool::Step => before.step_at(at, colour, self.choices.badge),
+                    _ => before.icon_at(at, colour, self.choices.line, icon),
+                };
+                self.accept(before.with_mark(shape).map(|(document, _)| document));
                 self.grip = Some(Grip::Drawing {
                     before,
                     from: at,
+                    reach,
+                    is_drag: true,
                     points: None,
                 });
             }
@@ -453,6 +584,8 @@ impl Editing {
                 self.grip = Some(Grip::Drawing {
                     before,
                     from: at,
+                    reach,
+                    is_drag: false,
                     points,
                 });
             }
@@ -463,7 +596,7 @@ impl Editing {
     /// The pointer moved with the button down. `constrain` is Shift: what points turns in steps
     /// of 45 degrees and boxes are square.
     pub fn drag(&mut self, at: PicPoint, constrain: bool) {
-        let (tool, colour, line) = (self.tool, self.colour, self.choices.line);
+        let (tool, colour, line) = (self.tool, self.colour(), self.choices.line);
         let next = match &mut self.grip {
             None => return,
             Some(Grip::Cropping { to, .. }) => {
@@ -490,10 +623,16 @@ impl Editing {
             Some(Grip::Drawing {
                 before,
                 from,
+                reach,
+                is_drag,
                 points,
             }) => {
                 if let Some(points) = points {
                     points.push(at);
+                }
+                *is_drag |= at.distance(*from) > *reach * SLACK;
+                if !*is_drag {
+                    return;
                 }
                 let shape = match points {
                     Some(points) => points.stroke().map(|stroke| Shape::Pen {
@@ -544,6 +683,21 @@ impl Editing {
                 }),
                 _ => Released::Nothing,
             },
+            Some(Grip::Drawing {
+                before,
+                from,
+                reach,
+                ..
+            }) => {
+                let drawn = self.document().marks().get(before.marks().len());
+                match drawn.map(|mark| mark.id) {
+                    // People draw many lines with the pen, one after the other, and do not think of each.
+                    Some(_) if self.tool == Tool::Pen => {}
+                    Some(id) => (self.picked, self.is_fresh) = (Picked::Mark(id), true),
+                    None => self.click(from, reach),
+                }
+                Released::Nothing
+            }
             _ => Released::Nothing,
         }
     }
@@ -606,10 +760,17 @@ impl Editing {
                 let text = Shape::Text {
                     at: spot.at,
                     text,
-                    colour: self.colour,
-                    font: self.choices.font.clone(),
+                    colour: self.colour(),
+                    letters: self.choices.letters.clone(),
                 };
-                return self.add(text);
+                return match now.with_mark(text) {
+                    Ok((next, id)) => {
+                        self.history.commit(next);
+                        self.picked = Picked::Mark(id);
+                        true
+                    }
+                    Err(_) => false,
+                };
             }
             (None, None) => return true,
         };
@@ -623,11 +784,6 @@ impl Editing {
     // Changes
 
     /// Answers whether there was room. The only way this fails is a picture that is full of marks.
-    fn add(&mut self, shape: Shape) -> bool {
-        let next = self.document().with_mark(shape);
-        self.accept(next.map(|(document, _)| document))
-    }
-
     fn accept(&mut self, next: Result<Document, DocumentError>) -> bool {
         let Ok(next) = next else {
             return false;
@@ -664,8 +820,29 @@ impl Editing {
 
     fn step(&mut self, to: fn(&mut History) -> bool) -> bool {
         self.let_go();
-        self.picked = Picked::Nothing;
-        to(&mut self.history)
+        let has_changed = to(&mut self.history);
+        // What is still there stays picked, because people go on with it.
+        match self.picked {
+            Picked::Mark(id) if self.document().mark(id).is_some() => self.pick(id),
+            Picked::Backdrop if self.document().background().is_some() => {}
+            _ => self.picked = Picked::Nothing,
+        }
+        has_changed
+    }
+}
+
+/// The tool that makes marks like this one.
+fn maker(shape: &Shape) -> Tool {
+    match shape {
+        Shape::Pen { .. } => Tool::Pen,
+        Shape::Highlighter { .. } => Tool::Highlighter,
+        Shape::Arrow { .. } => Tool::Arrow,
+        Shape::Figure { .. } => Tool::Figure,
+        Shape::Icon { .. } => Tool::Icon,
+        Shape::Picture { .. } => Tool::Picture,
+        Shape::Text { .. } => Tool::Text,
+        Shape::Step { .. } => Tool::Step,
+        Shape::Cover { .. } => Tool::Cover,
     }
 }
 
@@ -724,7 +901,7 @@ fn drawn(
 #[cfg(test)]
 mod tests {
     use domain::{
-        document::{DOWN, Line, MAX_MARKS, MAX_STROKE_POINTS},
+        document::{DOWN, FontName, Line, MAX_MARKS, MAX_STROKE_POINTS, TextSize},
         geometry::{PxRect, PxSize},
     };
 
@@ -745,7 +922,7 @@ mod tests {
 
     fn with_badge(e: Editing, badge: Badge) -> Editing {
         let choices = e.choices().clone();
-        e.with_choices(Choices { badge, ..choices })
+        e.with_choices(Tool::Pen, Choices { badge, ..choices })
     }
 
     fn drag(e: &mut Editing, from: PicPoint, to: PicPoint) -> Released {
@@ -883,6 +1060,7 @@ mod tests {
         let mut e = editing();
         e.take(Tool::Figure);
         drag(&mut e, pt(50.0, 50.0), pt(150.0, 150.0));
+        e.unpick();
         e.choose(Swatch::Blue);
         assert_eq!(shapes(&e)[0].colour(), Some(Swatch::Orange));
         // Now touch it.
@@ -1184,10 +1362,19 @@ mod tests {
         FontName::new(name).unwrap()
     }
 
+    fn letters(font: Option<FontName>) -> Lettering {
+        Lettering {
+            font,
+            ..Lettering::default()
+        }
+    }
+
     /// The font, the place and the words of every text.
     fn texts(e: &Editing) -> Vec<(Option<FontName>, PicPoint, String)> {
         let texts = shapes(e).into_iter().filter_map(|shape| match shape {
-            Shape::Text { at, text, font, .. } => Some((font, at, text.as_str().to_owned())),
+            Shape::Text {
+                at, text, letters, ..
+            } => Some((letters.font, at, text.as_str().to_owned())),
             _ => None,
         });
         texts.collect()
@@ -1276,6 +1463,7 @@ mod tests {
         e.choose_head(Head::Solid);
         e.choose_bend(Bend::Curve);
         drag(&mut e, pt(20.0, 60.0), pt(220.0, 60.0));
+        e.unpick();
         e.choose_head(Head::Dot);
         e.choose_bend(Bend::Straight);
         drag(&mut e, pt(20.0, 200.0), pt(220.0, 200.0));
@@ -1351,7 +1539,8 @@ mod tests {
         let mut e = editing();
         e.take(Tool::Pen);
         let placed = Picture::new(PxSize::new(1000, 500), vec![0x8000_0000; 500_000]).unwrap();
-        e.place(placed.clone()).unwrap();
+        let all = PicRect::new(0.0, 0.0, 400.0, 300.0);
+        e.place(placed.clone(), all).unwrap();
         assert_eq!((e.tool(), e.document().marks().len()), (Tool::Picture, 1));
         let place = |e: &Editing| shapes(e)[0].extent();
         // Half as wide as the picture below.
@@ -1425,7 +1614,8 @@ mod tests {
         assert_eq!(pointing(&e), (pt(220.0, 140.0), Badge::Disc, None));
         assert!(e.undo());
         assert_eq!(pointing(&e).1, Badge::Pin);
-        // Nothing is picked after a step back, so this is only for the next one.
+        // It is still picked after a step back. With nothing picked, this is only for the next one.
+        e.unpick();
         e.choose_badge(Badge::Sign);
         assert_eq!(pointing(&e).1, Badge::Pin);
         // Touching a number takes its badge into the hand.
@@ -1436,10 +1626,13 @@ mod tests {
 
     #[test]
     fn a_font_goes_to_the_next_text_and_to_the_one_touched_last_in_one_step() {
-        let mut e = editing().with_choices(Choices {
-            font: Some(font("Tahoma")),
-            ..Choices::default()
-        });
+        let mut e = editing().with_choices(
+            Tool::Text,
+            Choices {
+                letters: letters(Some(font("Tahoma"))),
+                ..Choices::default()
+            },
+        );
         e.take(Tool::Text);
         let spot = e.press(pt(50.0, 60.0), REACH).unwrap();
         assert!(e.write(&spot, "สวัสดี"));
@@ -1449,28 +1642,202 @@ mod tests {
         );
         // With nothing picked, only what comes next gets it.
         let seat = |_: &Document, at: PicPoint, words: &str| (at, words.to_owned());
-        assert!(e.in_font(None, seat).is_none());
-        e.choose_font(None, None);
+        assert!(e.unpick() && e.in_letters(&letters(None), seat).is_none());
+        e.choose_letters(letters(None), None);
         assert_eq!(texts(&e)[0].0, Some(font("Tahoma")));
 
         drag(&mut e, pt(55.0, 55.0), pt(75.0, 55.0));
-        assert_eq!(e.choices().font, Some(font("Tahoma")));
-        assert!(e.in_font(Some(&font("Tahoma")), seat).is_none());
+        assert_eq!(e.choices().letters.font, Some(font("Tahoma")));
+        assert!(e.in_letters(&letters(Some(font("Tahoma"))), seat).is_none());
         let wide = |document: &Document, at: PicPoint, words: &str| {
             // The place is worked out with the new letters.
             assert!(matches!(
                 &document.marks()[0].shape,
-                Shape::Text { font: None, .. }
+                Shape::Text {
+                    letters: Lettering { font: None, .. },
+                    ..
+                }
             ));
             (pt(at.x - 30.0, at.y), format!("{words}!"))
         };
-        let next = e.in_font(None, wide);
-        e.choose_font(None, next);
+        let next = e.in_letters(&letters(None), wide);
+        e.choose_letters(letters(None), next);
         assert_eq!(texts(&e), [(None, pt(40.0, 60.0), "สวัสดี!".into())]);
         assert!(e.undo());
         assert_eq!(
             texts(&e),
             [(Some(font("Tahoma")), pt(70.0, 60.0), "สวัสดี".into())]
+        );
+    }
+
+    #[test]
+    fn sizes_that_are_tried_one_after_the_other_are_one_step() {
+        let mut e = editing();
+        e.take(Tool::Text);
+        let spot = e.press(pt(50.0, 60.0), REACH).unwrap();
+        assert!(e.write(&spot, "สวัสดี"));
+        let seat = |_: &Document, at: PicPoint, words: &str| (at, words.to_owned());
+        let size = |e: &Editing| match &shapes(e)[0] {
+            Shape::Text { letters, .. } => letters.size.number(),
+            _ => 0,
+        };
+        for number in [28, 32, 36] {
+            let mut letters = e.choices().letters.clone();
+            letters.size = TextSize::from_number(number).unwrap();
+            let next = e.in_letters(&letters, seat);
+            e.choose_letters(letters, next);
+            assert_eq!(u64::from(size(&e)), number);
+        }
+        assert!(e.undo());
+        assert_eq!((size(&e), e.choices().letters.size.number()), (24, 24));
+        assert!(e.undo() && !e.can_undo());
+    }
+
+    #[test]
+    fn what_was_just_drawn_takes_colours_until_esc_or_the_next_press() {
+        let mut e = editing();
+        e.take(Tool::Arrow);
+        drag(&mut e, pt(50.0, 50.0), pt(150.0, 50.0));
+        e.choose(Swatch::Blue);
+        e.choose_head(Head::Sharp);
+        let colour = |e: &Editing, i: usize| shapes(e)[i].colour();
+        assert_eq!(colour(&e, 0), Some(Swatch::Blue));
+        assert!(e.unpick() && !e.unpick());
+        e.choose(Swatch::Green);
+        assert_eq!(colour(&e, 0), Some(Swatch::Blue));
+        drag(&mut e, pt(50.0, 90.0), pt(150.0, 90.0));
+        assert_eq!(colour(&e, 1), Some(Swatch::Green));
+        assert!(matches!(
+            shapes(&e)[1],
+            Shape::Arrow {
+                head: Head::Sharp,
+                ..
+            }
+        ));
+        assert!(e.delete());
+        assert_eq!(shapes(&e).len(), 1);
+        // One line of the pen is hardly ever the whole drawing.
+        e.take(Tool::Pen);
+        drag(&mut e, pt(50.0, 150.0), pt(150.0, 150.0));
+        assert_eq!(e.picked(), Picked::Nothing);
+    }
+
+    #[test]
+    fn a_click_that_draws_nothing_takes_up_the_tool_of_what_is_there() {
+        let mut e = editing();
+        drag(&mut e, pt(50.0, 50.0), pt(150.0, 50.0));
+        e.take(Tool::Cover);
+        drag(&mut e, pt(200.0, 100.0), pt(260.0, 140.0));
+        for tool in [Tool::Highlighter, Tool::Figure, Tool::Arrow, Tool::Picture] {
+            for (at, made_by) in [
+                (pt(100.0, 50.0), Tool::Pen),
+                (pt(230.0, 120.0), Tool::Cover),
+            ] {
+                e.take(tool);
+                e.press(at, REACH);
+                // A hand shakes.
+                e.drag(at.offset(1.0, 0.0), false);
+                assert_eq!(e.release(), Released::Nothing);
+                assert_eq!(e.tool(), made_by);
+                assert!(matches!(e.picked(), Picked::Mark(_)));
+            }
+        }
+        e.take(Tool::Pen);
+        e.press(pt(100.0, 50.0), REACH);
+        e.release();
+        e.choose(Swatch::Green);
+        assert_eq!(shapes(&e)[0].colour(), Some(Swatch::Green));
+        // Now the pen can carry it, and draws over it again after Esc.
+        drag(&mut e, pt(80.0, 50.0), pt(80.0, 70.0));
+        assert_eq!((shapes(&e).len(), shapes(&e)[0].extent().top), (2, 70.0));
+        e.unpick();
+        drag(&mut e, pt(80.0, 70.0), pt(120.0, 90.0));
+        assert_eq!((shapes(&e).len(), e.can_undo()), (3, true));
+        // These put something there with a click.
+        for tool in [Tool::Step, Tool::Icon] {
+            e.take(tool);
+            e.press(pt(230.0, 120.0), REACH);
+            e.release();
+            assert_eq!(e.tool(), tool);
+        }
+        assert_eq!(shapes(&e).len(), 5);
+    }
+
+    #[test]
+    fn the_arrow_keys_move_what_was_touched_last_in_one_step() {
+        let mut e = editing();
+        assert!(!e.nudge(1.0, 0.0));
+        e.take(Tool::Cover);
+        drag(&mut e, pt(200.0, 100.0), pt(260.0, 140.0));
+        let left = |e: &Editing| shapes(e)[0].extent().left;
+        assert!(e.nudge(1.0, 0.0) && e.nudge(10.0, 0.0));
+        assert_eq!(left(&e), 211.0);
+        assert!(e.nudge(-999.0, 0.0));
+        assert_eq!(left(&e), 0.0);
+        assert!(e.undo());
+        assert_eq!(left(&e), 200.0);
+    }
+
+    #[test]
+    fn numbers_begin_where_people_say() {
+        let mut e = editing();
+        e.take(Tool::Step);
+        e.choose_first_number(3);
+        // There is nothing to see yet, and so nothing to lose.
+        assert!(!e.is_dirty() && e.first_number() == 3);
+        let press = |e: &mut Editing, x: f32| {
+            e.press(pt(x, 100.0), REACH);
+            e.release();
+        };
+        press(&mut e, 50.0);
+        press(&mut e, 120.0);
+        let numbers = |e: &Editing| -> Vec<_> {
+            let d = e.document();
+            d.marks().iter().map(|m| d.step_number(m.id)).collect()
+        };
+        assert_eq!(numbers(&e), [Some(3), Some(4)]);
+        e.choose_first_number(4);
+        e.choose_first_number(5);
+        assert_eq!(numbers(&e), [Some(5), Some(6)]);
+        assert!(e.undo());
+        assert_eq!((numbers(&e), e.first_number()), (vec![Some(3), Some(4)], 3));
+    }
+
+    #[test]
+    fn the_next_picture_begins_with_the_same_tool_and_colours() {
+        let mut e = editing();
+        e.take(Tool::Highlighter);
+        assert_eq!(e.colour(), Swatch::Yellow);
+        e.choose(Swatch::Green);
+        e.take(Tool::Arrow);
+        assert_eq!(e.colour(), Swatch::Orange);
+        e.choose(Swatch::Blue);
+        let next = editing().with_choices(e.tool(), e.choices().clone());
+        assert_eq!((next.tool(), next.colour()), (Tool::Arrow, Swatch::Blue));
+        let mut next = editing().with_choices(Tool::Highlighter, e.choices().clone());
+        assert_eq!(next.colour(), Swatch::Green);
+        // The backdrop does not change the colour of the highlighter.
+        next.toggle_backdrop().unwrap();
+        next.choose(Swatch::White);
+        assert_eq!(next.document().background(), Some(Swatch::White));
+        next.take(Tool::Highlighter);
+        assert_eq!(next.colour(), Swatch::Green);
+        for tool in [Tool::Crop, Tool::Picture] {
+            let next = editing().with_choices(tool, Choices::default());
+            assert_eq!(next.tool(), Tool::Pen);
+        }
+    }
+
+    #[test]
+    fn a_picture_lands_where_people_look() {
+        let tall = Picture::new(PxSize::new(100, 3000), vec![0xFF11_2233; 300_000]).unwrap();
+        let mut e = Editing::new(tall, 1.0);
+        let placed = Picture::new(PxSize::new(40, 40), vec![0xFF00_0000; 1600]).unwrap();
+        e.place(placed, PicRect::new(0.0, 2000.0, 100.0, 2200.0))
+            .unwrap();
+        assert_eq!(
+            shapes(&e)[0].extent(),
+            PicRect::new(30.0, 2080.0, 70.0, 2120.0)
         );
     }
 

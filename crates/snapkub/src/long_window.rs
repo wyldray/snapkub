@@ -89,7 +89,9 @@ impl LongWindow {
         for event in self.panel.events() {
             let ended = match event {
                 PanelEvent::Chosen(LongCommand::Done) => Ended::Done,
-                PanelEvent::Chosen(LongCommand::Cancel) | PanelEvent::Dismissed => Ended::Cancelled,
+                PanelEvent::Chosen(LongCommand::Cancel)
+                | PanelEvent::Dismissed
+                | PanelEvent::Closed => Ended::Cancelled,
                 _ => continue,
             };
             return (Some(ended), Next::Frame);

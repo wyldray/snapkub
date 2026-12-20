@@ -208,13 +208,20 @@ pub mod editor {
     pub const TITLE: &str = "แก้ไขภาพ";
     pub const UNDO: &str = "เลิกทำ (Ctrl+Z)";
     pub const REDO: &str = "ทำซ้ำ (Ctrl+Y)";
+    /// After a step back, and after one forward.
+    pub const STEPPED: [&str; 2] = ["เลิกทำแล้ว", "ทำซ้ำแล้ว"];
+    pub const DELETE: &str = "ลบ (Delete)";
     pub const READ: &str = "ดึงข้อความ";
     pub const PIN: &str = "ปักไว้บนจอ";
+    pub const PINNED: &str = "ปักแล้ว";
+    pub const PLACED: &str = "ใส่รูปแล้ว";
     pub const SAVE: &str = "เซฟ";
     pub const SAVE_TIP: &str = "เซฟ (Ctrl+S)";
     pub const SAVED: &str = "เซฟแล้ว";
     pub const COPY: &str = "คัดลอก";
     pub const COPY_TIP: &str = "คัดลอก (Ctrl+C)";
+    pub const COPY_ENTER: &str = "กด Enter เพื่อคัดลอกแล้วปิด";
+    pub const COPY_ENTER_TIP: &str = "คัดลอก (Ctrl+C) กด Enter เพื่อคัดลอกแล้วปิด";
     pub const COPIED: &str = "คัดลอกแล้ว";
     pub const DONE: &str = "เสร็จ";
     pub const WOULD_BE_LOST: &str = "มีภาพที่แก้ไว้แต่ยังไม่ได้คัดลอกหรือเซฟ";
@@ -222,27 +229,58 @@ pub mod editor {
     pub const DONE_PIN: &str = "เก็บลงภาพปัก";
     pub const CLOSE: &str = "ปิด (Esc)";
 
-    /// Name with its key, and what to do with it.
-    pub const PEN: [&str; 2] = ["ปากกา (P)", "ลากเพื่อวาด"];
-    pub const HIGHLIGHTER: [&str; 2] = ["ไฮไลต์ (H)", "ลากคลุมส่วนที่อยากเน้น"];
-    pub const ARROW: [&str; 2] = ["ลูกศร (A)", "ลากไปหาจุดที่อยากชี้"];
-    pub const FIGURE: [&str; 2] = ["รูปทรง (R)", "ลากบนภาพเพื่อวาด"];
-    pub const ICON: [&str; 2] = ["ไอคอน (E)", "คลิกเพื่อวาง ลากเพื่อกำหนดขนาด"];
-    pub const PICTURE: [&str; 2] = ["วางรูป (I)", "เลือกรูปจากเครื่องมาวางบนภาพนี้"];
-    /// What the tool does once there is a picture.
-    pub const PICTURE_HOLDS: &str = "คลิกรูปที่วางไว้เพื่อย้ายหรือปรับขนาด";
-    pub const BROWSE_TITLE: &str = "เลือกรูปที่จะวางบนภาพ";
+    /// Name with its key, what to do with it, and what else can be done once it was used.
+    pub const PEN: [&str; 3] = ["ปากกา (P)", "ลากเพื่อวาด", "คลิกเส้นเดิมเพื่อย้ายหรือเปลี่ยนสี"];
+    pub const HIGHLIGHTER: [&str; 3] = [
+        "ไฮไลต์ (H)",
+        "ลากคลุมส่วนที่อยากเน้น",
+        "คลิกกล่องเดิมเพื่อย้ายหรือเปลี่ยนสี",
+    ];
+    pub const ARROW: [&str; 3] = ["ลูกศร (A)", "ลากไปหาจุดที่อยากชี้", "คลิกลูกศรเดิมเพื่อย้ายหรือเปลี่ยน"];
+    pub const FIGURE: [&str; 3] = [
+        "รูปทรง (R)",
+        "ลากเพื่อวาด กด Shift ค้างให้เท่ากัน",
+        "คลิกรูปเดิมเพื่อย้ายหรือเปลี่ยน",
+    ];
+    pub const ICON: [&str; 3] = [
+        "ไอคอน (E)",
+        "คลิกเพื่อวาง ลากเพื่อกำหนดขนาด",
+        "คลิกไอคอนเดิมเพื่อย้ายหรือเปลี่ยน",
+    ];
+    pub const PICTURE: [&str; 3] = [
+        "ใส่รูป (I)",
+        "เลือกรูปจากเครื่องมาใส่บนภาพนี้",
+        "คลิกรูปที่ใส่ไว้เพื่อย้ายหรือปรับขนาด",
+    ];
+    pub const BROWSE_TITLE: &str = "เลือกรูปที่จะใส่บนภาพ";
     /// What Windows calls the files that can be chosen.
     pub const BROWSE_KINDS: &str = "รูปภาพ";
     /// The first picture, and more of them.
     pub const BROWSE: [&str; 2] = ["เลือกรูปจากเครื่อง", "เลือกรูปอีก"];
-    pub const TEXT: [&str; 2] = ["ข้อความ (T)", "คลิกบนภาพแล้วพิมพ์ได้เลย"];
-    pub const STEP: [&str; 2] = ["ตัวเลข (N)", "คลิกทีละจุด เลขเรียงต่อให้เอง"];
-    pub const COVER: [&str; 2] = ["ปิดข้อมูลลับ (B)", "ลากทับส่วนที่ไม่อยากให้ใครเห็น"];
-    pub const CROP: [&str; 2] = ["ครอป (C)", "ลากคลุมส่วนที่อยากเก็บไว้"];
-    pub const BACKDROP: [&str; 2] = ["พื้นหลัง (G)", "กดซ้ำเพื่อเอาออก"];
+    pub const TEXT: [&str; 3] = ["ข้อความ (T)", "คลิกบนภาพแล้วพิมพ์ได้เลย", "คลิกข้อความเดิมเพื่อแก้"];
+    pub const STEP: [&str; 3] = [
+        "ตัวเลข (N)",
+        "คลิกทีละจุด เลขเรียงต่อให้เอง",
+        "คลิกตัวเลขเดิมเพื่อย้ายหรือเปลี่ยน",
+    ];
+    pub const COVER: [&str; 3] = [
+        "ปิดข้อมูลลับ (B)",
+        "ลากทับส่วนที่ไม่อยากให้ใครเห็น",
+        "คลิกส่วนที่ปิดไว้เพื่อย้ายหรือลบ",
+    ];
+    pub const CROP: [&str; 3] = [
+        "ครอป (C)",
+        "ลากคลุมส่วนที่อยากเก็บไว้",
+        "ครอปแล้ว กด Ctrl+Z ถ้าอยากลากใหม่",
+    ];
+    pub const BACKDROP: [&str; 3] = ["พื้นหลัง (G)", "กดซ้ำเพื่อเอาออก", "กดซ้ำเพื่อเอาออก"];
+    /// Until people have scrolled a long picture once.
+    pub const SCROLL_TIP: &str = "หมุนล้อเมาส์เพื่อดูส่วนอื่นของภาพ";
     /// Instead of what to do, while a mark that is there already is picked.
     pub const PICKED: &str = "ลากเพื่อย้าย กด Delete เพื่อลบ";
+    pub const PICKED_BOX: &str = "ลากเพื่อย้าย ลากมุมเพื่อปรับขนาด";
+    pub const PICKED_TEXT: &str = "คลิกเพื่อแก้ ลากเพื่อย้าย";
+    pub const PICKED_ARROW: &str = "ลากเพื่อย้าย ลากปลายเพื่อหมุน";
     /// For arrows with a point in the middle that bends them.
     pub const PICKED_BEND: &str = "ลากเพื่อย้าย ลากจุดกลางเพื่อดัดเส้น";
     pub const PICKED_TIP: &str = "ลากเพื่อย้าย ลากปลายแหลมเพื่อหมุน";
@@ -278,6 +316,13 @@ pub mod editor {
         "ดาว",
     ];
     pub const FILLED: &str = "ระบายสีเต็มรูป";
+
+    /// Before the number that the first step gets.
+    pub const COUNT_FROM: &str = "เริ่มที่";
+    pub const COUNT_STEPS: [&str; 2] = ["เริ่มจากเลขน้อยลง", "เริ่มจากเลขมากขึ้น"];
+    pub fn counts_from(number: &str) -> String {
+        format!("เริ่มที่เลข {number}")
+    }
 
     pub const LINES_TIP: &str = "ปรับเส้น";
     pub const ARROW_LINES_TIP: &str = "ปรับเส้นและหัวลูกศร";
@@ -351,6 +396,10 @@ pub mod editor {
         "ตะกร้า",
     ];
 
+    pub const SIZE_STEPS: [&str; 2] = ["ตัวเล็กลง", "ตัวใหญ่ขึ้น"];
+    pub fn letters_of(size: &str) -> String {
+        format!("ขนาดตัวหนังสือ {size}")
+    }
     pub const FONT_TIP: &str = "เปลี่ยนฟอนต์";
     pub const WITH_THAI: &str = "มีตัวอักษรไทย";
     pub const WITHOUT_THAI: &str = "ไม่มีตัวอักษรไทย";
@@ -362,7 +411,7 @@ pub mod editor {
     }
 
     /// The question before closing, how to lose the work and how to keep it.
-    pub const ASK_COPY: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้คัดลอก", "ปิดเลย", "คัดลอกแล้วปิด"];
+    pub const ASK_COPY: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้คัดลอก", "ไม่คัดลอก", "คัดลอกแล้วปิด"];
     pub const ASK_SET: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้เก็บเข้าชุด", "ไม่เก็บ", "เก็บแล้วปิด"];
     pub const ASK_PIN: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้เก็บลงภาพปัก", "ไม่เก็บ", "เก็บแล้วปิด"];
     /// Instead of the question, when all of the app is about to end.
@@ -378,14 +427,14 @@ pub mod text {
     /// What holds the lines.
     pub const LINES: &str = "ข้อความทีละบรรทัด";
     pub const CLOSE: &str = "ปิด (Esc)";
-    pub const READING: &str = "กำลังอ่านข้อความ";
+    pub const READING: &str = "กำลังดึงข้อความ";
     pub const COPY_ALL: &str = "คัดลอกทั้งหมด";
     pub const COPY_TIP: &str = "คัดลอกทั้งหมด (Ctrl+C)";
     pub const COPIED: &str = "คัดลอกแล้ว";
     pub const PARTIAL: &str = "ข้อความอาจไม่ครบ ลองเทียบกับภาพดู";
     pub const NOTHING: &str = "ไม่เจอข้อความในภาพนี้";
     pub const NOTHING_HINT: &str = "ลองแคปใหม่ให้ตัวหนังสือใหญ่ขึ้น";
-    pub const FAILED: &str = "อ่านข้อความไม่ได้";
+    pub const FAILED: &str = "ดึงข้อความไม่ได้";
     pub const FAILED_HINT: &str = "ลองอีกครั้ง หรือปิดแอปที่ไม่ได้ใช้ก่อน";
     pub const TRY_AGAIN: &str = "ลองอีกครั้ง";
 
@@ -435,7 +484,7 @@ pub mod notice {
     pub const EDIT_FAILED: &str = "เปิดภาพนี้แก้ไขไม่ได้ ลองอีกครั้ง";
     pub const TOO_LARGE: &str = "ภาพนี้ใหญ่เกินกว่าจะใส่พื้นหลัง ลองครอปให้เล็กลงก่อน";
     pub const TOO_MANY_MARKS: &str = "ภาพนี้ใส่ครบ 500 ชิ้นแล้ว ลบบางชิ้นออกก่อน";
-    pub const TOO_MANY_PICTURES: &str = "วางรูปเพิ่มไม่ได้ เพราะรูปที่วางไว้รวมกันใหญ่เกินไป ลบบางรูปออกก่อน";
+    pub const TOO_MANY_PICTURES: &str = "ใส่รูปเพิ่มไม่ได้ เพราะรูปที่ใส่ไว้รวมกันใหญ่เกินไป ลบบางรูปออกก่อน";
     pub const BROWSE_OPEN: &str = "หน้าเลือกรูปยังเปิดอยู่ เลือกหรือปิดหน้านั้นก่อน";
     pub const BROWSE_FAILED: &str = "เปิดหน้าเลือกรูปไม่ได้ ลองกดอีกครั้ง";
     pub const PICTURE_UNREADABLE: &str = "เปิดรูปนี้ไม่ได้ ไฟล์อาจเสียหรือไม่ใช่รูปภาพ ลองเลือกรูปอื่น";

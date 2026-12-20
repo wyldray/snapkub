@@ -25,6 +25,8 @@ pub const TICK: &str = "M5 12.5l4.5 4.5L19.5 7";
 pub const READ: &str = "M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8M4 16v1.5A2.5 2.5 0 0 0 6.5 20H8M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8M16 20h1.5a2.5 2.5 0 0 0 2.5-2.5V16M8.5 9h7M12 9v6.5";
 pub const MORE: &str =
     "M13 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7M18.5 2.5v6M15.5 5.5h6";
+pub const BIN: &str = "M4.5 7h15M10 11v5.5M14 11v5.5M6.5 7l.9 12.5h9.2l.9-12.5M9.5 7V4.5h5V7";
+pub const WARNING: &str = "M12 4.5 21 19.5H3zM12 10v4M12 16.6v.2";
 pub const MINUS: &str = "M5.5 12h13";
 pub const PLUS: &str = "M12 5.5v13M5.5 12h13";
 pub const COPY: &str = "M9 11a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2zM15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3";

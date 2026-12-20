@@ -12,8 +12,9 @@ mod popup;
 mod tests;
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use application::{
@@ -22,8 +23,8 @@ use application::{
 };
 use domain::{
     document::{
-        Badge, Bend, Choices, Document, DocumentError, Figure, Fit, FontName, Handle, Head, Icon,
-        LineStyle, LineWidth, Mark, MarkId, PicRect, Swatch, TEXT_SIZE,
+        Badge, Bend, Choices, Document, DocumentError, Figure, Fit, Handle, Head, Icon, Lettering,
+        LineStyle, LineWidth, Mark, MarkId, PicRect, Swatch,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     motion::{self, Motion, mix},
@@ -44,7 +45,7 @@ use icon_grid::IconGrid;
 use line_menu::{LineMenu, Offer};
 use long::Travel;
 use plan::{Plan, Tray};
-use popup::{Answer, Popup};
+use popup::{Answer, Popup, keys};
 
 /// Most characters of one text. More belongs into a document.
 pub const MOST_TYPED: usize = 200;
@@ -85,6 +86,13 @@ const LEAST_TYPED: f32 = 16.0;
 /// The field stays at least this wide, also over a tiny picture.
 const LEAST_FIELD: f32 = 240.0;
 
+/// How far Shift and an arrow key move something, in pixels of the picture.
+const FAR: f32 = 10.0;
+/// A second Enter that comes within this time still belongs to the words.
+const SOON: Duration = Duration::from_millis(600);
+/// Long enough to read two short sentences.
+const WARNING_STAYS: Duration = Duration::from_secs(7);
+
 /// Where the picture goes when people are done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Home {
@@ -97,6 +105,8 @@ pub enum Home {
 pub enum EditorCommand {
     Undo,
     Redo,
+    /// Takes away what was touched last.
+    Delete,
     Read,
     Pin,
     Save,
@@ -110,7 +120,13 @@ pub enum EditorCommand {
     Fonts,
     /// The font in this row of the list.
     Font(usize),
+    /// The next size of letters.
+    Smaller,
+    Larger,
     Badge(Badge),
+    /// Where the step numbers begin.
+    CountDown,
+    CountUp,
     Figure(Figure),
     /// Figures are full of colour, or only a line again.
     Filled,
@@ -190,6 +206,8 @@ pub enum Done {
     Copied,
     Saved,
     Pinned,
+    /// A picture from a file is on this one.
+    Placed,
 }
 
 /// Text that people are typing on the picture.
@@ -197,6 +215,8 @@ struct Writing {
     spot: Spot,
     /// What was there before.
     before: String,
+    /// How the words looked then.
+    looked: (Lettering, Swatch),
     field: TextField,
     place: DipRect,
     /// How far above the foot of the words it reaches.
@@ -253,11 +273,15 @@ pub struct Editor {
     /// What is open above the bar.
     popup: Option<Popup>,
     done: Option<(Done, Instant)>,
+    /// What did not work, and what to do about it.
+    warning: Option<(Cow<'static, str>, Instant)>,
+    /// When people typed words to their end.
+    wrote: Option<Instant>,
     pop: Option<Pop>,
     /// How large the picture is drawn while it settles.
     grown: f32,
-    /// When the last step back or forward was.
-    stepped: Option<Instant>,
+    /// When the last step was, and whether it went back.
+    stepped: Option<(Instant, bool)>,
     /// How much of the marks shows after it.
     fresh: f32,
     dressed: Cell<Option<Dressed>>,
@@ -279,6 +303,8 @@ impl Editor {
             is_asking: false,
             popup: None,
             done: None,
+            warning: None,
+            wrote: None,
             pop: None,
             grown: 1.0,
             stepped: None,
@@ -303,6 +329,11 @@ impl Editor {
     /// What people chose last for marks that can look one way or another.
     pub fn choices(&self) -> &Choices {
         self.editing.choices()
+    }
+
+    /// The tool in the hand.
+    pub fn tool(&self) -> Tool {
+        self.editing.tool()
     }
 
     /// A number that only this state of the picture has.
@@ -347,6 +378,15 @@ impl Editor {
         }
         self.done = Some((done, Instant::now()));
         self.is_asking &= self.is_dirty();
+    }
+
+    /// Says what did not work where people are looking, until they go on or have had the time to read it.
+    pub fn warn(&mut self, words: impl Into<Cow<'static, str>>) {
+        self.warning = Some((words.into(), Instant::now()));
+    }
+
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_ref().map(|(words, _)| &**words)
     }
 
     /// The window stands on another screen now. Typing goes on.
@@ -416,10 +456,15 @@ impl Editor {
     pub fn choose(&mut self, command: EditorCommand, studio: &Studio) -> Option<Want> {
         // Whatever people do, what was open has done its part.
         let popup = self.popup.take();
-        // Colours and fonts are for the words that people are typing, too.
+        self.warning = None;
+        // Colours and letters are for the words that people are typing, too.
         let is_look = matches!(
             command,
-            EditorCommand::Colour(_) | EditorCommand::Fonts | EditorCommand::Font(_)
+            EditorCommand::Colour(_)
+                | EditorCommand::Fonts
+                | EditorCommand::Font(_)
+                | EditorCommand::Smaller
+                | EditorCommand::Larger
         );
         if !is_look {
             let full = self.finish_writing(studio);
@@ -434,8 +479,9 @@ impl Editor {
         }
         let was_asking = std::mem::take(&mut self.is_asking);
         match command {
-            EditorCommand::Undo => self.step_back(Editing::undo),
-            EditorCommand::Redo => self.step_back(Editing::redo),
+            EditorCommand::Undo => self.take_step(Editing::undo, true),
+            EditorCommand::Redo => self.take_step(Editing::redo, false),
+            EditorCommand::Delete => self.delete(),
             EditorCommand::Read => return Some(Want::Read),
             EditorCommand::Pin => return Some(Want::Pin),
             EditorCommand::Save => return Some(Want::Save),
@@ -471,6 +517,15 @@ impl Editor {
             }
             EditorCommand::Colour(colour) => self.editing.choose(colour),
             EditorCommand::Badge(badge) => self.editing.choose_badge(badge),
+            EditorCommand::CountDown | EditorCommand::CountUp => {
+                let now = self.editing.first_number();
+                let next = if command == EditorCommand::CountUp {
+                    now.saturating_add(1)
+                } else {
+                    now.saturating_sub(1)
+                };
+                self.editing.choose_first_number(next);
+            }
             EditorCommand::Figure(figure) => {
                 let is_filled = self.choices().is_filled;
                 self.editing.choose_figure(figure, is_filled);
@@ -500,7 +555,20 @@ impl Editor {
                 if let Some(Popup::Fonts(list)) = popup
                     && let Some(font) = list.font(row)
                 {
-                    self.use_font(font, studio);
+                    let size = self.choices().letters.size;
+                    self.use_letters(Lettering { font, size }, studio);
+                }
+            }
+            EditorCommand::Smaller | EditorCommand::Larger => {
+                let mut letters = self.choices().letters.clone();
+                let next = if command == EditorCommand::Larger {
+                    letters.size.larger()
+                } else {
+                    letters.size.smaller()
+                };
+                if let Some(size) = next {
+                    letters.size = size;
+                    self.use_letters(letters, studio);
                 }
             }
             // The question stays in sight while the window closes, and if keeping fails.
@@ -534,9 +602,10 @@ impl Editor {
         self.under = None;
         // People went on working, so they no longer want to leave.
         self.is_asking = false;
-        match self.editing.place(picture) {
+        match self.editing.place(picture, self.seen_of_picture()) {
             Ok(()) => {
                 self.reveal_picked();
+                self.done = Some((Done::Placed, Instant::now()));
                 None
             }
             Err(DocumentError::TooManyPixels) => Some(Want::TooManyPictures),
@@ -544,11 +613,20 @@ impl Editor {
         }
     }
 
+    /// What people see of the picture now.
+    fn seen_of_picture(&self) -> PicRect {
+        let fit = self.fit();
+        let seen = fit.seen();
+        let first = fit.to_picture(seen.origin());
+        let last = fit.to_picture(PxPoint::new(seen.right(), seen.bottom()));
+        PicRect::between(first, last)
+    }
+
     fn open_fonts(&mut self, studio: &Studio) {
         self.popup = Some(Popup::Fonts(FontList::new(
             studio.installed_fonts(),
-            self.choices().font.as_ref(),
-            self.plan.popup(self.plan.tray(Tray::Font), font_list::SIZE),
+            self.choices().letters.font.as_ref(),
+            self.plan.popup(self.plan.fonts_button(), font_list::SIZE),
         )));
     }
 
@@ -614,11 +692,11 @@ impl Editor {
     }
 
     /// For the text that was touched last, and for what comes next.
-    fn use_font(&mut self, font: Option<FontName>, studio: &Studio) {
-        let next = self.editing.in_font(font.as_ref(), |document, at, words| {
-            sheet::seat(studio, document, at, words, font.as_ref())
+    fn use_letters(&mut self, letters: Lettering, studio: &Studio) {
+        let next = self.editing.in_letters(&letters, |document, at, words| {
+            sheet::seat(studio, document, at, words, &letters)
         });
-        self.editing.choose_font(font, next);
+        self.editing.choose_letters(letters, next);
         self.lay_field(studio);
     }
 
@@ -628,14 +706,12 @@ impl Editor {
         (!self.is_asking).then_some(Want::Close)
     }
 
-    /// The Esc key, or Alt+F4: takes back the smallest thing that is going on.
-    pub fn escape(&mut self, studio: &Studio) -> Option<Want> {
-        // While people type, Esc belongs to the text box. This is Alt+F4 then.
-        if self.is_writing() {
-            return self.choose(EditorCommand::Close, studio);
-        }
+    /// The Esc key takes back the smallest thing that is going on. While people type, it belongs to the
+    /// text box and does not come here.
+    pub fn escape(&mut self) -> Option<Want> {
         self.popup = None;
-        if self.editing.call_off() || std::mem::take(&mut self.is_asking) {
+        self.warning = None;
+        if self.editing.call_off() || std::mem::take(&mut self.is_asking) || self.editing.unpick() {
             return None;
         }
         self.leave()
@@ -658,6 +734,9 @@ impl Editor {
         if key.alt {
             return None;
         }
+        if !key.ctrl && self.popup.is_none() && self.nudge(key) {
+            return None;
+        }
         let is_plain = !key.ctrl && !key.shift;
         if is_plain && self.popup.is_none() && self.scroll_by_key(key.code) {
             return None;
@@ -676,8 +755,13 @@ impl Editor {
                 return Some(Want::Copy);
             }
             (true, false, S) => EditorCommand::Save,
+            (false, false, keys::ENTER) => {
+                // Who ends words with two of them does not want to leave.
+                let is_second = self.wrote.is_some_and(|at| at.elapsed() < SOON);
+                return (!is_second).then_some(Want::Finish);
+            }
             (false, _, DELETE | BACKSPACE) => {
-                self.reshaped(|editor| editor.editing.delete());
+                self.delete();
                 return None;
             }
             (false, false, code) => TOOL_KEYS.iter().find(|(key, _)| *key == code)?.1,
@@ -701,9 +785,33 @@ impl Editor {
         key.ctrl && !key.alt && is_free
     }
 
-    fn step_back(&mut self, step: fn(&mut Editing) -> bool) {
+    /// The arrow keys move what was touched last. Answers whether this was one of them, and there was
+    /// something to move.
+    fn nudge(&mut self, key: KeyPress) -> bool {
+        let (x, y) = match key.code {
+            keys::LEFT => (-1.0, 0.0),
+            keys::UP => (0.0, -1.0),
+            keys::RIGHT => (1.0, 0.0),
+            keys::DOWN => (0.0, 1.0),
+            _ => return false,
+        };
+        let far = if key.shift { FAR } else { 1.0 };
+        let moved = self.editing.nudge(x * far, y * far);
+        if moved {
+            self.reveal_picked();
+        }
+        moved
+    }
+
+    fn delete(&mut self) {
+        self.reshaped(|editor| editor.editing.delete());
+        // It may have been under the pointer.
+        self.under = None;
+    }
+
+    fn take_step(&mut self, step: fn(&mut Editing) -> bool, is_back: bool) {
         if self.reshaped(|editor| step(&mut editor.editing)) {
-            self.stepped = Some(Instant::now());
+            self.stepped = Some((Instant::now(), is_back));
             // The mark under the pointer may be gone.
             self.under = None;
         }
@@ -715,9 +823,16 @@ impl Editor {
         let wish = self.writing.as_mut()?.field.key(studio, key);
         let want = match wish {
             Wish::Nothing => None,
-            Wish::Finish => self.finish_writing(studio),
+            Wish::Finish => {
+                self.wrote = Some(Instant::now());
+                self.finish_writing(studio)
+            }
             Wish::GiveUp => {
-                self.writing = None;
+                if let Some(Writing { looked, .. }) = self.writing.take() {
+                    let (letters, colour) = looked;
+                    self.editing.choose(colour);
+                    self.use_letters(letters, studio);
+                }
                 None
             }
             Wish::Copy { words, cut } => Some(Want::CopyWords { words, cut }),
@@ -764,9 +879,11 @@ impl Editor {
             self.typed_style(studio),
         );
         self.under = None;
+        let looked = (self.choices().letters.clone(), self.editing.colour());
         self.writing = field.ok().map(|field| Writing {
             spot,
             before,
+            looked,
             field,
             place: DipRect::default(),
             above: 0.0,
@@ -778,8 +895,9 @@ impl Editor {
 
     /// As large as the text will be on the picture.
     fn typed_style(&self, studio: &Studio) -> Type {
-        let px = TEXT_SIZE * self.document().density() * self.fit().zoom();
-        let face = studio.face(self.choices().font.as_ref());
+        let letters = &self.choices().letters;
+        let px = letters.size.units() * self.document().density() * self.fit().zoom();
+        let face = studio.face(letters.font.as_ref());
         sheet::text_style(face, (px / self.scale.factor()).max(LEAST_TYPED))
     }
 
@@ -841,8 +959,8 @@ impl Editor {
         let has_typed = self.has_typed();
         let writing = self.writing.take().filter(|_| has_typed)?;
         let words = writing.field.text().trim_end();
-        let font = self.choices().font.as_ref();
-        let (at, words) = sheet::seat(studio, self.document(), writing.spot.at, words, font);
+        let letters = &self.choices().letters;
+        let (at, words) = sheet::seat(studio, self.document(), writing.spot.at, words, letters);
         let mark = writing.spot.mark;
         if self.editing.write(&Spot { at, mark }, &words) {
             return None;
@@ -956,13 +1074,15 @@ impl Editor {
 
     fn press(&mut self, at: PxPoint, shift: bool, studio: &Studio) {
         if let Some(popup) = &self.popup {
-            // A click beside it closes it. It starts nothing new.
+            // A click beside it closes it.
             if popup.contains(self.scale.point_dip(at)) {
-                self.slide_width(at, true);
-            } else {
-                self.popup = None;
+                return self.slide_width(at, true);
             }
-            return;
+            self.popup = None;
+            // It starts nothing new where a click is enough to put something on the picture.
+            if matches!(self.editing.tool(), Tool::Text | Tool::Step | Tool::Icon) {
+                return;
+            }
         }
         let p = self.scale.point_dip(at);
         if self.is_on_scroll_way(p) {
@@ -982,10 +1102,11 @@ impl Editor {
             return;
         }
         self.is_asking = false;
+        self.warning = None;
         let spot = self.fit().to_picture(at);
         if let Some(spot) = self.editing.press(spot, self.reach()) {
             // People point at the middle of a line, not at its foot.
-            let down = 0.35 * TEXT_SIZE * self.document().density();
+            let down = 0.35 * self.choices().letters.size.units() * self.document().density();
             let at = spot.at.offset(0.0, down);
             self.start_writing(Spot { at, ..spot }, studio);
         }
@@ -1093,7 +1214,7 @@ impl Editor {
             }
             (changed, next) = (true, Next::Frame);
         }
-        if let Some(stepped) = self.stepped {
+        if let Some((stepped, _)) = self.stepped {
             let elapsed = since(stepped);
             let t = motion::STEP_BACK.progress(elapsed, calm);
             self.fresh = mix(motion::STEP_BACK_FROM, 1.0, t);
@@ -1108,6 +1229,15 @@ impl Editor {
                 Some(left) if !left.is_zero() => next = next.sooner(Next::WaitFor(left)),
                 _ => {
                     self.done = None;
+                    changed = true;
+                }
+            }
+        }
+        if let Some((_, start)) = self.warning {
+            match WARNING_STAYS.checked_sub(since(start)) {
+                Some(left) if !left.is_zero() => next = next.sooner(Next::WaitFor(left)),
+                _ => {
+                    self.warning = None;
                     changed = true;
                 }
             }

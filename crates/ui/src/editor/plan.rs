@@ -41,6 +41,9 @@ const MEASURE: f32 = 116.0;
 const ABOVE_BAR: f32 = 8.0;
 /// Holds only the button for choosing a picture.
 const BROWSE: DipSize = DipSize { w: 218.0, h: 54.0 };
+/// How high a warning is, and what is free beside its words. Its icon is in there, too.
+const WARNING: f32 = 48.0;
+pub const WARNING_PAD: f32 = 46.0;
 const QUESTION: DipSize = DipSize { w: 580.0, h: 68.0 };
 const LOSE: f32 = 88.0;
 const KEEP: f32 = 152.0;
@@ -61,9 +64,9 @@ pub enum Tray {
     Nothing,
     /// Only the button for lines, which figures and icons have too.
     Line,
-    /// The button that opens the list of fonts.
+    /// The button that opens the list of fonts, and how large the letters are.
     Font,
-    /// The kinds of badges for step numbers.
+    /// The kinds of badges for step numbers, and where they begin to count.
     Badges,
     /// The figures, and whether they are filled.
     Figures,
@@ -73,6 +76,11 @@ pub enum Tray {
 
 /// Small buttons next to each other, such as those for the badges.
 const SMALL: f32 = 38.0;
+/// A number between a button for less and one for more, and the words before it.
+const NUMBER: f32 = 34.0;
+const STEPPER: f32 = 2.0 * SMALL + NUMBER;
+const STEPPER_WORDS: f32 = 48.0;
+const FONT_BUTTON: f32 = 188.0;
 /// The button that opens the lines, at the end of the tray.
 const LINE_BUTTON: f32 = 90.0;
 const ICONS_BUTTON: f32 = 168.0;
@@ -84,8 +92,8 @@ impl Tray {
         let inside = match self {
             Self::Nothing => return 0.0,
             Self::Line => LINE_BUTTON,
-            Self::Font => 188.0,
-            Self::Badges => Badge::ALL.len() as f32 * SMALL,
+            Self::Font => FONT_BUTTON + APART + STEPPER,
+            Self::Badges => Badge::ALL.len() as f32 * SMALL + APART + STEPPER_WORDS + STEPPER,
             Self::Figures => Figure::ALL.len() as f32 * SMALL + APART + BUTTON + LINE_BUTTON,
             Self::Icon => ICONS_BUTTON + LINE_BUTTON,
         };
@@ -180,7 +188,7 @@ impl Plan {
     }
 
     pub fn steps_pane(&self, icons: usize) -> DipRect {
-        left_of(self.out_pane(icons), 2.0 * BUTTON + 2.0 * PANE_PAD)
+        left_of(self.out_pane(icons), 3.0 * BUTTON + 2.0 * PANE_PAD)
     }
 
     // The tools
@@ -245,6 +253,26 @@ impl Plan {
         DipRect::new(r.x + index as f32 * SMALL, r.y, SMALL, r.h)
     }
 
+    /// The button that opens the list of fonts.
+    pub fn fonts_button(&self) -> DipRect {
+        let r = self.tray(Tray::Font);
+        DipRect::new(r.x, r.y, FONT_BUTTON, r.h)
+    }
+
+    /// At the end of the tray: the button for less, the number, and the button for more.
+    pub fn stepper(&self, tray: Tray) -> [DipRect; 3] {
+        let r = self.tray(tray);
+        let x = r.right() - STEPPER;
+        [(0.0, SMALL), (SMALL, NUMBER), (SMALL + NUMBER, SMALL)]
+            .map(|(along, w)| DipRect::new(x + along, r.y, w, r.h))
+    }
+
+    /// The words before the number, which say what it counts.
+    pub fn stepper_words(&self, tray: Tray) -> DipRect {
+        let [less, ..] = self.stepper(tray);
+        DipRect::new(less.x - STEPPER_WORDS, less.y, STEPPER_WORDS, less.h)
+    }
+
     /// Whether figures are filled.
     pub fn filled(&self) -> DipRect {
         let line = self.line_button(Tray::Figures);
@@ -300,6 +328,14 @@ impl Plan {
         DipRect::new(keep.x - 8.0 - LOSE, keep.y, LOSE, BUTTON)
     }
 
+    /// What people have to know now, above the bar. `w` is how wide the words are.
+    pub fn warning(&self, w: f32) -> DipRect {
+        let canvas = self.canvas();
+        let w = (w + 2.0 * WARNING_PAD).min(canvas.w - 2.0 * EDGE);
+        let y = self.below(COLOURS, EDGE).y - ABOVE_BAR - WARNING;
+        DipRect::new(canvas.centre().x - w / 2.0, y, w, WARNING)
+    }
+
     /// Two lines about the tool in the hand, as wide as what is in the middle leaves room for.
     pub fn hint(&self, tray: Tray) -> [DipRect; 2] {
         let x = SIDE + 22.0;
@@ -349,7 +385,7 @@ mod tests {
         assert_eq!(plan.tool(0), DipRect::new(19.0, 83.0, 44.0, 44.0));
         assert_eq!(plan.main(), DipRect::new(898.0, 12.0, 150.0, 48.0));
         assert_eq!(plan.out_pane(2).w, 208.0);
-        assert_eq!(plan.steps_pane(2).w, 92.0);
+        assert_eq!(plan.steps_pane(2).w, 136.0);
     }
 
     #[test]
@@ -406,6 +442,18 @@ mod tests {
             assert!(tray.x > plan.colour(Tray::Font, 5).right(), "{plan:?}");
             assert!(tray.right() < bar.right(), "{plan:?}");
             assert!(bar.right() <= plan.size.w - EDGE + 0.01, "{plan:?}");
+            for tray in [Tray::Font, Tray::Badges] {
+                let [less, number, more] = plan.stepper(tray);
+                let before = match tray {
+                    Tray::Badges => plan.small(tray, Badge::ALL.len() - 1),
+                    _ => plan.fonts_button(),
+                };
+                assert!(before.right() < plan.stepper_words(tray).x || tray == Tray::Font);
+                assert!(before.right() < less.x && less.right() <= number.x);
+                assert!(more.right() < plan.bar(tray).right());
+                assert!(plan.bar(tray).x > plan.tools_pane().right(), "{plan:?}");
+                assert!(plan.bar(tray).right() <= plan.size.w - EDGE + 0.01);
+            }
             for tray in [Tray::Line, Tray::Figures, Tray::Icon] {
                 let (bar, line) = (plan.bar(tray), plan.line_button(tray));
                 assert!(line.x > plan.colour(tray, 5).right(), "{plan:?}");

@@ -200,7 +200,7 @@ impl PinWindow {
                 PanelEvent::Wheel(notches) => turned += notches,
                 PanelEvent::Moved => self.drop_strip(),
                 PanelEvent::Key(key) => wish = self.press(key).or(wish),
-                PanelEvent::Dismissed => self.close(),
+                PanelEvent::Dismissed | PanelEvent::Closed => self.close(),
                 _ => {}
             }
         }
@@ -214,7 +214,9 @@ impl PinWindow {
                 PanelEvent::Chosen(PinCommand::Grow) => self.zoom_under_strip(1.0),
                 PanelEvent::Chosen(PinCommand::Copy) => wish = Some(PinWish::Copy),
                 PanelEvent::Chosen(PinCommand::Edit) => wish = Some(PinWish::Edit),
-                PanelEvent::Chosen(PinCommand::Unpin) | PanelEvent::Dismissed => self.close(),
+                PanelEvent::Chosen(PinCommand::Unpin)
+                | PanelEvent::Dismissed
+                | PanelEvent::Closed => self.close(),
                 PanelEvent::Wheel(notches) => self.zoom_under_strip(notches),
                 _ => {}
             }

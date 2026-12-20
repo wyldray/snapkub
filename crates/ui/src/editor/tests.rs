@@ -79,7 +79,7 @@ impl Desk {
     }
 
     fn escape(&mut self) -> Option<Want> {
-        self.editor.escape(&self.studio)
+        self.editor.escape()
     }
 
     fn write(&mut self, words: &str) {
@@ -153,6 +153,8 @@ fn only_what_was_saved_is_safe() {
     assert!(desk.editor.is_dirty());
     desk.editor.show_done(Done::Saved, desk.editor.revision());
     assert!(!desk.editor.is_dirty());
+    // First Esc lets go of what was just drawn.
+    assert_eq!(desk.escape(), None);
     assert_eq!(desk.escape(), Some(Want::Close));
     // A file is no reason to forget that the set still has the old picture.
     let mut desk = Desk::new(Home::Set);
@@ -369,7 +371,8 @@ fn figures_are_filled_and_emptied_where_they_are() {
         _ => None,
     };
     assert_eq!(last(&desk), Some((Figure::Star, false)));
-    // Nothing is picked yet, so this is for the next one.
+    // With nothing picked, this is for the next one.
+    desk.escape();
     desk.choose(EditorCommand::Filled);
     assert_eq!(last(&desk), Some((Figure::Star, false)));
     // The top of the star.
@@ -453,7 +456,9 @@ fn fonts(desk: &Desk) -> Vec<Option<String>> {
     let marks = desk.editor.document().marks().iter();
     marks
         .filter_map(|mark| match &mark.shape {
-            Shape::Text { font, .. } => Some(font.as_ref().map(|f| f.as_str().to_owned())),
+            Shape::Text { letters, .. } => {
+                Some(letters.font.as_ref().map(|f| f.as_str().to_owned()))
+            }
             _ => None,
         })
         .collect()
@@ -671,10 +676,7 @@ fn the_tool_for_pictures_asks_for_the_first_one_and_then_holds_them() {
     desk.tool(Tool::Pen);
     desk.tool(Tool::Picture);
     assert_eq!(desk.editor.editing.picked(), Picked::Nothing);
-    assert_eq!(
-        desk.editor.hint(),
-        [words::PICTURE[0], words::PICTURE_HOLDS]
-    );
+    assert_eq!(desk.editor.hint(), [words::PICTURE[0], words::PICTURE[2]]);
     desk.click((300, 200));
     assert!(matches!(desk.editor.editing.picked(), Picked::Mark(_)));
     // A click beside them does nothing.
@@ -794,7 +796,221 @@ fn an_arrow_is_bent_by_its_middle_and_the_hint_says_so() {
     desk.choose(EditorCommand::Bend(Bend::Straight));
     let (_, y) = middle(&desk).unwrap();
     assert!((y - 200.0).abs() < 2.0, "{y}");
-    assert_eq!(desk.editor.hint()[1], words::PICKED);
+    assert_eq!(desk.editor.hint()[1], words::PICKED_ARROW);
+}
+
+fn size(desk: &Desk) -> Option<u8> {
+    let marks = desk.editor.document().marks();
+    marks.iter().find_map(|mark| match &mark.shape {
+        Shape::Text { letters, .. } => Some(letters.size.number()),
+        _ => None,
+    })
+}
+
+#[test]
+fn letters_grow_and_shrink_while_people_type_and_later() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Text);
+    desk.click((100, 100));
+    desk.write("สวัสดี");
+    let before = desk.editor.writing.as_ref().unwrap().place;
+    desk.choose(EditorCommand::Larger);
+    desk.choose(EditorCommand::Larger);
+    let after = desk.editor.writing.as_ref().unwrap().place;
+    assert!(after.h > before.h && after.w > before.w);
+    desk.key(ENTER, false);
+    assert_eq!(size(&desk), Some(32));
+    // The new words are picked, so people can go on.
+    desk.choose(EditorCommand::Smaller);
+    assert_eq!(size(&desk), Some(28));
+    for _ in 0..30 {
+        desk.choose(EditorCommand::Larger);
+    }
+    assert_eq!(size(&desk), Some(120));
+    let scene = assert_named(&desk.editor, "as large as they get");
+    assert!(names(&scene).contains(&words::letters_of("120").as_str()));
+    let larger = desk.editor.controls();
+    let larger = larger.iter().find(|c| c.command == EditorCommand::Larger);
+    assert_eq!(larger.map(|c| c.kind), Some(Kind::Off));
+}
+
+#[test]
+fn esc_takes_back_what_people_chose_while_they_typed() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Text);
+    desk.click((100, 100));
+    desk.write("กด");
+    desk.key(ENTER, false);
+    desk.click((105, 105));
+    assert!(desk.editor.is_writing());
+    desk.choose(EditorCommand::Larger);
+    desk.choose(EditorCommand::Colour(Swatch::Blue));
+    assert_eq!(size(&desk), Some(28));
+    desk.key(ESCAPE, false);
+    assert!(!desk.editor.is_writing());
+    assert_eq!(size(&desk), Some(24));
+    let mark = &desk.editor.document().marks()[0];
+    assert_eq!(mark.shape.colour(), Some(Swatch::Orange));
+    assert_eq!(desk.editor.choices().letters.size.number(), 24);
+}
+
+#[test]
+fn step_numbers_begin_where_the_tray_says() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Step);
+    let is_off = |desk: &Desk, command| {
+        let controls = desk.editor.controls();
+        controls.iter().find(|c| c.command == command).unwrap().kind == Kind::Off
+    };
+    assert!(is_off(&desk, EditorCommand::CountDown));
+    desk.choose(EditorCommand::CountUp);
+    desk.choose(EditorCommand::CountUp);
+    assert!(!is_off(&desk, EditorCommand::CountDown));
+    desk.click((100, 100));
+    let first = |desk: &Desk| {
+        let document = desk.editor.document();
+        document.step_number(document.marks()[0].id)
+    };
+    assert_eq!(first(&desk), Some(3));
+    let scene = assert_named(&desk.editor, "from three");
+    assert!(names(&scene).contains(&words::counts_from("3").as_str()));
+    desk.choose(EditorCommand::CountDown);
+    assert_eq!(first(&desk), Some(2));
+}
+
+#[test]
+fn what_was_just_drawn_can_be_deleted_and_moved_with_the_arrow_keys() {
+    let mut desk = Desk::new(Home::Clipboard);
+    let is_off = |desk: &Desk| {
+        let controls = desk.editor.controls();
+        let delete = controls.iter().find(|c| c.command == EditorCommand::Delete);
+        delete.unwrap().kind == Kind::Off
+    };
+    assert!(is_off(&desk));
+    desk.tool(Tool::Cover);
+    desk.drag((100, 100), (200, 200));
+    assert!(!is_off(&desk));
+    let left = |desk: &Desk| desk.editor.document().marks()[0].shape.extent().left;
+    let before = left(&desk);
+    desk.key(keys::RIGHT, false);
+    let far = KeyPress {
+        code: keys::RIGHT,
+        shift: true,
+        ..KeyPress::default()
+    };
+    desk.editor.key(far, &desk.studio);
+    assert_eq!(left(&desk), before + 11.0);
+    desk.choose(EditorCommand::Undo);
+    assert_eq!(left(&desk), before);
+    desk.choose(EditorCommand::Delete);
+    assert_eq!(desk.marks(), 0);
+    assert!(is_off(&desk));
+}
+
+#[test]
+fn enter_is_for_the_words_first_and_then_for_the_whole_picture() {
+    let mut desk = Desk::new(Home::Clipboard);
+    assert_eq!(desk.key(ENTER, false), Some(Want::Finish));
+    desk.tool(Tool::Text);
+    desk.click((100, 100));
+    desk.write("กด");
+    assert_eq!(desk.key(ENTER, false), None);
+    // People press it twice without meaning to leave.
+    assert_eq!(desk.key(ENTER, false), None);
+    desk.editor.wrote = desk.editor.wrote.and_then(|at| at.checked_sub(SOON));
+    assert_eq!(desk.key(ENTER, false), Some(Want::Finish));
+}
+
+#[test]
+fn the_press_that_closes_a_menu_already_draws_but_puts_nothing_there() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Arrow);
+    desk.choose(EditorCommand::Lines);
+    assert!(desk.editor.popup.is_some());
+    desk.drag((40, 40), (120, 60));
+    assert!(desk.editor.popup.is_none());
+    assert_eq!(desk.marks(), 1);
+    desk.tool(Tool::Icon);
+    if desk.editor.popup.is_none() {
+        desk.choose(EditorCommand::Icons);
+    }
+    desk.click((40, 40));
+    assert!(desk.editor.popup.is_none());
+    assert_eq!(desk.marks(), 1);
+}
+
+#[test]
+fn a_warning_stays_until_people_go_on_or_have_read_it() {
+    const WORDS: &str = "ลองอีกครั้ง";
+    let mut desk = Desk::new(Home::Clipboard);
+    let now = Instant::now();
+    desk.editor.warn(WORDS);
+    assert_eq!(desk.editor.news(), [WORDS]);
+    assert!(names(&assert_named(&desk.editor, "warned")).contains(&WORDS));
+    let (_, next) = desk.editor.step(now, true, true);
+    assert!(matches!(next, Next::WaitFor(left) if left <= WARNING_STAYS));
+    let (changed, _) = desk.editor.step(now + 2 * WARNING_STAYS, true, true);
+    assert!(changed && desk.editor.news().is_empty());
+    desk.editor.warn(WORDS);
+    desk.click((100, 100));
+    assert!(desk.editor.warning.is_none());
+    desk.editor.warn(WORDS);
+    desk.choose(EditorCommand::Undo);
+    assert!(desk.editor.warning.is_none());
+}
+
+#[test]
+fn the_hint_says_what_can_be_done_next() {
+    let mut desk = Desk::new(Home::Clipboard);
+    let said = |desk: &Desk| desk.editor.hint()[1];
+    desk.tool(Tool::Figure);
+    assert_eq!(said(&desk), words::FIGURE[1]);
+    desk.drag((100, 100), (200, 200));
+    assert_eq!(said(&desk), words::PICKED_BOX);
+    desk.escape();
+    assert_eq!(said(&desk), words::FIGURE[2]);
+    desk.tool(Tool::Crop);
+    assert_eq!(said(&desk), words::CROP[1]);
+    desk.drag((100, 100), (300, 200));
+    assert_eq!(said(&desk), words::CROP[2]);
+    desk.choose(EditorCommand::Undo);
+    assert_eq!(said(&desk), words::CROP[1]);
+    assert_eq!(desk.editor.news(), [words::STEPPED[0]]);
+}
+
+#[test]
+fn every_hint_has_room_in_a_window_of_the_usual_size() {
+    let desk = Desk::new(Home::Clipboard);
+    let wide = [Tray::Figures, Tray::Badges].map(|tray| desk.editor.plan.hint(tray)[1].w);
+    let room = wide.into_iter().fold(f32::INFINITY, f32::min);
+    let of_tools = [
+        words::PEN,
+        words::HIGHLIGHTER,
+        words::ARROW,
+        words::FIGURE,
+        words::TEXT,
+        words::STEP,
+        words::ICON,
+        words::PICTURE,
+        words::COVER,
+        words::CROP,
+        words::BACKDROP,
+    ];
+    let others = [
+        words::SCROLL_TIP,
+        words::PICKED,
+        words::PICKED_BOX,
+        words::PICKED_TEXT,
+        words::PICKED_ARROW,
+        words::PICKED_BEND,
+        words::PICKED_TIP,
+        words::STEP_TIP,
+    ];
+    let hints = of_tools.iter().flat_map(|words| &words[1..]).chain(&others);
+    for hint in hints {
+        let w = desk.studio.measure(hint, Type::regular(15.0));
+        assert!(w <= room, "{hint}: {w} of {room}");
+    }
 }
 
 #[test]
@@ -862,7 +1078,7 @@ fn closing_from_outside_takes_the_words_along_and_asks() {
     desk.tool(Tool::Text);
     desk.click((60, 60));
     desk.write("กด");
-    assert_eq!(desk.escape(), None);
+    assert_eq!(desk.choose(EditorCommand::Close), None);
     assert!(desk.editor.is_asking() && !desk.editor.is_writing());
     assert_eq!(desk.texts(), ["กด"]);
     // The question does not blink away while the window closes after the answer.
@@ -871,7 +1087,7 @@ fn closing_from_outside_takes_the_words_along_and_asks() {
 }
 
 /// What a tool is called, without its key.
-fn called(words: [&str; 2]) -> &str {
+fn called(words: [&str; 3]) -> &str {
     words[0].split(" (").next().unwrap_or_default()
 }
 
@@ -989,7 +1205,7 @@ fn every_tool_in_every_state_of_the_editor_has_names_for_all_that_is_shown() {
                 assert!(is(main), "{label}: {main}");
                 // The words that replace what the tool does.
                 assert_eq!(is(words::WRITING), *what == "writing", "{label}");
-                assert_eq!(is(words::PICKED), *what == "picked", "{label}");
+                assert_eq!(is(words::PICKED_ARROW), *what == "picked", "{label}");
                 let news = desk.editor.news();
                 let is_news = is_asking || matches!(*what, "copied" | "saved");
                 assert_eq!(news.len(), usize::from(is_news), "{label}");

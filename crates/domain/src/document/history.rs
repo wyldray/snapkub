@@ -191,7 +191,7 @@ mod tests {
 
     use super::*;
     use crate::document::DocumentError;
-    use crate::document::{Badge, DOWN, PicPoint, Shape, Swatch};
+    use crate::document::{Badge, DOWN, PicPoint, PicRect, Shape, Swatch};
     use crate::geometry::PxSize;
     use crate::picture::{Picture, Pixels};
 
@@ -246,8 +246,9 @@ mod tests {
         let size = PxSize::new(8_000, 5_000);
         let pixels: Arc<[u32]> = vec![0; 40_000_000].into();
         let large = || Picture::share(Arc::new(Lent(size, pixels.clone()))).unwrap();
+        let all = PicRect::of_size(size);
         let place = |h: &mut History, picture: Picture| {
-            let shape = h.current().picture_in_the_middle(picture);
+            let shape = h.current().picture_in_the_middle(all, picture);
             h.commit(h.current().with_mark(shape).unwrap().0);
         };
         let mut h = History::new(blank());
@@ -257,7 +258,7 @@ mod tests {
         // The same one again costs nothing.
         place(&mut h, first.clone());
         place(&mut h, large());
-        let full = h.current().picture_in_the_middle(large());
+        let full = h.current().picture_in_the_middle(all, large());
         let refused = h.current().with_mark(full).unwrap_err();
         assert_eq!(refused, DocumentError::TooManyPixels);
         // Two go, so there is room for one more, but not for the steps that still had both.

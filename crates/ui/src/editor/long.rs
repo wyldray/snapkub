@@ -27,6 +27,8 @@ pub(super) struct Travel {
     scroll: Scroll,
     /// How far below the upper end of the bar people hold it.
     held: Option<f32>,
+    /// People know that there is more to see.
+    is_known: bool,
 }
 
 impl Travel {
@@ -44,6 +46,10 @@ impl Travel {
 
     pub fn let_go(&mut self) {
         self.held = None;
+    }
+
+    pub fn is_known(&self) -> bool {
+        self.is_known
     }
 }
 
@@ -64,11 +70,13 @@ impl Editor {
     }
 
     fn scroll_to(&mut self, y: f32) {
+        self.travel.is_known = true;
         self.travel.scroll.send(y.clamp(0.0, self.scroll_most()));
     }
 
     /// Goes there at once.
     fn jump_to(&mut self, y: f32) {
+        self.travel.is_known = true;
         self.travel.scroll.jump(y.clamp(0.0, self.scroll_most()));
         self.follow_scroll();
     }
@@ -91,6 +99,8 @@ impl Editor {
             keys::PAGE_DOWN => to + page,
             keys::HOME => 0.0,
             keys::END => self.scroll_most(),
+            keys::UP => to - NOTCH,
+            keys::DOWN => to + NOTCH,
             _ => return false,
         };
         self.scroll_to(to);
@@ -164,7 +174,7 @@ impl Editor {
         }
     }
 
-    /// A new mark that people did not put there by hand can be anywhere.
+    /// What people did not move by hand can be out of sight.
     pub(super) fn reveal_picked(&mut self) {
         let Picked::Mark(id) = self.editing.picked() else {
             return;
@@ -173,7 +183,9 @@ impl Editor {
         if let Some(mark) = document.mark(id) {
             let place = self.box_on_window(mark.shape.outer_bounds(document.density()));
             let seen = self.scale.rect_dip(self.fit().seen());
-            self.scroll_to(self.travel.at() + place.centre().y - seen.centre().y);
+            if place.y < seen.y || place.bottom() > seen.bottom() {
+                self.scroll_to(self.travel.at() + place.centre().y - seen.centre().y);
+            }
         }
     }
 

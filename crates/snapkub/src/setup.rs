@@ -226,7 +226,9 @@ impl SetupWindow {
         match event {
             // Half an installation is worse than a second of patience.
             _ if is_busy => {}
-            PanelEvent::Dismissed | PanelEvent::Chosen(SetupCommand::Close) => self.panel.close(),
+            PanelEvent::Dismissed
+            | PanelEvent::Closed
+            | PanelEvent::Chosen(SetupCommand::Close) => self.panel.close(),
             PanelEvent::Chosen(SetupCommand::Go) => self.go(now),
             PanelEvent::Chosen(SetupCommand::ToggleIcon) => turn(&mut page.desktop_icon),
             PanelEvent::Chosen(SetupCommand::ToggleAutostart) => turn(&mut page.autostart),

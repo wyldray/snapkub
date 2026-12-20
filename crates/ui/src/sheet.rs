@@ -4,9 +4,8 @@
 use application::ports::PortError;
 use domain::{
     document::{
-        Arrow, BACKGROUND_CORNER, Document, Figure, FontName, HIGHLIGHTER_ALPHA, Head, Line, Mark,
-        MarkId, Part, PicPoint, PicRect, ROUND_CORNER, Shape, Swatch, TEXT_LINE_HEIGHT, TEXT_SIZE,
-        Text,
+        Arrow, BACKGROUND_CORNER, Document, Figure, HIGHLIGHTER_ALPHA, Head, Lettering, Line, Mark,
+        MarkId, Part, PicPoint, PicRect, ROUND_CORNER, Shape, Swatch, Text,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, checked_area},
@@ -49,6 +48,11 @@ pub fn text_style(face: Face, size: f32) -> Type {
         weight,
         face,
     }
+}
+
+/// How letters on a picture look. `face` is that of their font.
+fn style_of(letters: &Lettering, face: Face, density: f32) -> Type {
+    text_style(face, letters.size.units() * density)
 }
 
 /// Draws every mark, with one drawing unit for each pixel of the picture. `but` is left out, because
@@ -108,14 +112,14 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
             at,
             text,
             colour: c,
-            font,
+            letters,
         } => {
-            let style = text_style(p.face(font.as_ref()), TEXT_SIZE * density);
+            let style = style_of(letters, p.face(letters.font.as_ref()), density);
             // Whoever repaints a part of the picture counts on these bounds, so nothing may stick out.
             let bounds = dip_rect(mark.shape.outer_bounds(density));
             p.clipped(bounds, || {
                 for (line, row) in text.as_str().split('\n').zip(0u16..) {
-                    let down = f32::from(row) * TEXT_LINE_HEIGHT * density;
+                    let down = f32::from(row) * letters.size.line_height() * density;
                     let at = dip(at.offset(0.0, down));
                     p.words(line, at, style, Align::Left, colour(*c));
                 }
@@ -238,10 +242,16 @@ const BELOW: f32 = 0.42;
 const TEXT_MARGIN: f32 = 4.0;
 
 /// Where the words of a text are, as people see them.
-pub fn words_place(p: &Painter, at: PicPoint, text: &Text, face: Face, density: f32) -> PicRect {
-    let style = text_style(face, TEXT_SIZE * density);
+pub fn words_place(
+    p: &Painter,
+    at: PicPoint,
+    text: &Text,
+    letters: &Lettering,
+    density: f32,
+) -> PicRect {
+    let style = style_of(letters, p.face(letters.font.as_ref()), density);
     let lines = text.as_str().split('\n');
-    let more = lines.clone().skip(1).count() as f32 * TEXT_LINE_HEIGHT * density;
+    let more = lines.clone().skip(1).count() as f32 * letters.size.line_height() * density;
     let widest = lines.map(|l| p.measure(l, style)).fold(0.0, f32::max);
     PicRect::new(
         at.x,
@@ -258,10 +268,10 @@ pub fn seat(
     document: &Document,
     at: PicPoint,
     words: &str,
-    font: Option<&FontName>,
+    letters: &Lettering,
 ) -> (PicPoint, String) {
     let density = document.density();
-    let style = text_style(studio.face(font), TEXT_SIZE * density);
+    let style = style_of(letters, studio.face(letters.font.as_ref()), density);
     let margin = TEXT_MARGIN * density;
     let crop = document.crop();
     let room = (crop.w as f32 - 2.0 * margin).max(style.size);
@@ -276,7 +286,7 @@ pub fn seat(
         .split('\n')
         .map(|line| studio.measure(line.trim_end(), style))
         .fold(0.0, f32::max);
-    let more = words.matches('\n').count() as f32 * TEXT_LINE_HEIGHT * density;
+    let more = words.matches('\n').count() as f32 * letters.size.line_height() * density;
     let kept = |v: f32, least: f32, most: f32| v.min(most).max(least);
     let x = kept(
         at.x,
@@ -414,7 +424,9 @@ fn pieces(size: PxSize) -> impl Iterator<Item = PxRect> {
 
 #[cfg(test)]
 mod tests {
-    use domain::document::{Badge, Bend, COVER_ARGB, DOWN, Icon, LineStyle, LineWidth};
+    use domain::document::{
+        Badge, Bend, COVER_ARGB, DOWN, FontName, Icon, LineStyle, LineWidth, TextSize,
+    };
 
     use super::*;
     use crate::theme::SHADOW;
@@ -546,7 +558,8 @@ mod tests {
     fn long_text_moves_and_wraps_until_all_of_it_is_seen() {
         let studio = Studio::new().unwrap();
         let document = Document::new(noise(400, 300));
-        let seat = |at, words| seat(&studio, &document, at, words, None);
+        let letters = Lettering::default();
+        let seat = |at, words| seat(&studio, &document, at, words, &letters);
         assert_eq!(
             seat(pt(20.0, 100.0), "สั้น"),
             (pt(20.0, 100.0), "สั้น".to_owned())
@@ -554,14 +567,15 @@ mod tests {
         // Too close to the right and the bottom.
         let (at, words) = seat(pt(390.0, 299.0), "กดปุ่มนี้");
         assert!(at.x < 350.0 && at.y < 295.0);
-        assert!(at.x + studio.measure(&words, text_style(Face::OWN, TEXT_SIZE)) <= 396.5);
+        let style = style_of(&letters, Face::OWN, 1.0);
+        assert!(at.x + studio.measure(&words, style) <= 396.5);
         // Wider than the whole picture.
         let long = "กดปุ่มนี้แล้วรอจนกว่าหน้าจอจะเปลี่ยนเป็นสีเขียวทั้งหมดก่อนไปขั้นต่อไป";
         let (at, words) = seat(pt(200.0, 290.0), long);
         assert!(words.contains('\n'));
         assert_eq!(words.replace('\n', ""), long);
         assert!((4.0..40.0).contains(&at.x));
-        let last = at.y + words.matches('\n').count() as f32 * TEXT_LINE_HEIGHT;
+        let last = at.y + words.matches('\n').count() as f32 * letters.size.line_height();
         assert!(last < 292.0);
     }
 
@@ -577,7 +591,7 @@ mod tests {
                 at: pt(20.0, 60.0),
                 text: Text::new("กดปุ่มนี้\nแล้วรอ").unwrap(),
                 colour: Swatch::Black,
-                font: None,
+                letters: Lettering::default(),
             },
         );
         document = with(
@@ -820,7 +834,7 @@ mod tests {
             at,
             text: Text::new(words).unwrap(),
             colour: Swatch::Black,
-            font: None,
+            letters: Lettering::default(),
         }
     }
 
@@ -841,21 +855,31 @@ mod tests {
         let studio = Studio::new().unwrap();
         let density = 2.0;
         let size = PxSize::new(1200, 700);
-        let fonts = [None, FontName::new("Arial"), FontName::new("Leelawadee UI")];
-        let cases = HARD_WORDS.map(|words| fonts.clone().map(|font| (words, font)));
-        for (words, font) in cases.into_iter().flatten() {
+        let usual = TextSize::default();
+        let [smallest, .., large, _, _] = TextSize::ALL;
+        let looks = [
+            (None, usual),
+            (FontName::new("Arial"), usual),
+            (FontName::new("Leelawadee UI"), usual),
+            (None, smallest),
+            (None, large),
+        ]
+        .map(|(font, size)| Lettering { font, size });
+        let cases = HARD_WORDS.map(|words| looks.clone().map(|letters| (words, letters)));
+        for (words, letters) in cases.into_iter().flatten() {
             let at = pt(200.0, 350.0);
-            let style = text_style(studio.face(font.as_ref()), TEXT_SIZE * density);
+            let style = style_of(&letters, studio.face(letters.font.as_ref()), density);
+            let line_height = letters.size.line_height();
             let mut shape = note(at, words);
-            if let Shape::Text { font: slot, .. } = &mut shape {
-                *slot = font;
+            if let Shape::Text { letters: slot, .. } = &mut shape {
+                *slot = letters;
             }
             let bounds = shape.outer_bounds(density).pixels();
             let mut canvas = Dib::new(size).unwrap();
             studio
                 .paint(&mut canvas, Scale::ONE, PxPoint::default(), |p| {
                     for (line, row) in words.split('\n').zip(0u16..) {
-                        let down = f32::from(row) * TEXT_LINE_HEIGHT * density;
+                        let down = f32::from(row) * line_height * density;
                         let at = dip(at.offset(0.0, down));
                         p.words(line, at, style, Align::Left, SHADOW);
                     }

@@ -3,7 +3,7 @@
 
 use std::{rc::Rc, time::Instant};
 
-use application::{pictures::Pictures, ports::PortError, shelf::Shelf};
+use application::{edit::Tool, pictures::Pictures, ports::PortError, shelf::Shelf};
 use domain::{document::Choices, geometry::PxRect, picture_set::PictureId};
 use platform::{
     event_loop::Next,
@@ -72,8 +72,9 @@ pub struct Easel {
     then: Option<Then>,
     /// The file dialog can outlive the editor it was opened from.
     saving: Option<Saving>,
-    /// How the marks in the next editor look at first.
+    /// How the marks in the next editor look at first, and the tool that people had in their hand last.
     choices: Choices,
+    tool: Tool,
 }
 
 struct Work {
@@ -100,6 +101,7 @@ impl Easel {
             then: None,
             saving: None,
             choices: Choices::default(),
+            tool: Tool::Pen,
         }
     }
 
@@ -232,8 +234,8 @@ impl Easel {
         let density = pictures.dpi() as f32 / NORMAL_DPI;
         let home = order.subject.home(pictures);
         let picture = order.shelf.picture()?;
-        let (kit, choices) = (self.kit.clone(), self.choices.clone());
-        EditorWindow::open(kit, picture, density, home, choices, Some(order.from))
+        let (kit, hand) = (self.kit.clone(), (self.tool, self.choices.clone()));
+        EditorWindow::open(kit, picture, density, home, hand, Some(order.from))
     }
 
     /// While `is_choosing` the frozen screens lie on top, and no other editor may come up.
@@ -256,6 +258,7 @@ impl Easel {
             self.choices = work.window.choices().clone();
             around.asks.push(Ask::Keep(self.choices.clone()));
         }
+        self.tool = work.window.tool();
         if !work.window.is_asking() && !work.window.is_closing() {
             self.then = None;
         }
@@ -282,7 +285,7 @@ impl Easel {
     fn hear_opener(&mut self, around: &mut Around) {
         let picture = match around.opener.answer() {
             Some(open::Answer::Chosen(picture)) => picture,
-            Some(open::Answer::Failed) => return tell(around.asks, notice::BROWSE_FAILED),
+            Some(open::Answer::Failed) => return self.warn(around.asks, notice::BROWSE_FAILED),
             Some(open::Answer::Cancelled) | None => return,
         };
         let window = self.work.as_mut().map(|work| &mut work.window);
@@ -307,7 +310,16 @@ impl Easel {
             // Pins end with the app, so people who pin a picture stay.
             Ok(()) if is_pin => self.go_on(),
             Ok(()) => {}
-            Err(words) => tell(around.asks, words),
+            Err(words) => self.warn(around.asks, words),
+        }
+    }
+
+    /// Says what did not work where people are looking: in the editor, or next to the clock if it goes.
+    pub fn warn(&mut self, asks: &mut Vec<Ask>, words: Notice) {
+        let window = self.work.as_mut().map(|work| &mut work.window);
+        match window.filter(|window| !window.is_closing()) {
+            Some(window) => window.warn(words),
+            None => tell(asks, words),
         }
     }
 

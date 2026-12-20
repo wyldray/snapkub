@@ -19,13 +19,12 @@ pub const HIGHLIGHTER_ALPHA: f32 = 0.38;
 /// A step number sits in a disc of this size with a label of this size.
 pub const BADGE_RADIUS: f32 = 17.0;
 pub const BADGE_FONT_SIZE: f32 = 19.0;
-pub const TEXT_SIZE: f32 = 24.0;
 
 /// Longest text in one mark, counted in characters. A paragraph fits; a pasted page does not.
 pub const MAX_TEXT_CHARS: usize = 3_000;
 /// Longest name of a font. Windows itself allows 32 characters in most places.
 pub const MAX_FONT_NAME_CHARS: usize = 100;
-/// Letters of other fonts grow until they look as large as those of our own, but not more than this.
+/// Lettering of other fonts grow until they look as large as those of our own, but not more than this.
 pub const MAX_FONT_GROWTH: f32 = 1.45;
 
 /// The six colours the design offers, in its order.
@@ -38,6 +37,18 @@ pub enum Swatch {
     Green,
     Blue,
     Black,
+}
+
+/// How large the letters of a text are. People know these sizes from other programs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSize(u8);
+
+/// What the letters of a text look like.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lettering {
+    /// `None` is the app's own font.
+    pub font: Option<FontName>,
+    pub size: TextSize,
 }
 
 /// Names a mark for as long as it lives in a document and its undo line. A number is never reused inside one document.
@@ -94,8 +105,7 @@ pub enum Shape {
         at: PicPoint,
         text: Text,
         colour: Swatch,
-        /// `None` is the app's own font.
-        font: Option<FontName>,
+        letters: Lettering,
     },
     /// The number is not stored: it is the place among the step numbers, so deleting one closes the gap.
     Step {
@@ -143,12 +153,84 @@ impl Swatch {
         }
     }
 
+    /// For settings.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Orange => "orange",
+            Self::White => "white",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Blue => "blue",
+            Self::Black => "black",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|swatch| swatch.key() == key)
+    }
+
     /// White on white or yellow cannot be read, so those two get dark digits.
     pub const fn badge_label_argb(self) -> u32 {
         match self {
             Self::White | Self::Yellow => Self::INK_ARGB,
             _ => 0xFFFF_FFFF,
         }
+    }
+}
+
+impl Default for TextSize {
+    /// Reads well next to the interface in most pictures.
+    fn default() -> Self {
+        Self(24)
+    }
+}
+
+impl TextSize {
+    pub const ALL: [Self; 16] = [
+        Self(12),
+        Self(14),
+        Self(16),
+        Self(18),
+        Self(20),
+        Self(24),
+        Self(28),
+        Self(32),
+        Self(36),
+        Self(42),
+        Self(48),
+        Self(56),
+        Self(64),
+        Self(72),
+        Self(96),
+        Self(120),
+    ];
+
+    /// In design units.
+    pub fn units(self) -> f32 {
+        f32::from(self.0)
+    }
+
+    /// Between the places where two lines stand.
+    pub fn line_height(self) -> f32 {
+        1.5 * self.units()
+    }
+
+    pub fn larger(self) -> Option<Self> {
+        Self::ALL.into_iter().find(|size| size.0 > self.0)
+    }
+
+    pub fn smaller(self) -> Option<Self> {
+        Self::ALL.into_iter().rev().find(|size| size.0 < self.0)
+    }
+
+    /// For people and for settings.
+    pub fn number(self) -> u8 {
+        self.0
+    }
+
+    pub fn from_number(number: u64) -> Option<Self> {
+        let is_it = |size: &Self| u64::from(size.0) == number;
+        Self::ALL.into_iter().find(is_it)
     }
 }
 
@@ -257,6 +339,19 @@ mod tests {
         ] {
             assert!(FontName::new(raw).is_none(), "{}", raw.escape_unicode());
         }
+    }
+
+    #[test]
+    fn letters_grow_and_shrink_step_by_step_and_stop_at_both_ends() {
+        let usual = TextSize::default();
+        assert_eq!(usual.larger().and_then(TextSize::smaller), Some(usual));
+        let [smallest, .., largest] = TextSize::ALL;
+        assert_eq!((smallest.smaller(), largest.larger()), (None, None));
+        assert!(TextSize::ALL.is_sorted_by_key(|size| size.number()));
+        for size in TextSize::ALL {
+            assert_eq!(TextSize::from_number(size.number().into()), Some(size));
+        }
+        assert_eq!(TextSize::from_number(25), None);
     }
 
     #[test]

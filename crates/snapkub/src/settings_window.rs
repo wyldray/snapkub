@@ -132,8 +132,10 @@ impl SettingsWindow {
                 self.redraw();
                 return heard;
             }
-            PanelEvent::Dismissed if page.is_listening() => self.rest(),
-            PanelEvent::Dismissed | PanelEvent::Chosen(SettingsCommand::Close) => self.close(),
+            PanelEvent::Dismissed | PanelEvent::Closed if page.is_listening() => self.rest(),
+            PanelEvent::Dismissed
+            | PanelEvent::Closed
+            | PanelEvent::Chosen(SettingsCommand::Close) => self.close(),
             PanelEvent::Chosen(SettingsCommand::ChangeKey) => {
                 page.key_state = KeyState::Listening;
                 self.redraw();

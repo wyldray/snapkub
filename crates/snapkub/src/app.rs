@@ -324,7 +324,7 @@ impl App {
         for event in menu.events() {
             match event {
                 PanelEvent::Chosen(command) => chosen = Some(command),
-                PanelEvent::Dismissed => menu.close(),
+                PanelEvent::Dismissed | PanelEvent::Closed => menu.close(),
                 PanelEvent::Left => {
                     self.menu_left = Some(now);
                     menu.close();

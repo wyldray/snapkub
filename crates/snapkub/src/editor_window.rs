@@ -3,7 +3,10 @@
 
 use std::time::Instant;
 
-use application::{edit::Editing, ports::PortError};
+use application::{
+    edit::{Editing, Tool},
+    ports::PortError,
+};
 use domain::{
     document::Choices,
     geometry::{PxPoint, PxRect, PxSize, Scale},
@@ -46,12 +49,12 @@ impl EditorWindow {
         picture: Picture,
         density: f32,
         home: Home,
-        choices: Choices,
+        (tool, choices): (Tool, Choices),
         from: Option<PxRect>,
     ) -> Result<Self, PortError> {
         let near = from.map_or_else(pointer, PxRect::middle);
         let (free, scale) = work_area(near).ok_or(PortError::BadPicture)?;
-        let editing = Editing::new(picture, density).with_choices(choices);
+        let editing = Editing::new(picture, density).with_choices(tool, choices);
         let editor = Editor::new(editing, home, scale, free.size());
         let size = scale.size_px(editor.size());
         let middle = free.middle();
@@ -105,6 +108,23 @@ impl EditorWindow {
     /// A number that only this state of the picture has.
     pub fn revision(&self) -> u64 {
         self.panel.view.revision()
+    }
+
+    /// The tool in the hand.
+    pub fn tool(&self) -> Tool {
+        self.panel.view.tool()
+    }
+
+    #[cfg(test)]
+    pub fn warning(&self) -> Option<&str> {
+        self.panel.view.warning()
+    }
+
+    /// Says in the window what did not work.
+    pub fn warn(&mut self, words: &'static str) {
+        let was_asking = self.is_asking();
+        self.panel.view.warn(words);
+        self.show(was_asking);
     }
 
     /// The picture as people would get it now.
@@ -262,7 +282,11 @@ impl EditorWindow {
         let editor = &mut self.panel.view;
         match event {
             PanelEvent::Chosen(command) => (Change::Anything, editor.choose(command, studio)),
-            PanelEvent::Dismissed => (Change::Anything, editor.escape(studio)),
+            PanelEvent::Dismissed => (Change::Anything, editor.escape()),
+            PanelEvent::Closed => {
+                let want = editor.choose(EditorCommand::Close, studio);
+                (Change::Anything, want)
+            }
             PanelEvent::SessionEnds => {
                 self.leave();
                 (Change::Nothing, None)

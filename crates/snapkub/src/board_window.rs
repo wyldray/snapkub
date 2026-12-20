@@ -143,7 +143,7 @@ impl BoardWindow {
         for event in self.panel.events() {
             match event {
                 PanelEvent::Chosen(command) => self.follow(command, pictures, asks),
-                PanelEvent::Dismissed => self.close(),
+                PanelEvent::Dismissed | PanelEvent::Closed => self.close(),
                 PanelEvent::Focused(BoardCommand::Picture(id)) => {
                     self.change(|board| board.reveal(id));
                 }

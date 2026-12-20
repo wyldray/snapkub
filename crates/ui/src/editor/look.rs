@@ -8,8 +8,8 @@ use application::{
 };
 use domain::{
     document::{
-        BACKGROUND_CORNER, BADGE_RADIUS, BADGE_TIP, Badge, Bend, Choices, DOWN, Figure, FontName,
-        Head, Icon, LineStyle, PicPoint, PicRect, Shape, Swatch,
+        BACKGROUND_CORNER, BADGE_RADIUS, BADGE_TIP, Badge, Bend, Choices, DOWN, FIRST_NUMBERS,
+        Figure, FontName, Head, Icon, LineStyle, PicPoint, PicRect, Shape, Swatch,
     },
     geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
     picture::Picture,
@@ -60,9 +60,11 @@ const NOTE_QUESTION: u32 = 1;
 const NOTE_HINT: u32 = 2;
 const NOTE_SIZE: u32 = 3;
 const NOTE_WIDTH: u32 = 4;
+const NOTE_STEPPER: u32 = 5;
+const NOTE_WARNING: u32 = 6;
 
 /// The buttons of the tools, from top to bottom: what they do, what they are called and their icon.
-const TOOL_BUTTONS: [(EditorCommand, [&str; 2], &str); plan::TOOLS] = [
+const TOOL_BUTTONS: [(EditorCommand, [&str; 3], &str); plan::TOOLS] = [
     (EditorCommand::Tool(Tool::Pen), words::PEN, icons::EDIT),
     (
         EditorCommand::Tool(Tool::Highlighter),
@@ -94,13 +96,10 @@ impl View for Editor {
     fn controls(&self) -> Vec<Control<EditorCommand>> {
         let mut all = self.header_controls();
         all.extend(TOOL_BUTTONS.iter().enumerate().map(|(i, tool)| {
-            let (command, [name, _], _) = *tool;
-            let place = self.plan.tool(i);
-            let is_on = match command {
-                EditorCommand::Tool(tool) => self.editing.tool() == tool,
-                _ => self.document().background().is_some(),
-            };
-            choice(is_on, command, place).tip(name)
+            let (command, [name, ..], _) = *tool;
+            // Only the tool in the hand is full of colour. The backdrop is on or off beside it.
+            let is_on = command == EditorCommand::Tool(self.editing.tool());
+            choice(is_on, command, self.plan.tool(i)).tip(name)
         }));
         match self.bar() {
             Bar::Nothing => {}
@@ -116,8 +115,14 @@ impl View for Editor {
                 match tray {
                     Tray::Nothing => {}
                     Tray::Font => {
-                        let place = self.plan.tray(tray);
+                        let place = self.plan.fonts_button();
                         all.push(Control::plain(EditorCommand::Fonts, place).tip(words::FONT_TIP));
+                        let size = self.choices().letters.size;
+                        all.extend(self.stepper(
+                            (EditorCommand::Smaller, size.smaller().is_some()),
+                            (EditorCommand::Larger, size.larger().is_some()),
+                            words::SIZE_STEPS,
+                        ));
                     }
                     Tray::Badges => {
                         let names = Badge::ALL.into_iter().zip(words::BADGES).enumerate();
@@ -126,6 +131,12 @@ impl View for Editor {
                             let place = self.plan.small(tray, i);
                             choice(is_on, EditorCommand::Badge(badge), place).tip(name)
                         }));
+                        let first = self.editing.first_number();
+                        all.extend(self.stepper(
+                            (EditorCommand::CountDown, first > *FIRST_NUMBERS.start()),
+                            (EditorCommand::CountUp, first < *FIRST_NUMBERS.end()),
+                            words::COUNT_STEPS,
+                        ));
                     }
                     Tray::Figures => {
                         let names = Figure::ALL.into_iter().zip(words::FIGURES).enumerate();
@@ -134,8 +145,8 @@ impl View for Editor {
                             let place = self.plan.small(tray, i);
                             choice(is_on, EditorCommand::Figure(figure), place).tip(name)
                         }));
-                        let (is_on, place) = (self.choices().is_filled, self.plan.filled());
-                        all.push(choice(is_on, EditorCommand::Filled, place).tip(words::FILLED));
+                        let filled = Control::plain(EditorCommand::Filled, self.plan.filled());
+                        all.push(filled.tip(words::FILLED));
                     }
                     Tray::Icon => {
                         let place = self.plan.icons_button();
@@ -172,6 +183,10 @@ impl View for Editor {
     }
 
     fn is_solid(&self) -> bool {
+        true
+    }
+
+    fn takes_free_keys(&self) -> bool {
         true
     }
 
@@ -227,6 +242,7 @@ impl View for Editor {
             && tray != Tray::Nothing
         {
             p.fill(self.plan.tray_line(tray), 0.0, theme.line);
+            self.paint_stepper(tray, p, theme);
         }
         if self.is_asking {
             let bar = self.plan.question();
@@ -236,6 +252,7 @@ impl View for Editor {
             p.text(question, text, Type::regular(17.0), Align::Left, theme.ink);
         }
         self.paint_field(p);
+        self.paint_warning(p, theme);
         if let Some(popup) = &self.popup {
             popup.paint(p, theme);
         }
@@ -253,12 +270,20 @@ impl View for Editor {
         };
         let save = Type::regular(16.0);
         let loud = Type::medium(18.0);
+        if self.is_switched_on(c.command) {
+            let ring = c.place.inset(3.0);
+            p.outline(ring, corner::BUTTON - 2.0, 2.0, SNAP);
+        }
         let [_, lose, keep] = self.question();
         let done = self.done.map(|(done, _)| done);
         match c.command {
             EditorCommand::Undo => icon(icons::UNDO),
             EditorCommand::Redo => icon(icons::REDO),
+            EditorCommand::Delete => icon(icons::BIN),
+            EditorCommand::Smaller | EditorCommand::CountDown => icon(icons::MINUS),
+            EditorCommand::Larger | EditorCommand::CountUp => icon(icons::PLUS),
             EditorCommand::Read => icon(icons::READ),
+            EditorCommand::Pin if done == Some(Done::Pinned) => icon(icons::TICK),
             EditorCommand::Pin => icon(icons::PIN),
             EditorCommand::Close => icon(icons::CLOSE),
             EditorCommand::Save if done == Some(Done::Saved) => {
@@ -341,7 +366,7 @@ impl View for Editor {
             EditorCommand::Fonts => self.paint_font_button(c.place, p, theme),
             EditorCommand::Font(row) => {
                 if let Some(Popup::Fonts(fonts)) = &self.popup {
-                    fonts.paint_row(row, self.choices().font.as_ref(), p, theme);
+                    fonts.paint_row(row, self.choices().letters.font.as_ref(), p, theme);
                 }
             }
             EditorCommand::Lose => p.text(lose, c.place, save, Align::Centre, ink),
@@ -361,7 +386,19 @@ impl View for Editor {
         match c.command {
             EditorCommand::Undo => Spoken::new(words::UNDO),
             EditorCommand::Redo => Spoken::new(words::REDO),
+            EditorCommand::Delete => Spoken::new(words::DELETE),
+            EditorCommand::Smaller | EditorCommand::Larger => {
+                let [less, more] = words::SIZE_STEPS;
+                let is_more = c.command == EditorCommand::Larger;
+                Spoken::new(if is_more { more } else { less })
+            }
+            EditorCommand::CountDown | EditorCommand::CountUp => {
+                let [less, more] = words::COUNT_STEPS;
+                let is_more = c.command == EditorCommand::CountUp;
+                Spoken::new(if is_more { more } else { less })
+            }
             EditorCommand::Read => Spoken::new(words::READ),
+            EditorCommand::Pin if done == Some(Done::Pinned) => Spoken::new(words::PINNED),
             EditorCommand::Pin => Spoken::new(words::PIN),
             EditorCommand::Close => Spoken::new(words::CLOSE),
             EditorCommand::Save if done == Some(Done::Saved) => {
@@ -371,7 +408,7 @@ impl View for Editor {
             EditorCommand::Main => self.spoken_main(done),
             EditorCommand::Tool(_) | EditorCommand::Backdrop => {
                 let known = TOOL_BUTTONS.iter().find(|t| t.0 == c.command);
-                let [name, hint] = known.map_or(["", ""], |(_, words, _)| *words);
+                let [name, hint, _] = known.map_or([""; 3], |(_, words, _)| *words);
                 let said = Spoken::new(name).hint(hint);
                 match c.command {
                     // Pressed again, it goes.
@@ -447,7 +484,7 @@ impl View for Editor {
                 Spoken::named(&words::font(self.font_name())).hint(words::FONT_TIP)
             }
             EditorCommand::Font(row) => {
-                let now = self.choices().font.as_ref();
+                let now = self.choices().letters.font.as_ref();
                 match &self.popup {
                     Some(Popup::Fonts(fonts)) => fonts.spoken(row, now),
                     _ => Spoken::named(""),
@@ -478,6 +515,20 @@ impl View for Editor {
         if let Some(place) = self.size_place() {
             notes.push(Note::new(NOTE_SIZE, self.size_words(), place));
         }
+        if let Bar::Colours(tray) = self.bar()
+            && let Some(number) = self.stepper_number(tray)
+        {
+            let [_, place, _] = self.plan.stepper(tray);
+            let said = match tray {
+                Tray::Badges => words::counts_from(&number),
+                _ => words::letters_of(&number),
+            };
+            notes.push(Note::new(NOTE_STEPPER, said, place));
+        }
+        if let Some((words, _)) = &self.warning {
+            let place = self.plan.warning(0.0);
+            notes.push(Note::new(NOTE_WARNING, words.to_string(), place));
+        }
         if let Some(Popup::Lines(menu)) = &self.popup {
             notes.push(Note::new(NOTE_WIDTH, menu.width_in_words(), menu.number()));
         }
@@ -485,6 +536,9 @@ impl View for Editor {
     }
 
     fn news(&self) -> Vec<String> {
+        if let Some((words, _)) = &self.warning {
+            return vec![words.to_string()];
+        }
         if self.is_asking {
             let [question, ..] = self.question();
             return vec![question.to_owned()];
@@ -492,11 +546,17 @@ impl View for Editor {
         if let Some(chosen) = self.popup.as_ref().and_then(Popup::news) {
             return vec![chosen];
         }
-        match self.done {
-            Some((Done::Copied, _)) => vec![words::COPIED.to_owned()],
-            Some((Done::Saved, _)) => vec![words::SAVED.to_owned()],
-            _ => Vec::new(),
-        }
+        let done = self.done.map(|(done, _)| match done {
+            Done::Copied => words::COPIED,
+            Done::Saved => words::SAVED,
+            Done::Pinned => words::PINNED,
+            Done::Placed => words::PLACED,
+        });
+        let [back, again] = words::STEPPED;
+        let stepped = self
+            .stepped
+            .map(|(_, is_back)| if is_back { back } else { again });
+        stepped.or(done).map(str::to_owned).into_iter().collect()
     }
 }
 
@@ -524,6 +584,10 @@ impl Editor {
                 self.editing.can_redo(),
                 plain(EditorCommand::Redo, plan::in_pane(steps, 1)).tip(words::REDO),
             ),
+            or_off(
+                matches!(self.editing.picked(), Picked::Mark(_)) && !self.is_writing(),
+                plain(EditorCommand::Delete, plan::in_pane(steps, 2)).tip(words::DELETE),
+            ),
             plain(EditorCommand::Read, plan::in_pane(out, 0)).tip(words::READ),
         ];
         if icons > 1 {
@@ -532,7 +596,7 @@ impl Editor {
         all.extend([
             plain(EditorCommand::Save, self.plan.save(icons)).tip(words::SAVE_TIP),
             main.tip(match self.home {
-                Home::Clipboard => words::COPY_TIP,
+                Home::Clipboard => words::COPY_ENTER_TIP,
                 Home::Set => words::DONE_SET,
                 Home::Pin => words::DONE_PIN,
             }),
@@ -550,7 +614,7 @@ impl Editor {
         let (is_copied, to_clipboard) = (done == Some(Done::Copied), self.home == Home::Clipboard);
         let said = match (is_copied, to_clipboard) {
             (true, _) => Spoken::new(words::COPIED),
-            (false, true) => Spoken::new(words::COPY_TIP),
+            (false, true) => Spoken::new(words::COPY_TIP).hint(words::COPY_ENTER),
             (false, false) => Spoken::new(words::DONE),
         };
         match self.home {
@@ -596,8 +660,83 @@ impl Editor {
 
     /// The font for the next words.
     fn font_name(&self) -> &str {
-        let font = self.choices().font.as_ref();
+        let font = self.choices().letters.font.as_ref();
         font.map_or(OWN_FONT, FontName::as_str)
+    }
+
+    /// The buttons for less and for more of something, each with whether there is any.
+    fn stepper(
+        &self,
+        less: (EditorCommand, bool),
+        more: (EditorCommand, bool),
+        tips: [&'static str; 2],
+    ) -> [Control<EditorCommand>; 2] {
+        let [left, _, right] = self.plan.stepper(self.tray());
+        [(less, left, tips[0]), (more, right, tips[1])].map(|((command, is_on), place, tip)| {
+            or_off(is_on, Control::plain(command, place).tip(tip))
+        })
+    }
+
+    /// What is between those buttons.
+    fn stepper_number(&self, tray: Tray) -> Option<String> {
+        match tray {
+            Tray::Font => Some(self.choices().letters.size.number().to_string()),
+            Tray::Badges => Some(self.editing.first_number().to_string()),
+            _ => None,
+        }
+    }
+
+    fn paint_stepper(&self, tray: Tray, p: &Painter, theme: &Theme) {
+        let Some(number) = self.stepper_number(tray) else {
+            return;
+        };
+        let [_, place, _] = self.plan.stepper(tray);
+        p.text(&number, place, Type::medium(16.0), Align::Centre, theme.ink);
+        if tray == Tray::Badges {
+            let place = self.plan.stepper_words(tray);
+            p.text(
+                words::COUNT_FROM,
+                place,
+                Type::regular(14.0),
+                Align::Right,
+                theme.muted,
+            );
+        }
+    }
+
+    /// Whether this button switches something that is on.
+    fn is_switched_on(&self, command: EditorCommand) -> bool {
+        match command {
+            EditorCommand::Backdrop => self.document().background().is_some(),
+            EditorCommand::Filled => self.choices().is_filled,
+            _ => false,
+        }
+    }
+
+    fn paint_warning(&self, p: &Painter, theme: &Theme) {
+        let Some((words, _)) = &self.warning else {
+            return;
+        };
+        let style = Type::regular(16.0);
+        let place = self.plan.warning(p.measure(words, style));
+        paint_popup(p, place, theme);
+        let icon = DipRect::new(place.x + 14.0, place.y, ICON, place.h);
+        p.icon(
+            icons::WARNING,
+            icons::VIEW,
+            centred(icon, ICON),
+            icons::STROKE,
+            theme.snap_text,
+        );
+        let w = place.w - plan::WARNING_PAD - 12.0;
+        let row = DipRect::new(place.x + plan::WARNING_PAD, place.y, w, place.h);
+        p.text(
+            &p.fitted(words, style, w),
+            row,
+            style,
+            Align::Left,
+            theme.ink,
+        );
     }
 
     /// The name of the font, and a sign that a list opens.
@@ -798,9 +937,9 @@ impl Editor {
         {
             let density = document.density();
             let around = match &mark.shape {
-                Shape::Text { at, text, font, .. } => {
-                    sheet::words_place(p, *at, text, p.face(font.as_ref()), density)
-                }
+                Shape::Text {
+                    at, text, letters, ..
+                } => sheet::words_place(p, *at, text, letters, density),
                 other => other.outer_bounds(density),
             };
             let around = self.box_on_window(around).inset(-4.0);
@@ -838,18 +977,35 @@ impl Editor {
             Picked::Nothing | Picked::Mark(_) => tool,
         };
         let known = TOOL_BUTTONS.iter().find(|(command, ..)| *command == wanted);
-        let [name, hint] = known.map_or(["", ""], |(_, words, _)| *words);
-        match self.editing.picked() {
-            _ if self.is_writing() => [name, words::WRITING],
-            Picked::Mark(_) if self.points() => [name, words::PICKED_TIP],
-            Picked::Mark(_) if self.bends() => [name, words::PICKED_BEND],
-            Picked::Mark(_) => [name, words::PICKED],
-            Picked::Nothing if self.points() => [name, words::STEP_TIP],
-            Picked::Nothing if wanted == HOLDS_PICTURES && self.has_pictures() => {
-                [name, words::PICTURE_HOLDS]
-            }
-            _ => [name, hint],
+        let [name, first, again] = known.map_or([""; 3], |(_, words, _)| *words);
+        let said = match self.editing.picked() {
+            _ if self.is_writing() => words::WRITING,
+            Picked::Mark(_) => self.picked_hint(),
+            Picked::Nothing if self.fit().is_long() && !self.travel.is_known() => words::SCROLL_TIP,
+            Picked::Nothing if self.has_used_tool() => again,
+            Picked::Nothing if self.points() => words::STEP_TIP,
+            Picked::Nothing | Picked::Backdrop => first,
+        };
+        [name, said]
+    }
+
+    /// What to do with the mark that is picked.
+    fn picked_hint(&self) -> &'static str {
+        match self.editing.tool() {
+            Tool::Text => words::PICKED_TEXT,
+            Tool::Step if self.points() => words::PICKED_TIP,
+            Tool::Step => words::PICKED,
+            Tool::Arrow if self.bends() => words::PICKED_BEND,
+            Tool::Arrow => words::PICKED_ARROW,
+            _ => words::PICKED_BOX,
         }
+    }
+
+    /// Whether the tool in the hand has left something on the picture.
+    fn has_used_tool(&self) -> bool {
+        let document = self.document();
+        let is_cropped = document.crop().size() != document.picture().size();
+        self.editing.has_own_marks() || (self.editing.tool() == Tool::Crop && is_cropped)
     }
 
     fn lines_tip(&self) -> &'static str {

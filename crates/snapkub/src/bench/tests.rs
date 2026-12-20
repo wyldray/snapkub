@@ -484,7 +484,8 @@ fn words_that_could_not_be_copied_are_not_cut_out() {
     rig.actor().ctrl(X);
     Stage::while_clipboard_is_held(|| rig.run(400)).unwrap();
     assert!(rig.editor().is_dirty());
-    assert_eq!(rig.asks, [Ask::Tell(notice::COPY_FAILED.to_owned())]);
+    assert_eq!(rig.editor().warning(), Some(notice::COPY_FAILED));
+    assert_eq!(rig.asks, []);
 }
 
 #[test]
@@ -526,7 +527,7 @@ fn a_picture_from_a_file_lands_on_the_picture_that_is_being_edited() {
     assert!(rig.bench.opener.is_asking());
     // One dialog at a time.
     rig.choose(EditorCommand::Browse);
-    assert_eq!(rig.asks, [Ask::Tell(notice::BROWSE_OPEN.to_owned())]);
+    assert_eq!(rig.editor().warning(), Some(notice::BROWSE_OPEN));
     // Work goes on while it is open.
     rig.cover();
     let red = Picture::new(PxSize::new(40, 20), vec![0xFFFF_0000; 800]).unwrap();
@@ -535,7 +536,7 @@ fn a_picture_from_a_file_lands_on_the_picture_that_is_being_edited() {
     assert_eq!(out.pixel(PxPoint::new(150, 100)), Some(0xFFFF_0000));
     assert_eq!(out.pixel(PxPoint::new(30, 30)), Some(Swatch::Black.argb()));
     assert_eq!(out.pixel(PxPoint::new(250, 100)), Some(GREY));
-    assert_eq!(rig.asks.len(), 1);
+    assert_eq!(rig.asks, []);
 }
 
 #[test]
@@ -559,12 +560,13 @@ fn the_next_editor_begins_with_the_font_that_people_chose() {
     // The first one after ours.
     rig.choose(EditorCommand::Font(2));
     let choices = rig.editor().choices().clone();
-    assert!(choices.font.is_some());
+    assert!(choices.letters.font.is_some());
     assert_eq!(rig.asks, [Ask::Keep(choices.clone())]);
     rig.actor().key(ESC);
     rig.settle();
     assert!(!rig.is_editing());
     rig.capture_and_edit();
     assert_eq!(*rig.editor().choices(), choices);
+    assert_eq!(rig.editor().tool(), Tool::Text);
     assert_eq!(rig.asks.len(), 1);
 }

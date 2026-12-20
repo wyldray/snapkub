@@ -17,6 +17,7 @@ use ui::{
     face::Face,
     painter::{Align, Studio, Type},
     panel::{Hand, Touch, View},
+    strings::notice,
     theme::{Colour, Theme},
 };
 
@@ -118,6 +119,48 @@ impl<'a> Desk<'a> {
     fn write(&mut self, at: (f32, f32), words: &str, colour: Swatch) {
         self.drag(Tool::Text, colour, &[at]);
         self.editor.type_words(words, self.studio);
+    }
+}
+
+/// Letters of every size, a warning, and what the small buttons look like on a small screen.
+fn letter_shots(studio: &Studio, dir: &Path, free: PxSize, rest: Touch) {
+    let mut desk = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
+    for (i, steps) in [0, 3, 6].into_iter().enumerate() {
+        desk.write((40.0, 60.0 + 100.0 * i as f32), "กดตรงนี้", Swatch::Blue);
+        for _ in 0..steps {
+            desk.choose(Command::Larger);
+        }
+        desk.editor.finish_writing(studio);
+        for _ in 0..steps {
+            desk.editor.escape();
+            desk.choose(Command::Smaller);
+        }
+    }
+    desk.hand(Hand::Down, (80.0, 250.0));
+    desk.hand(Hand::Drag, (200.0, 270.0));
+    desk.hand(Hand::Up, (200.0, 270.0));
+    shot(
+        studio,
+        dir,
+        "editor-letters",
+        &desk.editor,
+        false,
+        144,
+        rest,
+    );
+    desk.editor.warn(notice::TOO_MANY_PICTURES);
+    for (name, dark) in [("editor-warning", false), ("editor-warning-dark", true)] {
+        shot(studio, dir, name, &desk.editor, dark, 144, rest);
+    }
+    let small = PxSize::new(1920, 984);
+    for (name, tool) in [
+        ("editor-small-text", Tool::Text),
+        ("editor-small-steps", Tool::Step),
+    ] {
+        let mut desk = Desk::new(studio, PIECE, Home::Clipboard, 192, small);
+        desk.choose(Command::Tool(tool));
+        desk.choose(Command::Filled);
+        shot(studio, dir, name, &desk.editor, false, 192, rest);
     }
 }
 
@@ -247,6 +290,7 @@ pub fn editors(studio: &Studio, dir: &Path) {
     }
 
     line_shots(studio, dir, free, rest);
+    letter_shots(studio, dir, free, rest);
 
     let mut icons = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
     for (i, icon) in Icon::all().enumerate() {

@@ -317,7 +317,7 @@ impl TextWindow {
                 }
                 (Change::Nothing, None)
             }
-            PanelEvent::Dismissed => (Change::Nothing, Some(Want::Close)),
+            PanelEvent::Dismissed | PanelEvent::Closed => (Change::Nothing, Some(Want::Close)),
             _ => (Change::Nothing, None),
         }
     }

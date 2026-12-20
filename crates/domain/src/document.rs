@@ -35,12 +35,12 @@ pub use history::{History, MAX_UNDO_STEPS};
 pub use icon::{ICON_LINE, ICON_SIZE, Icon};
 pub use line::{DOUBLE_APART, DOUBLE_WIDTH, Line, LineStyle, LineWidth, WAVE_HEIGHT, WAVE_LENGTH};
 pub use mark::{
-    BADGE_FONT_SIZE, BADGE_RADIUS, FontName, HIGHLIGHTER_ALPHA, MAX_FONT_GROWTH,
-    MAX_FONT_NAME_CHARS, MAX_TEXT_CHARS, Mark, MarkId, Shape, Swatch, TEXT_SIZE, Text,
+    BADGE_FONT_SIZE, BADGE_RADIUS, FontName, HIGHLIGHTER_ALPHA, Lettering, MAX_FONT_GROWTH,
+    MAX_FONT_NAME_CHARS, MAX_TEXT_CHARS, Mark, MarkId, Shape, Swatch, Text, TextSize,
 };
 pub use redact::COVER_ARGB;
 pub use reshape::Handle;
-pub use shape::{TEXT_LINE_HEIGHT, badge_circle};
+pub use shape::badge_circle;
 pub use stroke::{MAX_STROKE_POINTS, Stroke, StrokeBuilder};
 
 use crate::geometry::{PxRect, PxSize};
@@ -49,6 +49,9 @@ use reshape::{snap_to_45, square_corner};
 
 /// A walkthrough rarely needs a few dozen marks. 500 keeps every undo step and every click test cheap.
 pub const MAX_MARKS: usize = 500;
+
+/// Step numbers begin at one of these. Nobody counts further, and more digits do not fit into a badge.
+pub const FIRST_NUMBERS: std::ops::RangeInclusive<u32> = 1..=99;
 
 /// The design throws away a crop smaller than this: it is a slip of the hand, not a crop.
 pub const MIN_CROP_SIDE: i32 = 16;
@@ -113,6 +116,8 @@ pub struct Document {
     background: Option<Swatch>,
     /// How many picture pixels a design unit takes, so that marks are as large as what they point at.
     density: f32,
+    /// What the first step number says.
+    first_number: u32,
     next_id: u32,
 }
 
@@ -124,6 +129,7 @@ impl Document {
             crop: None,
             background: None,
             density: 1.0,
+            first_number: *FIRST_NUMBERS.start(),
             next_id: 0,
         }
     }
@@ -158,12 +164,13 @@ impl Document {
     /// Whether people could not tell the two apart. Both come from the same picture.
     fn looks_like(&self, other: &Self) -> bool {
         let same = |(a, b): (&Arc<Mark>, &Arc<Mark>)| Arc::ptr_eq(a, b) || a == b;
-        (self.crop, self.background) == (other.crop, other.background)
+        (self.crop, self.background, self.first_number)
+            == (other.crop, other.background, other.first_number)
             && self.marks.len() == other.marks.len()
             && self.marks.iter().zip(other.marks.iter()).all(same)
     }
 
-    /// The label of a step number: its place among the step numbers.
+    /// The label of a step number: its place among the step numbers, counted from `first_number`.
     /// Worked out each time, so deleting one makes the rest close ranks and no number is skipped.
     pub fn step_number(&self, id: MarkId) -> Option<u32> {
         let mut count = 0u32;
@@ -173,10 +180,27 @@ impl Document {
                 count = count.saturating_add(1);
             }
             if mark.id == id {
-                return is_step.then_some(count);
+                return is_step.then(|| self.first_number.saturating_add(count - 1));
             }
         }
         None
+    }
+
+    pub fn first_number(&self) -> u32 {
+        self.first_number
+    }
+
+    /// Step numbers begin at this one, or at the nearest that can be the first.
+    pub fn counted_from(&self, number: u32) -> Self {
+        Self {
+            first_number: number.clamp(*FIRST_NUMBERS.start(), *FIRST_NUMBERS.end()),
+            ..self.clone()
+        }
+    }
+
+    pub fn has_steps(&self) -> bool {
+        let is_step = |mark: &Arc<Mark>| matches!(mark.shape, Shape::Step { .. });
+        self.marks.iter().any(is_step)
     }
 
     /// The part of the picture that is kept: all of it unless cropped.
@@ -302,10 +326,15 @@ impl Document {
         }
     }
 
-    /// Another picture in the middle of the part that is kept. It leaves enough of what is below to see,
-    /// and is never larger than it is by itself.
-    pub fn picture_in_the_middle(&self, picture: Picture) -> Shape {
-        let crop = self.kept_area();
+    /// Another picture in the middle of what people see of the part that is kept. It leaves enough of what
+    /// is below to see, and is never larger than it is by itself.
+    pub fn picture_in_the_middle(&self, seen: PicRect, picture: Picture) -> Shape {
+        let kept = self.kept_area();
+        let crop = if seen.is_finite() {
+            seen.clamp_within(kept)
+        } else {
+            kept
+        };
         let size = picture.size();
         let (w, h) = (size.w as f32, size.h as f32);
         let times = (crop.width() / 2.0 / w)
@@ -372,7 +401,7 @@ impl Document {
         &self,
         at: PicPoint,
         tolerance: f32,
-        wanted: impl Fn(&Shape) -> bool,
+        wanted: impl Fn(&Mark) -> bool,
     ) -> Option<MarkId> {
         if !at.is_finite() {
             return None;
@@ -381,7 +410,7 @@ impl Document {
         self.marks
             .iter()
             .rev()
-            .find(|m| wanted(&m.shape) && m.shape.is_under(at, tolerance, self.density))
+            .find(|m| wanted(m) && m.shape.is_under(at, tolerance, self.density))
             .map(|m| m.id)
     }
 
@@ -542,14 +571,14 @@ impl Document {
         self.replacing(index, shape)
     }
 
-    /// Another font for a text mark. `None` is the app's own.
-    pub fn with_font(&self, id: MarkId, name: Option<FontName>) -> Result<Self, DocumentError> {
+    /// Other letters for a text mark.
+    pub fn with_letters(&self, id: MarkId, wanted: Lettering) -> Result<Self, DocumentError> {
         let (index, mark) = self.find(id)?;
         let mut shape = mark.shape.clone();
-        let Shape::Text { font, .. } = &mut shape else {
+        let Shape::Text { letters, .. } = &mut shape else {
             return Err(DocumentError::NotText);
         };
-        *font = name;
+        *letters = wanted;
         self.replacing(index, shape)
     }
 
@@ -768,12 +797,12 @@ impl Document {
                 at,
                 text,
                 colour,
-                font,
+                letters,
             } => Shape::Text {
                 at: self.fitted_point(at)?,
                 text,
                 colour,
-                font,
+                letters,
             },
             Shape::Step {
                 at,
@@ -949,7 +978,7 @@ mod tests {
     #[test]
     fn the_topmost_mark_is_hit_first() {
         let d = blank(300, 200);
-        let any = |_: &Shape| true;
+        let any = |_: &Mark| true;
         let (d, bottom) = add(&d, cover(50.0, 50.0, 150.0, 150.0));
         let (d, middle) = add(&d, frame(60.0, 60.0, 140.0, 140.0));
         let (d, top) = add(&d, step(pt(100.0, 100.0)));
@@ -960,7 +989,7 @@ mod tests {
         assert_eq!(d.hit(pt(55.0, 55.0), 0.0, any), Some(bottom));
         assert_eq!(d.hit(pt(250.0, 180.0), 0.0, any), None);
         // Whoever looks for a cover sees through what lies on it.
-        let is_cover = |s: &Shape| matches!(s, Shape::Cover { .. });
+        let is_cover = |m: &Mark| matches!(m.shape, Shape::Cover { .. });
         assert_eq!(d.hit(pt(100.0, 100.0), 0.0, is_cover), Some(bottom));
         // Take the top one away and the next shows through.
         let d = d.without_mark(top).unwrap();
@@ -970,7 +999,7 @@ mod tests {
     #[test]
     fn tolerance_makes_thin_marks_easier_to_hit_and_bad_values_do_nothing() {
         let d = blank(300, 200);
-        let any = |_: &Shape| true;
+        let any = |_: &Mark| true;
         let (d, line) = add(&d, pen(&[pt(10.0, 100.0), pt(200.0, 100.0)]));
         assert_eq!(d.hit(pt(100.0, 108.0), 0.0, any), None);
         assert_eq!(d.hit(pt(100.0, 108.0), 8.0, any), Some(line));
@@ -1001,7 +1030,7 @@ mod tests {
                 at: pt(10.0, 10.0),
                 text: Text::new("hi").unwrap(),
                 colour: Swatch::White,
-                font: None,
+                letters: Lettering::default(),
             },
             step(pt(10.0, 10.0)),
             cover(10.0, 10.0, 40.0, 30.0),
@@ -1163,6 +1192,13 @@ mod tests {
             (Some(1), Some(2))
         );
         assert_eq!(d.step_number(one), None);
+        // A picture that is the next one of several goes on counting.
+        let next = d.counted_from(4);
+        assert_eq!(numbers(&next), [None, Some(4), Some(5)]);
+        assert!(!next.looks_like(&d) && next.has_steps() && !blank(20, 20).has_steps());
+        for (number, first) in [(0, 1), (99, 99), (u32::MAX, 99)] {
+            assert_eq!(d.counted_from(number).first_number(), first);
+        }
     }
 
     #[test]
@@ -1174,7 +1210,7 @@ mod tests {
                 at: pt(10.0, 40.0),
                 text: Text::new("old").unwrap(),
                 colour: Swatch::Orange,
-                font: None,
+                letters: Lettering::default(),
             },
         );
         let d2 = d
@@ -1211,7 +1247,7 @@ mod tests {
                 at: pt(10.0, 40.0),
                 text: Text::new(&long).unwrap(),
                 colour: Swatch::Black,
-                font: None,
+                letters: Lettering::default(),
             },
         );
         assert_eq!(words(&d, t).chars().count(), MAX_TEXT_CHARS);
@@ -1238,7 +1274,7 @@ mod tests {
                 at: pt(nan, nan),
                 text: Text::new("x").unwrap(),
                 colour: Swatch::Blue,
-                font: None,
+                letters: Lettering::default(),
             },
         ] {
             assert_eq!(d.with_mark(shape).unwrap_err(), DocumentError::NotFinite);
@@ -1517,7 +1553,7 @@ mod tests {
                 at: pt(5.0, 20.0),
                 text: Text::new("account 12345").unwrap(),
                 colour: Swatch::Blue,
-                font: None,
+                letters: Lettering::default(),
             },
         );
         let shown = format!("{d:?}");

@@ -9,7 +9,10 @@ use std::{
 
 use application::ports::{PortError, SettingsStore};
 use domain::{
-    document::{Badge, Bend, Choices, Figure, FontName, Head, Icon, Line, LineStyle, LineWidth},
+    document::{
+        Badge, Bend, Choices, Figure, FontName, Head, Icon, Lettering, Line, LineStyle, LineWidth,
+        Swatch, TextSize,
+    },
     settings::{Settings, TIPS_AT_FIRST},
 };
 use serde_json::{Value, json};
@@ -94,7 +97,19 @@ fn parse(v: &Value) -> Settings {
             .unwrap_or(usual.tips_left),
         welcomed: flag("welcomed", usual.welcomed),
         choices: Choices {
-            font: word("textFont").and_then(FontName::new),
+            colour: word("colour")
+                .and_then(Swatch::from_key)
+                .unwrap_or(usual.choices.colour),
+            highlight: word("highlight")
+                .and_then(Swatch::from_key)
+                .unwrap_or(usual.choices.highlight),
+            letters: Lettering {
+                font: word("textFont").and_then(FontName::new),
+                size: v["textSize"]
+                    .as_u64()
+                    .and_then(TextSize::from_number)
+                    .unwrap_or_default(),
+            },
             line: Line {
                 width: v["lineWidth"]
                     .as_u64()
@@ -125,7 +140,10 @@ fn to_json(s: &Settings) -> Value {
         "hotkey": s.hotkey.to_string(),
         "tipsLeft": s.tips_left,
         "welcomed": s.welcomed,
-        "textFont": s.choices.font.as_ref().map(FontName::as_str),
+        "colour": s.choices.colour.key(),
+        "highlight": s.choices.highlight.key(),
+        "textFont": s.choices.letters.font.as_ref().map(FontName::as_str),
+        "textSize": s.choices.letters.size.number(),
         "lineWidth": s.choices.line.width.number(),
         "lineStyle": s.choices.line.style.key(),
         "arrowHead": s.choices.head.key(),
@@ -152,7 +170,12 @@ mod tests {
             tips_left: 3,
             welcomed: true,
             choices: Choices {
-                font: FontName::new("TH Sarabun New"),
+                colour: Swatch::Blue,
+                highlight: Swatch::Green,
+                letters: Lettering {
+                    font: FontName::new("TH Sarabun New"),
+                    size: TextSize::ALL[0],
+                },
                 line: Line {
                     width: LineWidth::THICKEST,
                     style: LineStyle::Dotted,
@@ -171,7 +194,7 @@ mod tests {
     #[test]
     fn one_bad_value_costs_only_itself() {
         let s = read(
-            r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"textFont":"a\u0000b","lineWidth":300,"lineStyle":"wavy","arrowHead":1,"arrowBend":"round","badge":"cloud","figure":7,"filled":"yes","icon":""}"#,
+            r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"colour":"pink","highlight":3,"textFont":"a\u0000b","textSize":25,"lineWidth":300,"lineStyle":"wavy","arrowHead":1,"arrowBend":"round","badge":"cloud","figure":7,"filled":"yes","icon":""}"#,
         );
         assert_eq!(
             s,

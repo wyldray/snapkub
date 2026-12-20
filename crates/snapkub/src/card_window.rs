@@ -127,7 +127,7 @@ impl CardWindow {
             .into_iter()
             .filter_map(|event| match event {
                 PanelEvent::Chosen(command) => Some(command),
-                PanelEvent::Dismissed => {
+                PanelEvent::Dismissed | PanelEvent::Closed => {
                     self.close();
                     None
                 }

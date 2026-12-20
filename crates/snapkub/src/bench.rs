@@ -496,7 +496,8 @@ impl Bench {
         let on_card = std::mem::take(&mut self.saving_card);
         match (answer, &mut self.card) {
             (Answer::Saved, Some(card)) if on_card => card.show_saved(),
-            (Answer::Failed, _) => self.tell(notice::SAVE_FAILED),
+            (Answer::Failed, _) if on_card => self.tell(notice::SAVE_FAILED),
+            (Answer::Failed, _) => self.easel.warn(&mut self.asks, notice::SAVE_FAILED),
             (Answer::Saved | Answer::Cancelled, _) => {}
         }
     }

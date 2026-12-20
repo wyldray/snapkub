@@ -4,8 +4,8 @@
 
 use domain::{
     document::{
-        Badge, Bend, Document, Figure, Handle, Head, Icon, Line, LineStyle, LineWidth, MarkId,
-        PicPoint, PicRect, Shape, Stroke, Swatch, Text,
+        Badge, Bend, Document, Figure, Handle, Head, Icon, Lettering, Line, LineStyle, LineWidth,
+        MarkId, PicPoint, PicRect, Shape, Stroke, Swatch, Text,
     },
     geometry::{PxPoint, PxRect, PxSize},
     picture::Picture,
@@ -61,7 +61,7 @@ impl Dice {
                 at: from,
                 text: Text::new("ลับ secret 😀")?,
                 colour,
-                font: None,
+                letters: Lettering::default(),
             },
             3 => Shape::Step {
                 at: from,

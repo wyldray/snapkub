@@ -76,6 +76,10 @@ pub trait View {
     fn is_typing(&self) -> bool {
         false
     }
+    /// Enter and the arrow keys are for the panel as a whole, as long as no button has the keyboard.
+    fn takes_free_keys(&self) -> bool {
+        false
+    }
     /// The part of the glass that `dress` covers completely, so nobody has to pour it.
     fn covered(&self, _: Scale) -> PxRect {
         PxRect::default()
@@ -205,8 +209,10 @@ pub enum PanelEvent<C> {
     Moved,
     /// A key the panel has no use for itself.
     Key(KeyPress),
-    /// Esc or Alt+F4.
+    /// Esc.
     Dismissed,
+    /// Alt+F4, or a screen reader wants the window to go.
+    Closed,
     /// Another window became active.
     Left,
     /// People want to sign out, and Windows waits because of `object_to_session_end`.
@@ -752,7 +758,7 @@ impl<V: View> Panel<V> {
                 focus::remember();
                 Some(PanelEvent::Left)
             }
-            Input::Close => Some(PanelEvent::Dismissed),
+            Input::Close => Some(PanelEvent::Closed),
             Input::SessionEnds => Some(PanelEvent::SessionEnds),
             Input::Key(key) if self.view.is_typing() => Some(PanelEvent::Key(key)),
             Input::Key(key) => self.key(key),
@@ -793,7 +799,7 @@ impl<V: View> Panel<V> {
                 self.inbox.voice()?.repeat_news();
                 None
             }
-            Request::Close => Some(PanelEvent::Dismissed),
+            Request::Close => Some(PanelEvent::Closed),
         }
     }
 
@@ -975,7 +981,11 @@ impl<V: View> Panel<V> {
         if key.code != ESC && self.view.controls().is_empty() {
             return Some(PanelEvent::Key(key));
         }
+        let is_free = self.touch.focus.is_none() && self.view.takes_free_keys();
         match key.code {
+            code if is_free && (code == ENTER || ARROWS.contains(&code)) => {
+                Some(PanelEvent::Key(key))
+            }
             TAB if !key.alt && !key.ctrl => self.step_focus(!key.shift),
             arrow if ARROWS.contains(&arrow) && !key.alt && !key.ctrl => {
                 let way = WAYS.get(usize::from(arrow - ARROWS.start()))?;

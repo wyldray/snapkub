@@ -7,11 +7,8 @@ use super::geom::{Circle, PicPoint, PicRect, distance_to_segment};
 use super::head::{Arrow, Part};
 use super::icon::ICON_LINE;
 use super::line::Line;
-use super::mark::{BADGE_RADIUS, Shape, Swatch, TEXT_SIZE, Text};
+use super::mark::{BADGE_RADIUS, Lettering, Shape, Swatch, Text};
 use crate::typing::hangs_on;
-
-/// Distance between the baselines of two lines of text.
-pub const TEXT_LINE_HEIGHT: f32 = 1.5 * TEXT_SIZE;
 
 /// Edges are soft, so a repaint reaches one pixel past what the shape strictly covers.
 const ANTIALIAS_MARGIN: f32 = 1.0;
@@ -177,9 +174,12 @@ impl Shape {
                 let reach = all.fold(bounds_of(&way), PicRect::union);
                 reach.grow(self.half_width(density) + margin)
             }
-            Self::Text { at, text, font, .. } => {
-                let room = if font.is_some() { WILDEST } else { 1.0 };
-                text_box(*at, text, &WIDE_FIT, room, density).grow(margin)
+            Self::Text {
+                at, text, letters, ..
+            } => {
+                let is_own = letters.font.is_none();
+                let room = if is_own { 1.0 } else { WILDEST };
+                text_box(*at, (text, letters), &WIDE_FIT, room, density).grow(margin)
             }
             Self::Step { at, badge, .. } => {
                 // Far enough for a tip in every direction.
@@ -269,7 +269,9 @@ impl Shape {
                 });
                 is_on_tail || p.distance(*at) <= BADGE_RADIUS * density + tolerance
             }
-            Self::Text { at, text, .. } => text_box(*at, text, &SNUG_FIT, 1.0, density)
+            Self::Text {
+                at, text, letters, ..
+            } => text_box(*at, (text, letters), &SNUG_FIT, 1.0, density)
                 .grow(tolerance)
                 .contains(p),
         }
@@ -357,15 +359,21 @@ fn is_near(line: &[PicPoint], p: PicPoint, reach: f32) -> bool {
 
 /// A box for the text, with letters that take `room` times as much as `fit` says. `at` is the left end
 /// of the first baseline.
-fn text_box(at: PicPoint, text: &Text, fit: &TextFit, room: f32, density: f32) -> PicRect {
+fn text_box(
+    at: PicPoint,
+    (text, letters): (&Text, &Lettering),
+    fit: &TextFit,
+    room: f32,
+    density: f32,
+) -> PicRect {
     let lines = text.as_str().split('\n');
     let width = lines
         .clone()
         .map(|line| line.chars().map(fit.advance).sum())
         .fold(0.0, f32::max);
-    let last_baseline = lines.skip(1).count() as f32 * TEXT_LINE_HEIGHT * density;
+    let last_baseline = lines.skip(1).count() as f32 * letters.size.line_height() * density;
     let pile = highest_pile(text.as_str()).saturating_sub(ORDINARY_PILE) as f32 * fit.piled;
-    let size = TEXT_SIZE * room * density;
+    let size = letters.size.units() * room * density;
     PicRect::new(
         at.x - fit.before * size,
         at.y - (fit.above + pile) * size,
@@ -388,6 +396,7 @@ mod tests {
     use crate::document::figure::Figure;
     use crate::document::head::Head;
     use crate::document::line::{LineStyle, LineWidth};
+    use crate::document::mark::TextSize;
     use crate::document::stroke::Stroke;
 
     fn pt(x: f32, y: f32) -> PicPoint {
@@ -508,21 +517,36 @@ mod tests {
             at: pt(10.0, 100.0),
             text: Text::new("hello").unwrap(),
             colour: Swatch::Black,
-            font: None,
+            letters: Lettering::default(),
         };
         let two = Shape::Text {
             at: pt(10.0, 100.0),
             text: Text::new("hello\nhello world").unwrap(),
             colour: Swatch::Black,
-            font: None,
+            letters: Lettering::default(),
         };
         assert!(two.outer_bounds(1.0).bottom > one.outer_bounds(1.0).bottom);
         assert!(two.outer_bounds(1.0).right > one.outer_bounds(1.0).right);
         // Just right of the letters is still inside the repaint box but outside the click box.
-        let past_the_word = pt(10.0 + 5.0 * 0.6 * TEXT_SIZE + 8.0, 95.0);
+        let past_the_word = pt(10.0 + 5.0 * 0.6 * TextSize::default().units() + 8.0, 95.0);
         assert!(one.outer_bounds(1.0).contains(past_the_word));
         assert!(!one.is_under(past_the_word, 0.0, 1.0));
         assert!(one.is_under(pt(20.0, 95.0), 0.0, 1.0));
+    }
+
+    #[test]
+    fn large_letters_take_more_room_and_are_easier_to_hit() {
+        let of_size = |size| Shape::Text {
+            at: pt(0.0, 0.0),
+            text: Text::new("one\ntwo").unwrap(),
+            colour: Swatch::Black,
+            letters: Lettering { font: None, size },
+        };
+        let [small, .., large] = TextSize::ALL.map(of_size);
+        let times = small.outer_bounds(1.0).height() / large.outer_bounds(1.0).height();
+        assert!((0.05..0.2).contains(&times), "{times}");
+        let beside = pt(60.0, 100.0);
+        assert!(large.is_under(beside, 0.0, 1.0) && !small.is_under(beside, 0.0, 1.0));
     }
 
     #[test]
@@ -533,13 +557,13 @@ mod tests {
                 at: pt(0.0, 0.0),
                 text,
                 colour: Swatch::Black,
-                font: None,
+                letters: Lettering::default(),
             };
             text.outer_bounds(1.0)
         };
         let plain = bounds("กี่");
         let piled = bounds(&format!("ก{}", "\u{0E48}".repeat(30)));
-        assert!(piled.top < plain.top - 7.0 * TEXT_SIZE);
+        assert!(piled.top < plain.top - 7.0 * TextSize::default().units());
         assert!(piled.bottom > plain.bottom);
     }
 

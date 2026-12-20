@@ -419,8 +419,25 @@ fn undoing_a_mark_does_not_move_the_picture() {
 }
 
 #[test]
+fn the_hint_is_about_scrolling_until_people_have_done_it() {
+    let mut desk = long();
+    assert_eq!(desk.editor.hint()[1], words::SCROLL_TIP);
+    desk.editor.key(
+        KeyPress {
+            code: keys::DOWN,
+            ..KeyPress::default()
+        },
+        &desk.studio,
+    );
+    desk.rest();
+    assert!(desk.down() > 0);
+    assert_ne!(desk.editor.hint()[1], words::SCROLL_TIP);
+}
+
+#[test]
 fn a_picture_that_is_placed_comes_into_sight() {
     let mut desk = long();
+    desk.scroll(5.0);
     assert_eq!(desk.editor.place(striped(300, 200), &desk.studio), None);
     desk.rest();
     let placed = desk.editor.document().marks()[0].shape.extent();
@@ -440,6 +457,8 @@ fn people_see_the_right_rows_and_nothing_else_moves() {
         let width = face.size().w;
         let (scale, plan) = (desk.editor.scale, desk.editor.plan);
         let way = scale.rect_px(plan.scroll_way());
+        // The hint is about scrolling until people have done it.
+        let hint = plan.hint(Tray::Line).map(|line| scale.rect_px(line));
         for notches in [0.0, 1.0, 17.3, 9_999.0] {
             desk.scroll(notches);
             // The glass is poured only once.
@@ -460,7 +479,8 @@ fn people_see_the_right_rows_and_nothing_else_moves() {
             }
             for (i, (now, before)) in (0..).zip(front.iter().zip(&first)) {
                 let at = PxPoint::new(i % width, i / width);
-                if !seen.contains(at) && !way.contains(at) {
+                let may_change = [seen, way, hint[0], hint[1]];
+                if !may_change.iter().any(|place| place.contains(at)) {
                     assert_eq!(now, before, "{at:?}");
                 }
             }
