@@ -425,7 +425,7 @@ fn is_our_file(name: &OsStr) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn random() -> Result<u128, PortError> {
+pub(crate) fn random() -> Result<u128, PortError> {
     let mut bytes = [0; 16];
     // SAFETY: the buffer is ours for the length of the call.
     unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
@@ -435,7 +435,7 @@ fn random() -> Result<u128, PortError> {
 }
 
 /// Fails if the folder is already there, so nobody can lay one out for us beforehand.
-fn make_private(folder: &Path) -> Result<(), PortError> {
+pub(crate) fn make_private(folder: &Path) -> Result<(), PortError> {
     let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
     let mut rights = PSECURITY_DESCRIPTOR::default();
     // SAFETY: the text and the path end in zero and outlive the calls. Windows allocates `rights`,

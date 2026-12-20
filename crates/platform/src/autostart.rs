@@ -1,123 +1,257 @@
 //! Starting with Windows. The registry is the only place this is kept, so it can never disagree
 //! with a copy of ours.
 
-use std::os::windows::ffi::OsStrExt;
+use std::path::PathBuf;
 
 use application::ports::{Autostart, PortError};
-use windows::{
-    Win32::{
-        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR},
-        System::Registry::{
-            HKEY_CURRENT_USER, REG_ROUTINE_FLAGS, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
-            RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
-        },
-    },
-    core::{PCWSTR, w},
+use windows::Win32::System::Registry::RRF_RT_REG_BINARY;
+
+use crate::{
+    error::from_io,
+    registry::{self, LONGEST_COMMAND, Stored},
 };
 
-const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const NAME: PCWSTR = w!("SnapKub");
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const NAME: &str = "SnapKub";
 /// Where Windows keeps what people switched off in Task Manager or in its own settings.
-const APPROVED: PCWSTR =
-    w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
-/// The longest path Windows knows, with its quotes and closing zero.
-const LONGEST: usize = 32_770;
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
-pub struct RunKey;
+/// Starting with Windows, for one program file.
+#[derive(Clone)]
+pub struct RunKey {
+    program: PathBuf,
+    run: String,
+    approved: String,
+}
+
+/// What the two values were, to put them back if something later fails.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Kept {
+    run: Option<Stored>,
+    approved: Option<Stored>,
+}
 
 impl RunKey {
+    /// For `program`, in the places where Windows looks.
+    pub fn of(program: PathBuf) -> Self {
+        Self::at(program, RUN.to_owned(), APPROVED.to_owned())
+    }
+
+    /// For the file that is running now.
+    pub fn of_this_program() -> Result<Self, PortError> {
+        let program = std::env::current_exe().map_err(|e| from_io("find our own file", &e))?;
+        Ok(Self::of(program))
+    }
+
+    /// The same with other keys than Windows' own, so that a test never touches the real ones.
+    pub(crate) fn at(program: PathBuf, run: String, approved: String) -> Self {
+        Self {
+            program,
+            run,
+            approved,
+        }
+    }
+
     /// People switched it off outside the app. Windows marks that with an odd first byte.
-    fn is_held_back() -> bool {
-        read(APPROVED, RRF_RT_REG_BINARY, 64)
-            .and_then(|v| v.first().copied())
+    fn is_held_back(&self) -> bool {
+        registry::read(&self.approved, NAME, RRF_RT_REG_BINARY, 64)
+            .and_then(|v| v.data.first().copied())
             .is_some_and(|state| state & 1 == 1)
     }
 
     /// What Windows will start is this very file, not one from an older place.
-    fn starts_us() -> bool {
-        let stored = read(RUN, RRF_RT_REG_SZ, LONGEST).map(|v| String::from_utf16_lossy(&v));
-        let ours = command().ok().map(|v| String::from_utf16_lossy(&v));
+    pub(crate) fn starts_us(&self) -> bool {
+        let stored = registry::read_text(&self.run, NAME, LONGEST_COMMAND);
+        let ours = registry::command_line(&self.program, None)
+            .ok()
+            .and_then(|line| String::from_utf16(line.strip_suffix(&[0])?).ok());
         match (stored, ours) {
             (Some(stored), Some(ours)) => stored.eq_ignore_ascii_case(&ours),
             _ => false,
+        }
+    }
+
+    /// Takes our value away when it starts this file, and what people switched off along with it.
+    /// A value that starts another program stays.
+    pub(crate) fn remove_if_ours(&self) -> Result<(), PortError> {
+        if self.starts_us() {
+            registry::remove_value(&self.run, NAME)?;
+        }
+        if registry::read_any(&self.run, NAME, LONGEST_COMMAND * 2).is_none() {
+            registry::remove_value(&self.approved, NAME)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn keep(&self) -> Kept {
+        Kept {
+            run: registry::read_any(&self.run, NAME, LONGEST_COMMAND * 2),
+            approved: registry::read_any(&self.approved, NAME, 64),
+        }
+    }
+
+    /// As it was when `keep` was called. Goes on after a failure, because it is the last resort.
+    pub(crate) fn put_back(&self, kept: &Kept) {
+        for (subkey, value) in [(&self.run, &kept.run), (&self.approved, &kept.approved)] {
+            let _ = match value {
+                Some(stored) => registry::write(subkey, NAME, stored.kind, &stored.data),
+                None => registry::remove_value(subkey, NAME),
+            };
         }
     }
 }
 
 impl Autostart for RunKey {
     fn is_on(&self) -> bool {
-        Self::starts_us() && !Self::is_held_back()
+        self.starts_us() && !self.is_held_back()
     }
 
     fn set(&self, on: bool) -> Result<(), PortError> {
         let done = if on {
-            let command = command()?;
-            let bytes = (command.len() * 2) as u32;
-            if Self::is_held_back() {
-                // People now ask for it here, so the older "no" is out of date.
-                // SAFETY: removes only our own value.
-                unsafe {
-                    let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, NAME);
+            registry::command_line(&self.program, None).and_then(|command| {
+                if self.is_held_back() {
+                    // People now ask for it here, so the older "no" is out of date.
+                    let _ = registry::remove_value(&self.approved, NAME);
                 }
-            }
-            // SAFETY: the buffer is UTF-16 with its closing zero, and `bytes` is its full length.
-            unsafe {
-                RegSetKeyValueW(
-                    HKEY_CURRENT_USER,
-                    RUN,
-                    NAME,
-                    REG_SZ.0,
-                    Some(command.as_ptr().cast()),
-                    bytes,
-                )
-            }
+                registry::write_text(&self.run, NAME, &command)
+            })
         } else {
-            // SAFETY: removes only our own value.
-            unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME) }
+            registry::remove_value(&self.run, NAME)
         };
-        match done {
-            ERROR_SUCCESS => Ok(()),
-            ERROR_FILE_NOT_FOUND if !on => Ok(()),
-            WIN32_ERROR(code) => Err(PortError::System {
+        done.map_err(|e| match e {
+            PortError::System { code, .. } => PortError::System {
                 what: "change start with Windows",
-                code: code as i32,
-            }),
+                code,
+            },
+            other => other,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::{
+        Win32::System::Registry::{HKEY_CURRENT_USER, REG_BINARY, RegDeleteTreeW},
+        core::PCWSTR,
+    };
+
+    use super::*;
+    use crate::set_store::random;
+
+    /// Keys of a test's own, below `HKEY_CURRENT_USER`, that are gone when the test ends. The
+    /// real keys of Windows are never touched.
+    struct Keys(String);
+
+    impl Keys {
+        fn new() -> Self {
+            Self(format!(r"Software\SnapKub-Test-{:032x}", random().unwrap()))
+        }
+
+        fn for_program(&self, program: &str) -> RunKey {
+            RunKey::at(
+                PathBuf::from(program),
+                format!(r"{}\Run", self.0),
+                format!(r"{}\Approved", self.0),
+            )
         }
     }
-}
 
-/// Our own value under `key`, at most `longest` units of two bytes.
-fn read(key: PCWSTR, kind: REG_ROUTINE_FLAGS, longest: usize) -> Option<Vec<u16>> {
-    let mut value = vec![0u16; longest];
-    let mut bytes = (longest * 2) as u32;
-    // SAFETY: the buffer holds `bytes` bytes, and Windows writes no more than that.
-    unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            key,
-            NAME,
-            kind,
-            None,
-            Some(value.as_mut_ptr().cast()),
-            Some(&mut bytes),
-        )
+    impl Drop for Keys {
+        fn drop(&mut self) {
+            let key: Vec<u16> = self.0.encode_utf16().chain([0]).collect();
+            // SAFETY: the text ends in zero, and the key is one that this test made.
+            unsafe {
+                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()));
+            }
+        }
     }
-    .is_ok()
-    .then(|| {
-        value.truncate((bytes as usize).div_ceil(2));
-        value
-    })
-}
 
-/// The path in quotes, so a folder name with spaces cannot start another program.
-fn command() -> Result<Vec<u16>, PortError> {
-    let path = std::env::current_exe().map_err(|e| PortError::System {
-        what: "find our own file",
-        code: e.raw_os_error().unwrap_or(-1),
-    })?;
-    let quote = u16::from(b'"');
-    Ok(std::iter::once(quote)
-        .chain(path.as_os_str().encode_wide())
-        .chain([quote, 0])
-        .collect())
+    const PROGRAM: &str = r"C:\Program Files\Some Place\SnapKub.exe";
+
+    fn value(key: &RunKey) -> Option<String> {
+        registry::read_text(&key.run, NAME, 600)
+    }
+
+    #[test]
+    fn the_value_is_the_quoted_path_and_it_is_on_until_it_is_taken_away() {
+        let keys = Keys::new();
+        let key = keys.for_program(PROGRAM);
+        assert!(!key.is_on());
+        key.set(true).unwrap();
+        assert_eq!(value(&key), Some(format!("\"{PROGRAM}\"")));
+        assert!(key.is_on());
+        key.set(false).unwrap();
+        assert_eq!(value(&key), None);
+        assert!(!key.is_on());
+        // Nothing to take away is no error.
+        key.set(false).unwrap();
+    }
+
+    #[test]
+    fn a_value_that_starts_another_file_is_not_ours_and_stays() {
+        let keys = Keys::new();
+        let key = keys.for_program(PROGRAM);
+        keys.for_program(r"C:\Older\SnapKub.exe").set(true).unwrap();
+        assert!(!key.is_on());
+        key.remove_if_ours().unwrap();
+        assert_eq!(value(&key).as_deref(), Some(r#""C:\Older\SnapKub.exe""#));
+        // Windows' paths do not care about capitals.
+        keys.for_program(&PROGRAM.to_uppercase()).set(true).unwrap();
+        assert!(key.is_on());
+        key.remove_if_ours().unwrap();
+        assert_eq!(value(&key), None);
+    }
+
+    #[test]
+    fn what_people_switched_off_in_windows_counts_until_they_ask_for_it_here() {
+        let keys = Keys::new();
+        let key = keys.for_program(PROGRAM);
+        key.set(true).unwrap();
+        registry::write(&key.approved, NAME, REG_BINARY, &[3, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert!(!key.is_on());
+        key.set(true).unwrap();
+        assert!(key.is_on());
+        assert_eq!(registry::read_any(&key.approved, NAME, 64), None);
+        // A leftover goes with the value that it belonged to.
+        registry::write(&key.approved, NAME, REG_BINARY, &[3, 0]).unwrap();
+        key.remove_if_ours().unwrap();
+        assert_eq!(registry::read_any(&key.approved, NAME, 64), None);
+    }
+
+    #[test]
+    fn what_was_there_comes_back_whatever_kind_it_was() {
+        let keys = Keys::new();
+        let key = keys.for_program(PROGRAM);
+        registry::write(&key.run, NAME, REG_BINARY, &[1, 2, 3]).unwrap();
+        let kept = key.keep();
+        key.set(true).unwrap();
+        key.put_back(&kept);
+        assert_eq!(key.keep(), kept);
+        registry::remove_value(&key.run, NAME).unwrap();
+        let none = key.keep();
+        key.set(true).unwrap();
+        key.put_back(&none);
+        assert_eq!(value(&key), None);
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_quoted_or_is_too_long_is_refused() {
+        let keys = Keys::new();
+        for program in [
+            "C:\\a\"b.exe".to_owned(),
+            format!(r"C:\{}", "a".repeat(40_000)),
+        ] {
+            let key = keys.for_program(&program);
+            assert!(key.set(true).is_err());
+            assert!(!key.is_on());
+        }
+    }
+
+    #[test]
+    fn this_program_is_the_file_that_runs() {
+        let key = RunKey::of_this_program().unwrap();
+        assert_eq!(key.program, std::env::current_exe().unwrap());
+        assert_eq!(key.run, RUN);
+        assert_eq!(key.approved, APPROVED);
+    }
 }
