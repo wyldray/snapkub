@@ -1,6 +1,6 @@
 //! Sharing the work on a bitmap between a few threads, row by row.
 
-use std::thread;
+use std::{sync::Mutex, thread};
 
 /// Below this many pixels, starting more threads costs more than it saves.
 const WORTH_SHARING: usize = 60_000;
@@ -22,16 +22,20 @@ pub fn each_row(out: &mut [u32], w: usize, make: impl Fn(usize, &mut [u32]) + Sy
             make(from + i, row);
         }
     };
+    // Everybody takes the next part that is left, so a thread that Windows does not give us only
+    // makes it slower.
+    let parts = Mutex::new(out.chunks_mut(part * w).enumerate());
+    let next = || parts.lock().ok().and_then(|mut parts| parts.next());
+    let work = || {
+        while let Some((i, rows)) = next() {
+            run(i * part, rows);
+        }
+    };
     thread::scope(|scope| {
-        let mut parts = out.chunks_mut(part * w).enumerate();
-        let mine = parts.next();
-        for (i, rows) in parts {
-            let run = &run;
-            scope.spawn(move || run(i * part, rows));
+        for _ in 1..workers {
+            let _ = thread::Builder::new().spawn_scoped(scope, work);
         }
-        if let Some((_, rows)) = mine {
-            run(0, rows);
-        }
+        work();
     });
 }
 

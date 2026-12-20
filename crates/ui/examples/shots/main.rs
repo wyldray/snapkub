@@ -1,5 +1,6 @@
 //! Draws every screen into PNG files, to compare with the design without opening a window.
-//! `cargo run --release -p ui --example shots -- <folder>`
+//! `cargo run --release -p ui --example shots -- <folder>`, with `contrast` after it for the look
+//! that people get who switched high contrast on in Windows.
 #![allow(clippy::unwrap_used)]
 
 mod editors;
@@ -109,7 +110,14 @@ fn shot<V: View>(
     };
     let behind = surface.copy(PxRect::new(at.x, at.y, size.w, size.h));
     let start = Instant::now();
-    let mut face = Face::new(studio, view, Theme::pick(dark, false), scale, &behind).unwrap();
+    let mut face = Face::new(
+        studio,
+        view,
+        Theme::pick(dark, wants_contrast()),
+        scale,
+        &behind,
+    )
+    .unwrap();
     let made = start.elapsed();
     let start = Instant::now();
     face.pour(studio, view, &behind).unwrap();
@@ -155,7 +163,14 @@ fn strip_on_pin(
     let all = PxRect::new(0, 0, surface.size.w, surface.size.h);
     let place = Strip::place(PxRect::new(at.x, at.y, pin.w, pin.h), scale, all);
     let behind = surface.copy(place);
-    let mut face = Face::new(studio, &view, Theme::pick(dark, false), scale, &behind).unwrap();
+    let mut face = Face::new(
+        studio,
+        &view,
+        Theme::pick(dark, wants_contrast()),
+        scale,
+        &behind,
+    )
+    .unwrap();
     let hover = Touch {
         hover: Some(1),
         ..Touch::default()
@@ -367,6 +382,12 @@ fn cards(studio: &Studio, dir: &Path) {
     shot(studio, dir, "card-lost", &lost, false, 144, hover(5));
 }
 
+fn wants_contrast() -> bool {
+    std::env::args()
+        .nth(2)
+        .is_some_and(|word| word == "contrast")
+}
+
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
     let dir = Path::new(&dir);
@@ -407,6 +428,10 @@ fn main() {
     sets(&studio, dir);
     editors::editors(&studio, dir);
     texts::texts(&studio, dir);
+    // The longest words that the line next to the key has to hold.
+    let mut taken = page(false, false);
+    taken.key_state = KeyState::Taken("Ctrl + Alt + Shift + ScrLk".parse().unwrap());
+    shot(&studio, dir, "settings-taken", &taken, false, 144, rest);
     shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
     shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
 }

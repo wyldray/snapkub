@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::undocumented_unsafe_blocks)]
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -50,7 +50,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, ENDSESSION_CLOSEAPP, ENDSESSION_LOGOFF, SendMessageW,
-            WINDOW_EX_STYLE, WM_ENDSESSION, WS_POPUP,
+            WINDOW_EX_STYLE, WM_CLOSE, WM_ENDSESSION, WM_NCCREATE, WS_POPUP,
         },
     },
     core::{PCWSTR, w},
@@ -504,6 +504,9 @@ fn nothing_is_built_when_the_session_ends() {
         let host = Host::new().unwrap();
         let flaky = Flaky::new(1);
         host.clipboard().unwrap().offer(flaky.clone()).unwrap();
+        let acted = Rc::new(Cell::new(false));
+        let act = acted.clone();
+        host.when_session_ends(move || act.set(true));
         unsafe {
             SendMessageW(
                 host.handle(),
@@ -512,6 +515,8 @@ fn nothing_is_built_when_the_session_ends() {
                 Some(LPARAM(reason as isize)),
             )
         };
+        // Windows may end us as soon as it has its answer.
+        assert_eq!(acted.get(), !stays);
         let told = std::iter::from_fn(|| host.next_event());
         assert!(told.into_iter().any(|e| e == HostEvent::SessionEnds));
         drop(host);
@@ -612,6 +617,41 @@ fn what_is_copied_during_a_change_stays(desktop: isize, host: &Host, offer: &Rc<
     while host.next_event().is_some() {}
 }
 
+/// People cover something in a picture while another program keeps the clipboard to itself. The
+/// promises that lie on it are ours already, so whoever pastes next gets the covered picture.
+fn a_change_that_could_not_be_copied_is_still_what_people_paste(desktop: isize, host: &Host) {
+    let clipboard = host.clipboard().unwrap();
+    let before = Shelf::new(Rc::new(PngCodec), single_picture());
+    let after = Shelf::new(Rc::new(PngCodec), picture(9, 40, 30));
+    clipboard.offer(before).unwrap();
+    let (opened, wait_for_open) = mpsc::channel();
+    let (let_go, wait_to_let_go) = mpsc::channel::<()>();
+    let holder = thread::spawn(move || unsafe {
+        SetThreadDesktop(HDESK(desktop as *mut _)).unwrap();
+        OpenClipboard(None).unwrap();
+        opened.send(()).unwrap();
+        wait_to_let_go.recv().unwrap();
+        CloseClipboard().unwrap();
+    });
+    wait_for_open.recv().unwrap();
+    assert!(clipboard.replace(after.clone()).is_err());
+    let_go.send(()).unwrap();
+    holder.join().unwrap();
+    let pasted = paste(format(w!("PNG"))).unwrap();
+    assert_eq!(
+        PngCodec.decode(&pasted).unwrap().argb(),
+        picture(9, 40, 30).argb()
+    );
+    while host.next_event().is_some() {}
+}
+
+/// Only Windows makes windows. Somebody else who says so is not listened to.
+fn a_window_is_made_only_once(host: &Host) {
+    unsafe { SendMessageW(host.handle(), WM_NCCREATE, None, Some(LPARAM(8))) };
+    unsafe { SendMessageW(host.handle(), WM_CLOSE, None, None) };
+    assert_eq!(host.next_event(), Some(HostEvent::AskedToClose));
+}
+
 fn only_what_people_chose_may_be_remembered(host: &Host) {
     let clipboard = host.clipboard().unwrap();
     let shelf = Shelf::new(Rc::new(PngCodec), single_picture());
@@ -671,7 +711,9 @@ fn another_program_gets_every_format_while_we_run_and_what_can_stay_after_we_end
     );
     let host = Host::new().unwrap();
 
+    a_window_is_made_only_once(&host);
     one_picture_on_the_shelf(desktop, &host);
+    a_change_that_could_not_be_copied_is_still_what_people_paste(desktop, &host);
     only_what_people_chose_may_be_remembered(&host);
     words_come_back_as_they_were(desktop, &host);
 

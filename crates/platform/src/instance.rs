@@ -1,13 +1,16 @@
 //! What holds for the process as a whole: only one SnapKub runs at a time, it trusts only Windows'
 //! own libraries, and it leaves nothing behind when it crashes.
 
+use std::panic;
+
 use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE},
         System::{
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode},
+            ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags},
             LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories},
-            Threading::CreateMutexW,
+            Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess},
         },
     },
     core::HSTRING,
@@ -27,8 +30,23 @@ pub fn make_no_crash_reports() {
     // SAFETY: changes only what Windows does when this process, or one it starts, crashes.
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        let _ = WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
     }
+    // The usual end after a panic asks for a report, whatever the mode is. The words of the panic
+    // could hold something of people's, and where it happened does not.
+    panic::set_hook(Box::new(|about| {
+        if let Some(place) = about.location() {
+            eprintln!("stopped at {place}");
+        }
+        // SAFETY: ends this process at once. Nothing runs after it.
+        unsafe {
+            let _ = TerminateProcess(GetCurrentProcess(), CRASHED);
+        }
+    }));
 }
+
+/// What the process answers when it ends because of a mistake in the program.
+pub const CRASHED: u32 = 3;
 
 pub struct OnlyOne(HANDLE);
 

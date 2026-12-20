@@ -107,6 +107,10 @@ impl SetStore for Memory {
             .ok_or(WRONG)
     }
 
+    fn mend(&self) -> bool {
+        false
+    }
+
     fn remove(&self, id: PictureId) -> Result<(), PortError> {
         self.files.borrow_mut().remove(&id.get());
         Ok(())

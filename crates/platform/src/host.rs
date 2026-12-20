@@ -15,11 +15,12 @@ use windows::{
         UI::{
             Shell::NIN_SELECT,
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, ENDSESSION_CLOSEAPP, FindWindowW,
-                GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW, WINDOW_STYLE,
-                WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROYCLIPBOARD, WM_DISPLAYCHANGE,
-                WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_RENDERALLFORMATS, WM_RENDERFORMAT,
-                WM_SETTINGCHANGE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                AllowSetForegroundWindow, ChangeWindowMessageFilterEx, ENDSESSION_CLOSEAPP,
+                FindWindowW, GetWindowThreadProcessId, MSGFLT_ALLOW, PostMessageW,
+                RegisterWindowMessageW, SetWindowTextW, WINDOW_STYLE, WM_APP, WM_CLOSE,
+                WM_CONTEXTMENU, WM_DESTROYCLIPBOARD, WM_DISPLAYCHANGE, WM_DPICHANGED,
+                WM_ENDSESSION, WM_HOTKEY, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WM_SETTINGCHANGE,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -75,6 +76,8 @@ struct Inner {
     clipboard: OnceCell<Rc<Clipboard>>,
     /// People sign out or turn the computer off, and the clipboard goes with everything else.
     session_ends: Cell<bool>,
+    /// Windows may end the process right after it has told us, so this cannot wait for the app.
+    last_act: OnceCell<Box<dyn Fn()>>,
     taskbar_created: u32,
     opened_again: u32,
 }
@@ -96,6 +99,7 @@ impl Host {
             events: RefCell::default(),
             clipboard: OnceCell::new(),
             session_ends: Cell::new(false),
+            last_act: OnceCell::new(),
             taskbar_created,
             opened_again,
         });
@@ -109,7 +113,26 @@ impl Host {
         )?;
         let clipboard = Rc::new(Clipboard::new(window.handle()));
         let _ = inner.clipboard.set(clipboard);
+        // SAFETY: the window is ours. People who run one copy as administrator can still start
+        // another one, and the message does no more than open the settings.
+        unsafe {
+            let window = window.handle();
+            let _ = ChangeWindowMessageFilterEx(window, opened_again, MSGFLT_ALLOW, None);
+        }
         Ok(Self { window, inner })
+    }
+
+    /// From now on a copy that is started finds nobody here, and waits for our place instead.
+    pub fn stop_answering(&self) {
+        // SAFETY: the window is ours and the text is a constant.
+        unsafe {
+            let _ = SetWindowTextW(self.window.handle(), w!(""));
+        }
+    }
+
+    /// What to do at once when people sign out. Only the first one counts.
+    pub fn when_session_ends(&self, act: impl Fn() + 'static) {
+        let _ = self.inner.last_act.set(Box::new(act));
     }
 
     pub fn handle(&self) -> HWND {
@@ -143,17 +166,19 @@ impl Waker {
     }
 }
 
-/// Tells the copy that already runs that someone tried to start the app again.
-pub fn greet_running_copy() {
+/// Tells the copy that already runs that someone tried to start the app again. Answers whether
+/// there is one.
+pub fn greet_running_copy() -> bool {
     // SAFETY: the names are constants; a missing window or message is fine.
     unsafe {
-        if let Ok(window) = FindWindowW(CLASS, TITLE) {
-            let mut process = 0;
-            GetWindowThreadProcessId(window, Some(&mut process));
-            // People started this copy, so only it may pass on the right to come to the front.
-            let _ = AllowSetForegroundWindow(process);
-            let _ = PostMessageW(Some(window), opened_again_message(), WPARAM(0), LPARAM(0));
-        }
+        let Ok(window) = FindWindowW(CLASS, TITLE) else {
+            return false;
+        };
+        let mut process = 0;
+        GetWindowThreadProcessId(window, Some(&mut process));
+        // People started this copy, so only it may pass on the right to come to the front.
+        let _ = AllowSetForegroundWindow(process);
+        PostMessageW(Some(window), opened_again_message(), WPARAM(0), LPARAM(0)).is_ok()
     }
 }
 
@@ -176,6 +201,9 @@ impl Handler for Inner {
                 // An installer that needs our files ends only the app, and the session goes on.
                 let only_us = l.0 as u32 & ENDSESSION_CLOSEAPP != 0;
                 self.session_ends.set(!only_us);
+                if let Some(act) = self.last_act.get().filter(|_| !only_us) {
+                    act();
+                }
                 HostEvent::SessionEnds
             }
             WM_CLOSE => HostEvent::AskedToClose,

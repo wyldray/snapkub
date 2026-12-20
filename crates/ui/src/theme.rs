@@ -163,6 +163,7 @@ impl Theme {
             fill: base.surface,
             veil: base.surface,
             rim: base.ink,
+            edge: base.ink,
             ..base.panel
         };
         Self {
