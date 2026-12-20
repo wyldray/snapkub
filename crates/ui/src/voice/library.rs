@@ -134,13 +134,17 @@ impl Library {
         Ok(unsafe { IRawElementProviderSimple::from_raw(host) })
     }
 
-    /// Nobody gets an answer from the window any more, and the library keeps nothing of it.
-    pub fn forget(&self, window: HWND, provider: &IRawElementProviderSimple) -> Result<()> {
-        // SAFETY: zeros and no provider mean that the window goes. The provider outlives the calls.
-        unsafe {
-            (self.return_provider)(window, WPARAM(0), LPARAM(0), std::ptr::null_mut());
-            (self.disconnect)(provider.as_raw()).ok()
-        }
+    /// The window goes, so the library keeps nothing that it knows of it.
+    pub fn forget(&self, window: HWND) {
+        // SAFETY: zeros and no provider are how a window says that it goes.
+        unsafe { (self.return_provider)(window, WPARAM(0), LPARAM(0), std::ptr::null_mut()) };
+    }
+
+    /// Clients that hold this object get errors from now on, and the library lets go of it. There is
+    /// nothing left to do when this fails: the object stays until the client has had enough of it.
+    pub fn disconnect(&self, provider: &IRawElementProviderSimple) {
+        // SAFETY: the provider outlives the call.
+        let _ = unsafe { (self.disconnect)(provider.as_raw()) };
     }
 
     /// The events are only a help, so nobody has to know when one fails.

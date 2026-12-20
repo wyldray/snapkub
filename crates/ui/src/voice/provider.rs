@@ -8,6 +8,7 @@
 #![allow(non_upper_case_globals)]
 
 use std::{
+    collections::HashSet,
     sync::{Arc, Condvar, Mutex, PoisonError},
     thread::{self, ThreadId},
     time::Duration,
@@ -22,35 +23,31 @@ use windows::{
             Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement},
             Variant::{VARIANT, VT_I4},
         },
-        UI::{
-            Accessibility::{
-                IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderFragment,
-                IRawElementProviderFragment_Impl, IRawElementProviderFragmentRoot,
-                IRawElementProviderFragmentRoot_Impl, IRawElementProviderSimple,
-                IRawElementProviderSimple_Impl, ISelectionItemProvider,
-                ISelectionItemProvider_Impl, IToggleProvider, IToggleProvider_Impl,
-                NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
-                NavigateDirection_NextSibling, NavigateDirection_Parent,
-                NavigateDirection_PreviousSibling, ProviderOptions,
-                ProviderOptions_ServerSideProvider, ToggleState, ToggleState_Off, ToggleState_On,
-                UIA_AcceleratorKeyPropertyId, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
-                UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED,
-                UIA_E_INVALIDOPERATION, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
-                UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
-                UIA_IsOffscreenPropertyId, UIA_ListControlTypeId, UIA_NamePropertyId,
-                UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PositionInSetPropertyId,
-                UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId, UIA_SizeOfSetPropertyId,
-                UIA_TextControlTypeId, UIA_TogglePatternId, UIA_WindowControlTypeId,
-                UiaAppendRuntimeId, UiaRect,
-            },
-            WindowsAndMessaging::PostMessageW,
+        UI::Accessibility::{
+            IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderFragment,
+            IRawElementProviderFragment_Impl, IRawElementProviderFragmentRoot,
+            IRawElementProviderFragmentRoot_Impl, IRawElementProviderSimple,
+            IRawElementProviderSimple_Impl, ISelectionItemProvider, ISelectionItemProvider_Impl,
+            IToggleProvider, IToggleProvider_Impl, NavigateDirection, NavigateDirection_FirstChild,
+            NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
+            NavigateDirection_PreviousSibling, ProviderOptions, ProviderOptions_ServerSideProvider,
+            ToggleState, ToggleState_Off, ToggleState_On, UIA_AcceleratorKeyPropertyId,
+            UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId,
+            UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED, UIA_E_INVALIDOPERATION,
+            UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
+            UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
+            UIA_ListControlTypeId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+            UIA_PositionInSetPropertyId, UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId,
+            UIA_SizeOfSetPropertyId, UIA_TextControlTypeId, UIA_TogglePatternId,
+            UIA_WindowControlTypeId, UiaAppendRuntimeId, UiaRect,
         },
     },
     core::{BOOL, BSTR, Error, HRESULT, IUnknown, IUnknownImpl, Result, implement},
 };
 
 use super::{
-    REQUEST, Request, library,
+    library,
+    request::{Post, Request},
     scene::{Key, Role, Scene, Thing},
 };
 
@@ -60,13 +57,21 @@ const FIRST_SCENE: Duration = Duration::from_millis(200);
 
 /// What the window and the objects that speak for it have in common.
 pub struct Shared {
-    /// A number, because a handle may not go to another thread.
-    window: usize,
+    /// The way to the window.
+    pub post: Post,
     /// The thread of the window. It makes the scenes, so it must not wait for one.
     home: ThreadId,
     show: Mutex<Show>,
     begins: Condvar,
+    /// What there has ever been an object for. The library may still hold it.
+    given: Mutex<HashSet<Key>>,
 }
+
+/// Windows calls the objects on any thread, and they are made of nothing else.
+const _: () = {
+    const fn goes_anywhere<T: Send + Sync>() {}
+    goes_anywhere::<Shared>();
+};
 
 enum Show {
     /// Somebody has asked, and the panel does not know yet.
@@ -79,15 +84,12 @@ enum Show {
 impl Shared {
     pub fn new(window: HWND) -> Arc<Self> {
         Arc::new(Self {
-            window: window.0 as usize,
+            post: Post::new(window),
             home: thread::current().id(),
             show: Mutex::new(Show::Soon),
             begins: Condvar::new(),
+            given: Mutex::default(),
         })
-    }
-
-    pub fn window(&self) -> HWND {
-        HWND(self.window as *mut _)
     }
 
     /// Answers what was there before.
@@ -97,6 +99,15 @@ impl Shared {
 
     pub fn end(&self) {
         self.turn_to(Show::Over);
+    }
+
+    /// Clears the panel, except that everything with an object is there for a last time, without
+    /// words and with nothing to do. Answers these objects.
+    pub fn farewell(self: &Arc<Self>) -> Vec<IRawElementProviderSimple> {
+        let given = std::mem::take(&mut *self.given.lock().unwrap_or_else(PoisonError::into_inner));
+        self.show(Arc::new(Scene::of_shadows(given.iter().copied())));
+        let parts = given.into_iter().map(|key| provider(self, Some(key)));
+        parts.collect()
     }
 
     fn turn_to(&self, next: Show) -> Option<Arc<Scene>> {
@@ -134,28 +145,32 @@ impl Shared {
         self.scene().map(|_| ProviderOptions_ServerSideProvider)
     }
 
-    /// Puts a request into the window's queue, and does not wait for what comes of it.
     fn ask(&self, request: Request) -> Result<()> {
-        let (w, l) = request.pack();
-        // SAFETY: the message carries two numbers. A window that is gone only makes the call fail.
-        unsafe { PostMessageW(Some(self.window()), REQUEST, w, l) }.map_err(|_| not_there())
+        self.post.send(request).map_err(|_| not_there())
+    }
+
+    fn part(self: &Arc<Self>, key: Key) -> Part {
+        let mut given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        given.insert(key);
+        Part {
+            shared: self.clone(),
+            key,
+        }
     }
 }
 
 /// The object for the panel itself, or for a thing on it.
 pub fn provider(shared: &Arc<Shared>, key: Option<Key>) -> IRawElementProviderSimple {
-    let shared = shared.clone();
     match key {
-        Some(key) => Part { shared, key }.into(),
-        None => Root(shared).into(),
+        Some(key) => shared.part(key).into(),
+        None => Root(shared.clone()).into(),
     }
 }
 
 fn fragment(shared: &Arc<Shared>, key: Option<Key>) -> IRawElementProviderFragment {
-    let shared = shared.clone();
     match key {
-        Some(key) => Part { shared, key }.into(),
-        None => Root(shared).into(),
+        Some(key) => shared.part(key).into(),
+        None => Root(shared.clone()).into(),
     }
 }
 
@@ -189,7 +204,7 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
         self.0.scene()?;
         let library = library::loaded().ok_or_else(not_there)?;
-        library.host(self.0.window())
+        library.host(self.0.post.window())
     }
 }
 
