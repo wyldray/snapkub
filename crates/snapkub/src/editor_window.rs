@@ -216,6 +216,18 @@ impl EditorWindow {
         self.show(was_asking);
     }
 
+    /// The picture as it was at `revision` is where it belongs.
+    pub fn show_kept(&mut self, revision: u64) {
+        let was_asking = self.is_asking();
+        self.panel.view.show_kept(revision);
+        self.show(was_asking);
+    }
+
+    /// Whether there is work that would be lost, but for words that people are still typing.
+    pub fn has_unsaved_marks(&self) -> bool {
+        self.panel.view.has_unsaved_marks()
+    }
+
     pub fn set_preferences(&mut self, preferences: Preferences) -> Result<(), PortError> {
         self.kit.preferences = preferences;
         self.panel.set_preferences(preferences)

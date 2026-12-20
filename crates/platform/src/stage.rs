@@ -9,7 +9,7 @@ use windows::{
     Win32::{
         Foundation::{GENERIC_ALL, HWND, LPARAM, RECT, WPARAM},
         System::{
-            DataExchange::{CloseClipboard, OpenClipboard},
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard},
             Registry::{HKEY_CURRENT_USER, RegDeleteTreeW},
             StationsAndDesktops::{
                 CreateDesktopW, CreateWindowStationW, DESKTOP_CONTROL_FLAGS, HDESK,
@@ -126,6 +126,23 @@ impl Stage {
             let _ = EnumThreadWindows(GetCurrentThreadId(), Some(keep_shown), found);
         }
         found
+    }
+
+    /// Another program takes the clipboard for something of its own.
+    pub fn copy_elsewhere() -> Result<(), PortError> {
+        let desktop = desktop()?;
+        let copy = move || {
+            join(desktop)?;
+            // SAFETY: the clipboard is closed by the thread that opened it, whatever becomes of
+            // emptying it.
+            unsafe {
+                OpenClipboard(None).step("open the clipboard")?;
+                let done = EmptyClipboard().step("empty the clipboard");
+                let _ = CloseClipboard();
+                done
+            }
+        };
+        std::thread::scope(|scope| scope.spawn(copy).join()).unwrap_or(Err(NO_STAGE))
     }
 
     /// What happens while another program holds the clipboard.

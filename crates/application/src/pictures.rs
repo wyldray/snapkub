@@ -295,6 +295,23 @@ impl Pictures {
         }
     }
 
+    /// Whether people would paste this very picture alone.
+    pub fn offers_alone(&self, shelf: &Rc<Shelf>) -> bool {
+        let is_it =
+            matches!(&self.offer, Some(Offer::One { shelf: one, .. }) if Rc::ptr_eq(one, shelf));
+        is_it && self.would_paste()
+    }
+
+    /// Whether people would paste the set, with this picture in it.
+    pub fn offers_in_set(&self, id: PictureId) -> bool {
+        matches!(self.offer, Some(Offer::Set(_))) && self.has(id) && self.would_paste()
+    }
+
+    /// Whether our offer is on the clipboard, or will be once another program lets go of it.
+    fn would_paste(&self) -> bool {
+        self.is_behind() || self.tools.clipboard.is_ours()
+    }
+
     // Editing
 
     /// A picture of the set as it is now, to edit it.

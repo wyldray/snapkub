@@ -65,6 +65,80 @@ fn one_editor_after_the_other_does_not_lose_the_way_back() {
 }
 
 #[test]
+fn whoever_goes_to_another_program_to_paste_gets_the_picture_as_the_editor_shows_it() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture_and_edit();
+    let editor = rig.actor();
+    rig.cover();
+    assert!(!is_covered(&rig.latest()));
+    rig.stage.type_in(chat);
+    rig.run(20);
+    assert!(is_covered(&rig.latest()));
+    assert_eq!(rig.bench.pictures.copied(), Copied::Picture);
+    // It is all there, so nothing asks when the editor goes, and people can still change it.
+    assert!(rig.is_editing() && !rig.editor().is_dirty());
+    rig.stage.type_in(editor);
+    rig.run(20);
+    rig.choose(EditorCommand::Undo);
+    assert!(rig.editor().is_dirty());
+    rig.stage.type_in(chat);
+    rig.run(20);
+    assert!(!is_covered(&rig.latest()));
+}
+
+#[test]
+fn a_set_that_is_ready_to_paste_gets_what_was_covered_at_once() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture();
+    rig.bench.follow_card(CardCommand::More);
+    rig.capture_and_edit();
+    rig.cover();
+    rig.stage.type_in(chat);
+    rig.run(20);
+    assert!(!rig.editor().is_dirty());
+    assert!(is_covered(&rig.latest()));
+    assert!(!is_covered(&rig.first_of_set()));
+    assert_eq!(rig.bench.pictures.copied(), Copied::Set(2));
+}
+
+#[test]
+fn a_pin_that_was_copied_is_pasted_as_the_editor_shows_it_and_is_still_to_be_kept() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture();
+    rig.bench.follow_card(CardCommand::Pin);
+    rig.run(20);
+    rig.bench.pins.pick_first();
+    rig.run(400);
+    rig.cover();
+    rig.stage.type_in(chat);
+    rig.run(20);
+    assert!(is_covered(&rig.latest()));
+    assert_eq!(rig.bench.pictures.copied(), Copied::Picture);
+    assert!(rig.editor().is_dirty());
+}
+
+#[test]
+fn what_people_copied_elsewhere_stays_when_they_leave_the_editor() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture_and_edit();
+    rig.cover();
+    Stage::copy_elsewhere().unwrap();
+    rig.stage.type_in(chat);
+    rig.run(20);
+    assert!(rig.editor().is_dirty());
+    assert_eq!(rig.bench.pictures.copied(), Copied::No);
+    assert!(!is_covered(&rig.latest()));
+}
+
+#[test]
 fn people_do_not_lose_an_edit_when_they_sign_out() {
     let mut rig = Rig::new();
     rig.capture_and_edit();

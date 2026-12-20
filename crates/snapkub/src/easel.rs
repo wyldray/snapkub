@@ -83,6 +83,10 @@ struct Work {
     /// The picture as the app had it last: as it came, or as people copied it since.
     shelf: Rc<Shelf>,
     taken: Option<PxRect>,
+    /// The window had the keyboard at the last look.
+    was_active: bool,
+    /// The state of the picture that people would paste.
+    handed_out: Option<u64>,
 }
 
 struct Saving {
@@ -222,6 +226,8 @@ impl Easel {
                     subject: order.subject,
                     shelf: order.shelf,
                     taken: order.taken,
+                    was_active: false,
+                    handed_out: None,
                 });
             }
             Err(_) => tell(around.asks, notice::EDIT_FAILED),
@@ -254,6 +260,12 @@ impl Easel {
         let Some(work) = &mut self.work else {
             return Next::Wait;
         };
+        let was_asking = work.window.is_asking();
+        work.hand_out_on_leaving(around);
+        // Nothing is lost any more, so what people asked for can go on.
+        if self.then.is_some() && was_asking && !work.window.is_dirty() {
+            work.window.close();
+        }
         if *work.window.choices() != self.choices {
             self.choices = work.window.choices().clone();
             around.asks.push(Ask::Keep(self.choices.clone()));
@@ -434,6 +446,49 @@ impl Work {
             Subject::Pin(id) => around.pins.bring_back(id, Some(new.clone())),
             Subject::Alone => {}
         }
+        self.go_on_with(new, around.pictures);
+        Ok(())
+    }
+
+    /// People go to another window, most likely to paste. If they would get this picture, they get
+    /// it as they see it here: what they covered must not show up in a chat. What another program
+    /// copied since stays.
+    fn hand_out_on_leaving(&mut self, around: &mut Around) {
+        let is_active = self.window.is_active();
+        let has_left = std::mem::replace(&mut self.was_active, is_active) && !is_active;
+        let revision = self.window.revision();
+        let is_new = self.window.has_unsaved_marks() && self.handed_out != Some(revision);
+        if !has_left || !is_new || self.window.is_closing() || !self.is_offered(around.pictures) {
+            return;
+        }
+        let in_set = self.is_offered_in_set(around.pictures);
+        match self.hand_out(around) {
+            Ok(()) => self.handed_out = Some(revision),
+            // Nobody looks at the editor now.
+            Err(words) => return tell(around.asks, words),
+        }
+        // A pin, or a set that was not copied, still has the picture from before.
+        if in_set || self.subject.home(around.pictures) == Home::Clipboard {
+            self.window.show_kept(revision);
+        }
+    }
+
+    /// Whether people would paste this picture, alone or with its set.
+    fn is_offered(&self, pictures: &Pictures) -> bool {
+        self.is_offered_in_set(pictures) || pictures.offers_alone(&self.shelf)
+    }
+
+    fn is_offered_in_set(&self, pictures: &Pictures) -> bool {
+        matches!(self.subject, Subject::Step(id) if pictures.offers_in_set(id))
+    }
+
+    /// Puts the picture as it is now in the place of the older one on the clipboard.
+    fn hand_out(&mut self, around: &mut Around) -> Result<(), Notice> {
+        if self.is_offered_in_set(around.pictures) {
+            return self.keep(around);
+        }
+        let new = self.finished(around.pictures);
+        let new = new.map_err(|_| notice::COPY_FAILED)?;
         self.go_on_with(new, around.pictures);
         Ok(())
     }

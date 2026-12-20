@@ -380,6 +380,18 @@ impl Editor {
         self.is_asking &= self.is_dirty();
     }
 
+    /// The picture as it was at `revision` is where it belongs, and people can go on with it.
+    pub fn show_kept(&mut self, revision: u64) {
+        self.editing.mark_safe_as(revision);
+        self.done = Some((Done::Copied, Instant::now()));
+        self.is_asking &= self.is_dirty();
+    }
+
+    /// Whether there is work that would be lost, but for words that people are still typing.
+    pub fn has_unsaved_marks(&self) -> bool {
+        self.editing.is_dirty()
+    }
+
     /// Says what did not work where people are looking, until they go on or have had the time to read it.
     pub fn warn(&mut self, words: impl Into<Cow<'static, str>>) {
         self.warning = Some((words.into(), Instant::now()));
