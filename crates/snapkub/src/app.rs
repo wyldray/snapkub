@@ -7,7 +7,7 @@ use std::{
 };
 
 use application::{
-    change_settings::{KeyChange, change_hotkey, take_print_screen},
+    change_settings::{KeyChange, change_hotkey, leave_unused_print_screen, take_print_screen},
     pictures::{Pictures, Tools},
     ports::{Autostart, HotkeyRegistrar, PortError, ScreenSource, SettingsStore},
 };
@@ -128,7 +128,9 @@ impl App {
         let host = Host::new()?;
         let workshop = Rc::new(Workshop::default());
         let store = JsonFile::in_profile();
-        let settings = store.load();
+        let mut settings = store.load();
+        // The app may have ended while it waited for the key.
+        leave_unused_print_screen(&mut settings, &PrintScreenSwitch::of_windows(), &store);
         let keys = HotkeySlot::new(host.handle());
         let key_works = keys.register(settings.hotkey).is_ok();
         let clipboard = host.clipboard().ok_or(PortError::BadPicture)?;
@@ -211,8 +213,9 @@ impl App {
         let now = Instant::now();
         let next = self
             .run_menu(now)
-            .sooner(self.run_key(now))
             .sooner(self.run_settings(now))
+            // After the settings, which can ask for a key at once.
+            .sooner(self.run_key(now))
             .sooner(self.run_farewell(now))
             .sooner(self.run_bench(now))
             .sooner(self.run_capture(now))
@@ -447,6 +450,11 @@ impl App {
             welcome: !self.settings.welcomed,
         };
         self.page = SettingsWindow::open(self.kit(), with).ok();
+        if let Some(page) = &mut self.page
+            && self.print_screen_comes_by.is_some()
+        {
+            page.show_coming();
+        }
         if self.page.is_some() && !self.settings.welcomed {
             self.settings.welcomed = true;
             self.remember();
@@ -510,23 +518,9 @@ impl App {
 
     /// Uses `hotkey` from now on. Says whether that worked.
     fn change_key(&mut self, hotkey: Hotkey) -> bool {
-        let snipping_tool = PrintScreenSwitch::of_windows();
-        let change = change_hotkey(
-            &mut self.settings,
-            hotkey,
-            &self.keys,
-            &snipping_tool,
-            &self.store,
-        );
+        let change = change_hotkey(&mut self.settings, hotkey, &self.keys, &self.store);
         self.key_works = change.key_works();
         !matches!(change, KeyChange::Taken { .. })
-    }
-
-    fn show_key(&mut self) {
-        self.bench.show_key(self.settings.hotkey.to_string());
-        if let Some(page) = &mut self.page {
-            page.show_key(self.settings.hotkey, self.key_works);
-        }
     }
 
     fn take_print_screen(&mut self) {
@@ -553,26 +547,32 @@ impl App {
         if !came && now < until {
             return Next::WaitFor(TRY_PRINT_SCREEN_AGAIN);
         }
-        self.print_screen_comes_by = None;
-        self.show_key();
+        self.stop_waiting();
+        self.bench.show_key(self.settings.hotkey.to_string());
         if let Some(page) = &mut self.page {
-            if came {
-                page.show_came();
-            } else {
-                page.show_taken(Hotkey::PRINT_SCREEN);
-            }
+            page.end_waiting(self.settings.hotkey, self.key_works, came);
         }
         Next::WaitFor(TRY_KEY_AGAIN)
+    }
+
+    /// Print Screen came, or another key is the one to use.
+    fn stop_waiting(&mut self) {
+        self.print_screen_comes_by = None;
+        let snipping_tool = PrintScreenSwitch::of_windows();
+        leave_unused_print_screen(&mut self.settings, &snipping_tool, &self.store);
     }
 
     fn grant(&mut self, wish: Wish) {
         match wish {
             Wish::UseKey(hotkey) => {
-                self.print_screen_comes_by = None;
                 let works = self.change_key(hotkey);
-                self.show_key();
-                if let Some(page) = self.page.as_mut().filter(|_| !works) {
-                    page.show_taken(hotkey);
+                self.stop_waiting();
+                self.bench.show_key(self.settings.hotkey.to_string());
+                if let Some(page) = &mut self.page {
+                    page.show_key(self.settings.hotkey, self.key_works);
+                    if !works {
+                        page.show_taken(hotkey);
+                    }
                 }
             }
             Wish::TakePrintScreen => self.take_print_screen(),

@@ -568,9 +568,17 @@ fn main() {
     let mut taken = page(false, false);
     taken.key_state = KeyState::Taken("Ctrl + Alt + Shift + ScrLk".parse().unwrap());
     shot(&studio, dir, "settings-taken", &taken, false, 144, rest);
-    let mut came = page(false, false);
-    came.key_state = KeyState::Came;
-    shot(&studio, dir, "settings-came", &came, false, 144, rest);
+    for (name, state) in [
+        ("settings-coming", KeyState::Coming),
+        ("settings-came", KeyState::Came),
+    ] {
+        let mut page = page(true, false);
+        page.key_state = state;
+        shot(&studio, dir, name, &page, false, 144, rest);
+    }
+    let mut held = page(false, false);
+    held.key_state = KeyState::StillHeld;
+    shot(&studio, dir, "settings-held", &held, false, 144, rest);
     shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
     shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
     let low = SettingsPage {

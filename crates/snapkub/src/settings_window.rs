@@ -33,6 +33,8 @@ pub struct SettingsWindow {
     key_works: bool,
     snipping_tool: PrintScreenSwitch,
     looked: Instant,
+    /// People moved the switch of Windows themselves, and want Print Screen now.
+    was_let_go: bool,
 }
 
 /// What the window starts with.
@@ -67,6 +69,7 @@ impl SettingsWindow {
             key_works: with.key_works,
             snipping_tool,
             looked: Instant::now(),
+            was_let_go: false,
         })
     }
 
@@ -112,9 +115,17 @@ impl SettingsWindow {
         self.show_state(KeyState::Coming);
     }
 
-    /// Windows let go, and the key starts a capture now.
-    pub fn show_came(&mut self) {
-        self.show_state(KeyState::Came);
+    /// The wait for Print Screen is over. People who are choosing another key by now go on.
+    pub fn end_waiting(&mut self, hotkey: Hotkey, works: bool, came: bool) {
+        self.key_works = works;
+        self.panel.view.hotkey = hotkey;
+        if !self.panel.view.is_listening() {
+            self.show_state(if came {
+                KeyState::Came
+            } else {
+                KeyState::StillHeld
+            });
+        }
     }
 
     /// The other program let go of the key that is set.
@@ -131,7 +142,11 @@ impl SettingsWindow {
 
     pub fn events(&mut self) -> Vec<Wish> {
         let events = self.panel.events();
-        events.into_iter().filter_map(|e| self.react(e)).collect()
+        let mut wishes: Vec<Wish> = events.into_iter().filter_map(|e| self.react(e)).collect();
+        if std::mem::take(&mut self.was_let_go) {
+            wishes.push(Wish::TakePrintScreen);
+        }
+        wishes
     }
 
     fn react(&mut self, event: PanelEvent<SettingsCommand>) -> Option<Wish> {
@@ -195,7 +210,15 @@ impl SettingsWindow {
         if self.panel.view.is_listening() {
             return;
         }
-        let has = is_in_the_way(&self.snipping_tool, self.panel.view.key_state);
+        let page = &mut self.panel.view;
+        let wanted = KeyState::Taken(Hotkey::PRINT_SCREEN);
+        let mut has = is_in_the_way(&self.snipping_tool, page.key_state);
+        if page.snipping_tool && page.key_state == wanted && !has {
+            page.key_state = KeyState::Coming;
+            self.was_let_go = true;
+            has = true;
+            self.redraw();
+        }
         if has != self.panel.view.snipping_tool {
             self.panel.view.snipping_tool = has;
             self.redraw();
@@ -213,8 +236,12 @@ fn state_of(hotkey: Hotkey, works: bool) -> KeyState {
     }
 }
 
-/// Snipping Tool has the key that people want here. Its switch alone does not say so: a key that
-/// was free once stays with us.
+/// Snipping Tool has the key that people want here, or just had it. Its switch alone does not say
+/// so: a key that was free once stays with us.
 fn is_in_the_way(switch: &dyn SnippingToolSwitch, state: KeyState) -> bool {
-    state == KeyState::Taken(Hotkey::PRINT_SCREEN) && switch.is_on()
+    match state {
+        KeyState::Coming | KeyState::Came => true,
+        KeyState::Taken(Hotkey::PRINT_SCREEN) => switch.is_on(),
+        _ => false,
+    }
 }

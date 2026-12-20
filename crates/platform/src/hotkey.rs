@@ -240,8 +240,8 @@ mod tests {
 
         let window = Hidden::new();
         let slot = HotkeySlot::new(window.0);
-        // An older Windows does not know this kind of holder.
-        if holds == Some(true) {
+        // An older Windows may not know this kind of holder.
+        if holds.unwrap() {
             assert!(slot.register(hotkey).is_err());
         }
         // It lets go of the key when it ends.

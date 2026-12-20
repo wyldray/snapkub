@@ -13,7 +13,7 @@ use crate::{
     icons,
     inbox::KeyPress,
     painter::{Align, Painter, Type},
-    panel::{Control, Stage, View},
+    panel::{Control, Kind, Stage, View},
     strings::settings as words,
     switch::Switch,
     theme::{DARK_INK, KEY_SKIN, SNAP, Theme, WHITE, corner},
@@ -39,16 +39,19 @@ pub enum KeyState {
     Refused(HotkeyError),
     /// Another program holds this key.
     Taken(Hotkey),
-    /// Windows is letting go of the key.
+    /// Windows is letting go of Print Screen.
     Coming,
-    /// Windows has let go, and the key works.
+    /// Windows has let go, and Print Screen works here.
     Came,
+    /// Windows has let go, and Print Screen did not come all the same.
+    StillHeld,
 }
 
 pub struct SettingsPage {
     pub hotkey: Hotkey,
     pub key_state: KeyState,
-    /// Windows gives the key that people want to Snipping Tool.
+    /// Snipping Tool has the key that people want, or had it a moment ago. The row stays after it
+    /// was used, so that nothing else moves under the pointer.
     pub snipping_tool: bool,
     pub autostart: Switch,
     pub welcome: bool,
@@ -183,13 +186,38 @@ impl SettingsPage {
         }
     }
 
+    /// What the row about Snipping Tool is called.
+    fn snipping_tool_name(&self) -> &'static str {
+        if self.key_state == KeyState::Came {
+            words::SNIPPING_TOOL_GONE
+        } else {
+            words::SNIPPING_TOOL
+        }
+    }
+
+    fn take_words(&self) -> &'static str {
+        if self.key_state == KeyState::Coming {
+            words::KEY_COMES
+        } else {
+            words::TAKE_KEY
+        }
+    }
+
     fn hint(&self) -> (Cow<'static, str>, bool) {
         let (words, loud) = match self.key_state {
             KeyState::Taken(key) if self.snipping_tool => {
                 return (words::key_not_yet(&key.to_string()).into(), true);
             }
             KeyState::Taken(key) => return (words::key_taken(&key.to_string()).into(), true),
-            KeyState::Coming => (words::KEY_COMES, false),
+            KeyState::StillHeld if self.hotkey != Hotkey::PRINT_SCREEN => {
+                let key = Hotkey::PRINT_SCREEN.to_string();
+                return (words::key_taken(&key).into(), true);
+            }
+            KeyState::StillHeld => (words::KEY_STILL_HELD, true),
+            KeyState::Coming => {
+                let key = Hotkey::PRINT_SCREEN.to_string();
+                return (words::key_not_yet(&key).into(), false);
+            }
             KeyState::Came => (words::KEY_CAME, false),
             KeyState::Resting => (words::KEY_HINT, false),
             KeyState::Listening | KeyState::Refused(HotkeyError::UnknownKey) => {
@@ -215,12 +243,14 @@ impl View for SettingsPage {
     fn controls(&self) -> Vec<Control<SettingsCommand>> {
         use SettingsCommand as C;
         let mut all = vec![Control::plain(C::ChangeKey, self.key_place())];
-        if self.snipping_tool {
+        if self.snipping_tool && self.key_state != KeyState::Came {
             let [r, _] = Self::lines_of(self.snipping_tool_row());
-            all.push(Control::plain(
-                C::TakeKey,
-                DipRect::new(r.right() - 178.0, r.centre().y - 22.0, 178.0, 44.0),
-            ));
+            let place = DipRect::new(r.right() - 178.0, r.centre().y - 22.0, 178.0, 44.0);
+            let mut take = Control::plain(C::TakeKey, place);
+            if self.key_state == KeyState::Coming {
+                take.kind = Kind::Off;
+            }
+            all.push(take);
         }
         let r = self.autostart_row();
         all.push(Control {
@@ -288,7 +318,8 @@ impl View for SettingsPage {
             line(r);
             let [name, more] = Self::lines_of(r);
             let style = Type::regular(15.0);
-            p.text(words::SNIPPING_TOOL, name, style, Align::Left, theme.ink);
+            let about = self.snipping_tool_name();
+            p.text(about, name, style, Align::Left, theme.ink);
             let hint = words::SNIPPING_TOOL_HINT;
             p.text(hint, more, HINT_STYLE, Align::Left, theme.muted);
         }
@@ -318,9 +349,13 @@ impl View for SettingsPage {
             }
             SettingsCommand::ChangeKey => self.paint_key(c.place, p),
             SettingsCommand::TakeKey => {
-                p.outline(c.place.inset(0.75), c.radius - 0.75, 1.5, theme.ink);
+                let is_off = c.kind == Kind::Off;
+                let ink = if is_off { theme.muted } else { theme.ink };
+                if !is_off {
+                    p.outline(c.place.inset(0.75), c.radius - 0.75, 1.5, ink);
+                }
                 let style = Type::medium(15.0);
-                p.text(words::TAKE_KEY, c.place, style, Align::Centre, theme.ink);
+                p.text(self.take_words(), c.place, style, Align::Centre, ink);
             }
             SettingsCommand::ToggleAutostart => {
                 let track = DipRect::new(c.place.x + 6.0, c.place.y + 6.0, 64.0, 32.0);
@@ -342,7 +377,7 @@ impl View for SettingsPage {
             SettingsCommand::Close => Spoken::new(words::CLOSE),
             SettingsCommand::ChangeKey if self.is_listening() => Spoken::new(words::KEY_LISTEN),
             SettingsCommand::ChangeKey => Spoken::new(&words::change_key(&self.hotkey.to_string())),
-            SettingsCommand::TakeKey => Spoken::new(words::TAKE_KEY),
+            SettingsCommand::TakeKey => Spoken::new(self.take_words()),
             SettingsCommand::ToggleAutostart => {
                 Spoken::new(words::AUTOSTART).role(Role::Switch(self.autostart.is_on()))
             }
@@ -362,7 +397,8 @@ impl View for SettingsPage {
         notes.push(Note::new(NOTE_KEY, self.hint().0, right));
         if self.snipping_tool {
             let [name, more] = Self::lines_of(self.snipping_tool_row());
-            notes.push(Note::new(NOTE_SNIPPING_TOOL, words::SNIPPING_TOOL, name));
+            let about = self.snipping_tool_name();
+            notes.push(Note::new(NOTE_SNIPPING_TOOL, about, name));
             let hint = words::SNIPPING_TOOL_HINT;
             notes.push(Note::new(NOTE_SNIPPING_TOOL_HINT, hint, more));
         }
@@ -468,14 +504,42 @@ mod tests {
         let switch = left(SettingsCommand::ToggleAutostart);
         assert!(wide(words::AUTOSTART_HINT, HINT_STYLE) <= switch);
         let button = left(SettingsCommand::TakeKey);
-        assert!(wide(words::SNIPPING_TOOL, Type::regular(15.0)) <= button);
-        assert!(wide(words::TAKE_KEY, Type::medium(15.0)) <= 178.0 - 20.0);
+        for about in [words::SNIPPING_TOOL, words::SNIPPING_TOOL_GONE] {
+            assert!(wide(about, Type::regular(15.0)) <= button, "{about}");
+        }
+        for take in [words::TAKE_KEY, words::KEY_COMES] {
+            assert!(wide(take, Type::medium(15.0)) <= 178.0 - 20.0, "{take}");
+        }
         let name = wide(words::KEY, Type::medium(17.0));
         let longest = words::key_taken("Ctrl + Alt + Shift + PrtScn");
-        for hint in [&longest, &words::key_not_yet("PrtScn")] {
+        for hint in [&longest, words::KEY_STILL_HELD] {
             let both = name + 12.0 + wide(hint, Type::regular(15.0));
             assert!(both <= row - 2.0 * INDENT, "{hint}");
         }
+    }
+
+    #[test]
+    fn nothing_moves_under_the_pointer_when_the_key_is_taken_over() {
+        let mut p = page();
+        p.key_state = KeyState::Taken(Hotkey::PRINT_SCREEN);
+        let place_of = |p: &SettingsPage, command| {
+            let controls = p.controls();
+            controls
+                .iter()
+                .find(|c| c.command == command)
+                .map(|c| (c.place, c.kind))
+        };
+        let before = place_of(&p, SettingsCommand::ToggleAutostart);
+        let (button, _) = place_of(&p, SettingsCommand::TakeKey).unwrap();
+        p.key_state = KeyState::Coming;
+        let coming = place_of(&p, SettingsCommand::TakeKey);
+        assert_eq!(coming, Some((button, Kind::Off)));
+        assert_eq!(place_of(&p, SettingsCommand::ToggleAutostart), before);
+        p.key_state = KeyState::Came;
+        assert_eq!(place_of(&p, SettingsCommand::TakeKey), None);
+        assert_eq!(place_of(&p, SettingsCommand::ToggleAutostart), before);
+        let at = button.centre();
+        assert!(!p.controls().iter().any(|c| c.place.contains(at)));
     }
 
     #[test]
@@ -505,6 +569,7 @@ mod tests {
             KeyState::Taken(Hotkey::PRINT_SCREEN),
             KeyState::Coming,
             KeyState::Came,
+            KeyState::StillHeld,
         ];
         for key_state in states {
             for (welcome, snipping_tool, is_on) in [
@@ -543,12 +608,10 @@ mod tests {
                 assert_eq!(said.contains(&words::FIRST_TITLE), welcome, "{state}");
                 assert_eq!(said.contains(&words::TRY), welcome, "{state}");
                 assert_eq!(said.contains(&words::CAPTURE), !welcome, "{state}");
-                assert_eq!(said.contains(&words::TAKE_KEY), snipping_tool, "{state}");
-                assert_eq!(
-                    said.contains(&words::SNIPPING_TOOL),
-                    snipping_tool,
-                    "{state}"
-                );
+                let offers = snipping_tool && key_state != KeyState::Came;
+                assert_eq!(said.contains(&page.take_words()), offers, "{state}");
+                let about = page.snipping_tool_name();
+                assert_eq!(said.contains(&about), snipping_tool, "{state}");
                 let autostart = named(&scene, words::AUTOSTART);
                 assert_eq!(autostart.role, Role::Switch(is_on), "{state}");
             }

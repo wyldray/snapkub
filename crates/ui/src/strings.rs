@@ -49,6 +49,10 @@ pub mod settings {
     pub const SNIPPING_TOOL_HINT: &str = "Win + Shift + S ยังเปิด Snipping Tool ได้เหมือนเดิม";
     pub const KEY_COMES: &str = "กำลังเปลี่ยนปุ่ม";
     pub const KEY_CAME: &str = "แคปด้วยปุ่มนี้ได้แล้ว";
+    pub const SNIPPING_TOOL_GONE: &str = "Snipping Tool ไม่ใช้ปุ่มนี้แล้ว";
+    /// Windows let go and the key still did not come. Another program waits for it too, or Windows
+    /// is one that looks at its switch only when people sign in.
+    pub const KEY_STILL_HELD: &str = "ยังใช้ปุ่มนี้ไม่ได้ ลองเปิดเครื่องใหม่หรือใช้ปุ่มอื่น";
     pub const AUTOSTART: &str = "เปิดเองเมื่อเปิดเครื่อง";
     pub const AUTOSTART_HINT: &str = "ถ้าปิดไว้ ครั้งหน้าต้องเปิด SnapKub เองก่อนแคป";
     pub const CAPTURE: &str = "แคปจอ";

@@ -27,7 +27,6 @@ pub fn change_hotkey(
     settings: &mut Settings,
     hotkey: Hotkey,
     keys: &dyn HotkeyRegistrar,
-    snipping_tool: &dyn SnippingToolSwitch,
     store: &dyn SettingsStore,
 ) -> KeyChange {
     if keys.register(hotkey).is_err() {
@@ -36,9 +35,6 @@ pub fn change_hotkey(
         };
     }
     settings.hotkey = hotkey;
-    if hotkey != Hotkey::PRINT_SCREEN {
-        give_print_screen_back(settings, snipping_tool);
-    }
     match store.save(settings) {
         Ok(()) => KeyChange::Done,
         Err(_) => KeyChange::NotStored,
@@ -58,6 +54,20 @@ pub fn take_print_screen(
         let _ = store.save(settings);
     }
     Ok(())
+}
+
+/// Print Screen must not be left without a use. Call this when the capture key may have become
+/// another one, and when waiting for Print Screen was in vain.
+pub fn leave_unused_print_screen(
+    settings: &mut Settings,
+    snipping_tool: &dyn SnippingToolSwitch,
+    store: &dyn SettingsStore,
+) {
+    if settings.took_print_screen && settings.hotkey != Hotkey::PRINT_SCREEN {
+        give_print_screen_back(settings, snipping_tool);
+        // If the disk refuses, the next start gives the key back once more.
+        let _ = store.save(settings);
+    }
 }
 
 /// Print Screen opens Snipping Tool again, if it was the app that stopped that.
@@ -130,14 +140,13 @@ mod tests {
         let fake = Fake::where_others_hold(f12);
         let mut s = Settings::default();
         assert_eq!(
-            change_hotkey(&mut s, f12, &fake, &fake, &fake),
+            change_hotkey(&mut s, f12, &fake, &fake),
             KeyChange::Taken { old_works: true }
         );
         assert_eq!(*fake.active.borrow(), Some(Hotkey::PRINT_SCREEN));
         assert_eq!(s.hotkey, Hotkey::PRINT_SCREEN);
         assert_eq!(*fake.saved.borrow(), None);
-        let change = change_hotkey(&mut s, f9, &fake, &fake, &fake);
-        assert_eq!(change, KeyChange::Done);
+        assert_eq!(change_hotkey(&mut s, f9, &fake, &fake), KeyChange::Done);
         assert_eq!(fake.saved.borrow().as_ref().map(|s| s.hotkey), Some(f9));
     }
 
@@ -145,33 +154,47 @@ mod tests {
     fn choosing_a_taken_key_again_does_not_make_it_work() {
         let fake = Fake::where_others_hold(Hotkey::PRINT_SCREEN);
         let mut s = Settings::default();
-        let change = change_hotkey(&mut s, Hotkey::PRINT_SCREEN, &fake, &fake, &fake);
+        let change = change_hotkey(&mut s, Hotkey::PRINT_SCREEN, &fake, &fake);
         assert_eq!(change, KeyChange::Taken { old_works: false });
         assert!(!change.key_works());
     }
 
     #[test]
     fn print_screen_goes_back_to_windows_only_when_it_came_from_there() {
-        let (f12, f9): (Hotkey, Hotkey) = ("F12".parse().unwrap(), "F9".parse().unwrap());
-        let fake = Fake::where_others_hold(f12);
+        let f9: Hotkey = "F9".parse().unwrap();
+        let fake = Fake::where_others_hold("F12".parse().unwrap());
         let mut s = Settings::default();
         take_print_screen(&mut s, &fake, &fake).unwrap();
         assert!(!fake.is_on() && s.took_print_screen);
         assert!(fake.saved.borrow().as_ref().unwrap().took_print_screen);
 
-        // The key stays here while it is the one in use, and after a try that did not work.
-        change_hotkey(&mut s, Hotkey::PRINT_SCREEN, &fake, &fake, &fake);
-        change_hotkey(&mut s, f12, &fake, &fake, &fake);
-        assert!(!fake.is_on());
-        change_hotkey(&mut s, f9, &fake, &fake, &fake);
+        // It stays here while it is the capture key.
+        leave_unused_print_screen(&mut s, &fake, &fake);
+        assert!(!fake.is_on() && s.took_print_screen);
+        change_hotkey(&mut s, f9, &fake, &fake);
+        leave_unused_print_screen(&mut s, &fake, &fake);
         assert!(fake.is_on() && !s.took_print_screen);
         assert!(!fake.saved.borrow().as_ref().unwrap().took_print_screen);
 
         // People switched it off themselves.
         fake.set(false).unwrap();
         take_print_screen(&mut s, &fake, &fake).unwrap();
-        change_hotkey(&mut s, Hotkey::PRINT_SCREEN, &fake, &fake, &fake);
-        change_hotkey(&mut s, f9, &fake, &fake, &fake);
+        leave_unused_print_screen(&mut s, &fake, &fake);
         assert!(!fake.is_on());
+    }
+
+    #[test]
+    fn print_screen_that_never_came_opens_snipping_tool_again() {
+        let fake = Fake::where_others_hold(Hotkey::PRINT_SCREEN);
+        let mut s = Settings {
+            hotkey: "F9".parse().unwrap(),
+            ..Settings::default()
+        };
+        take_print_screen(&mut s, &fake, &fake).unwrap();
+        let change = change_hotkey(&mut s, Hotkey::PRINT_SCREEN, &fake, &fake);
+        assert_eq!(change, KeyChange::Taken { old_works: true });
+        leave_unused_print_screen(&mut s, &fake, &fake);
+        assert!(fake.is_on() && !s.took_print_screen);
+        assert!(!fake.saved.borrow().as_ref().unwrap().took_print_screen);
     }
 }

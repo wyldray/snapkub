@@ -408,20 +408,20 @@ fn take_away(places: &Places, forgets: bool, snipping_tool: &dyn SnippingToolSwi
     let kept = JsonFile::new(places.settings_file());
     // Read first, because the settings may go along.
     let mut settings = kept.load();
-    let removal = match install::uninstall(places, forgets) {
-        Ok(removal) => removal,
-        Err(problem) => return Outcome::Failed(problem),
-    };
-    if settings.took_print_screen {
+    let removal = install::uninstall(places, forgets);
+    // A file that is held can keep the rest from going, and the app is gone all the same.
+    let is_gone = removal.is_ok() || install::installed(places).is_none();
+    if settings.took_print_screen && is_gone {
         give_print_screen_back(&mut settings, snipping_tool);
-        if !forgets {
+        if places.settings_file().exists() {
             // Without this the next installation only offers to take the key again.
             let _ = kept.save(&settings);
         }
     }
     match removal {
-        Removal::Done => Outcome::Removed,
-        Removal::AfterExit => Outcome::HandedOver,
+        Ok(Removal::Done) => Outcome::Removed,
+        Ok(Removal::AfterExit) => Outcome::HandedOver,
+        Err(problem) => Outcome::Failed(problem),
     }
 }
 
