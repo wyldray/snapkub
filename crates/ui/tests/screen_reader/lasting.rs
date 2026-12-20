@@ -161,10 +161,10 @@ fn nothing_stays_behind_of_windows_that_a_client_still_remembers() {
             more(after.windows, before.windows) < 5,
             "{before:?} {after:?}"
         );
-        // Windows would keep about 10 MB of objects for them if the panel did not take them back.
+        // Windows keeps about 3 MB of objects for them if the panel does not take them back.
         let bytes = after.private.saturating_sub(before.private);
-        println!("{} things, {before:?} {after:?} {bytes}", held.len());
-        assert!(bytes < 3 << 20, "{before:?} {after:?}");
+        assert!(bytes < 3 << 19, "{before:?} {after:?}");
+        assert_eq!(held.len(), 50 * 71);
         Ok(())
     })
     .unwrap();
