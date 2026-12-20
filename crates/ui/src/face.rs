@@ -9,7 +9,7 @@ use domain::{
 use platform::dib::Dib;
 
 use crate::{
-    glass::{Blur, Glass, Gloss, Pane},
+    glass::{Blur, Glass, Pane, Plate},
     painter::{Painter, Studio, Type},
     panel::{Kind, View},
     surface::Surface,
@@ -117,12 +117,12 @@ impl Stage<'_> {
             .lay_round(picture.argb(), picture.size(), at, clip, radius);
     }
 
-    fn gloss(&mut self, r: DipRect, radius: f32) {
+    fn plate(&mut self, r: DipRect, radius: f32) {
         let place = self.px(r);
-        let gloss = Gloss::new(radius, self.scale, place.size());
-        let outer = gloss.outer().offset(place.x, place.y);
+        let plate = Plate::new(radius, self.scale, place.size());
+        let outer = plate.outer().offset(place.x, place.y);
         if outer.intersect(self.part).is_some() {
-            self.lay(&gloss.render(), outer, self.part);
+            self.lay(&plate.render(), outer, self.part);
         }
     }
 
@@ -311,7 +311,7 @@ impl Face {
         view.set_out(&mut stage);
         for (i, c) in controls.iter().enumerate() {
             if c.kind == Kind::Main {
-                stage.gloss(shrunk(c.place, size(i)), c.radius);
+                stage.plate(shrunk(c.place, size(i)), c.radius);
             }
         }
         let done = stage.paint(|p| {

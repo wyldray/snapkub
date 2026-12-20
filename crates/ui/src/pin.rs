@@ -125,7 +125,7 @@ impl View for Pinned {
     }
 
     fn glass(&self) -> Glass {
-        Glass::FRAME
+        Glass::PANEL
     }
 
     fn skin(&self, theme: &Theme) -> Skin {

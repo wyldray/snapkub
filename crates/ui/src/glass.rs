@@ -1,83 +1,54 @@
-//! Glass, computed pixel by pixel. Light bends through a rounded bezel the way it does in real
-//! glass (Snell's law, n = 1.5), then gets blur, tint, a lit rim and a shadow.
+//! Frosted glass, computed pixel by pixel: what is behind it gets blurred and tinted, and the pane has a
+//! thin edge and a shadow.
 //!
 //! Works on plain pixel buffers, so it can be tested without a window.
 
 use std::borrow::Cow;
 
 use domain::{
-    geometry::{PxPoint, PxRect, PxSize, Scale},
+    geometry::{PxRect, PxSize, Scale},
     rows::each_row,
 };
 
 use crate::theme::{Colour, SNAP, Skin, WHITE};
 
-/// The shape and the optics of one pane, in design units.
+/// The shape of one pane and what it does to what is behind it, in design units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glass {
     pub radius: f32,
-    /// How wide the curved rim is.
-    pub bezel: f32,
-    /// How thick the glass is, so how far the rim shifts what is behind it.
-    pub depth: f32,
     pub blur: f32,
     /// How much stronger colours look through it. 1 leaves them as they are.
     pub vivid: f32,
-    /// Where the readable middle begins, and how softly.
-    pub inset: f32,
-    pub soft: f32,
+    /// How wide the line around it is.
+    pub edge: f32,
 }
 
 impl Glass {
     pub const PANEL: Self = Self {
         radius: crate::theme::corner::WINDOW,
-        bezel: 18.0,
-        depth: 64.0,
-        blur: 8.0,
-        vivid: 1.5,
-        inset: 9.0,
-        soft: 3.5,
+        blur: 16.0,
+        vivid: 1.4,
+        edge: 1.0,
     };
 
-    /// Around a pinned picture: clear, so it takes nothing away from it. The design blurs it by one
-    /// pixel, which nobody can see on a rim this thin and which costs more than all the rest.
-    pub const FRAME: Self = Self {
-        bezel: 14.0,
-        depth: 40.0,
-        blur: 0.0,
-        ..Self::PANEL
-    };
-
-    /// A pane for buttons on the app's own paper.
+    /// A pane for buttons on the app's own paper. A wide blur would leave nothing of the paper's lines.
     pub const CLEAR: Self = Self {
-        blur: 2.5,
+        blur: 4.0,
         ..Self::PANEL
     };
 
-    /// A small pane with a thinner rim.
+    /// A small pane.
     pub const STRIP: Self = Self {
         radius: crate::theme::corner::BUTTON,
-        bezel: 12.0,
-        ..Self::PANEL
-    };
-
-    pub const KEY: Self = Self {
-        radius: crate::theme::corner::BUTTON,
-        depth: 60.0,
-        blur: 1.0,
-        inset: 7.0,
-        soft: 3.0,
         ..Self::PANEL
     };
 
     pub const LENS: Self = Self {
         radius: crate::theme::corner::LENS,
-        bezel: 26.0,
-        depth: 70.0,
         blur: 0.0,
         // People pick colours with it, so they have to be true.
         vivid: 1.0,
-        ..Self::PANEL
+        edge: 2.5,
     };
 }
 
@@ -95,39 +66,17 @@ const MARGIN: Margin = Margin {
     bottom: 60.0,
 };
 
-const REFRACTION: f32 = 1.5;
-/// The bend at the very edge, used to bring the strongest shift to 1.
-const STRONGEST_BEND: f32 = 1.118;
-/// Finer than any display shows.
-const STEPS_PER_PX: f32 = 4.0;
-const RIM_WIDTH: f32 = 1.5;
-const EDGE_WIDTH: f32 = 0.75;
-/// The darker line at the foot of the main button.
-const SHINE_FOOT: Colour = Colour::rgb(0x962D00).alpha(0.35);
-
 /// One pane at one size and scale, ready to be poured again and again.
 pub struct Pane {
     skin: Skin,
-    scale: f32,
     size: PxSize,
     margin: PxRect,
     shape: Shape,
     blur: f32,
     vivid: f32,
-    reach: f32,
-    /// By distance from the edge: how far to look inward, and how much of each tint.
-    layers: Vec<Layer>,
-    top_glow: Vec<f32>,
+    edge: f32,
     far: Shade,
     near: Shade,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Layer {
-    shift: f32,
-    fill: f32,
-    glow: f32,
-    rim: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -145,18 +94,15 @@ struct Shade {
 }
 
 impl Shape {
-    /// Distance to the edge, positive inside, and the direction that points out.
-    fn edge(self, x: f32, y: f32) -> (f32, f32, f32) {
+    /// Distance to the edge, positive inside.
+    fn depth(self, x: f32, y: f32) -> f32 {
         let (px, py) = (x - self.w / 2.0, y - self.h / 2.0);
         let qx = px.abs() - (self.w / 2.0 - self.r);
         let qy = py.abs() - (self.h / 2.0 - self.r);
         if qx > 0.0 && qy > 0.0 {
-            let l = qx.hypot(qy).max(1e-3);
-            (self.r - l, px.signum() * qx / l, py.signum() * qy / l)
-        } else if qx > qy {
-            (self.r - qx, px.signum(), 0.0)
+            self.r - qx.hypot(qy)
         } else {
-            (self.r - qy, 0.0, py.signum())
+            self.r - qx.max(qy)
         }
     }
 }
@@ -171,31 +117,12 @@ impl Pane {
             h,
             r: (glass.radius * s).min(smallest),
         };
-        let bezel = (glass.bezel * s).min(smallest);
         let margin = PxRect::new(
             -scale.px(MARGIN.side),
             -scale.px(MARGIN.top),
             size.w + 2 * scale.px(MARGIN.side),
             size.h + scale.px(MARGIN.top) + scale.px(MARGIN.bottom),
         );
-        // The widest band any layer needs, after which only the middle is left.
-        let reach = bezel.max(3.0 * 8.0 * s).min(smallest.max(1.0));
-        let layer = |i: usize| {
-            let d = i as f32 / STEPS_PER_PX;
-            Layer {
-                shift: bend((d / bezel).clamp(0.002, 1.0)) * glass.depth * s / 2.0,
-                fill: if d >= glass.inset * s {
-                    1.0
-                } else {
-                    below((d - (glass.inset - 5.0) * s) / (glass.soft * s))
-                },
-                glow: 1.0 - below(d / (8.0 * s)),
-                rim: (RIM_WIDTH * s - d + 0.5).clamp(0.0, 1.0),
-            }
-        };
-        let top_glow = (0..size.h.min(scale.px(24.0)))
-            .map(|y| 1.0 - below((y as f32 + 2.0 * s) / (8.0 * s)))
-            .collect();
         let shade = |colour, lower: f32, sigma: f32| Shade {
             colour,
             across: strip(margin.x, margin.w, 0.0, w, sigma * s),
@@ -203,17 +130,12 @@ impl Pane {
         };
         Self {
             skin,
-            scale: s,
             size,
             margin,
             shape,
             blur: glass.blur * s,
             vivid: glass.vivid,
-            reach,
-            layers: (0..=(reach * STEPS_PER_PX) as usize + 1)
-                .map(layer)
-                .collect(),
-            top_glow,
+            edge: glass.edge * s,
             far: shade(skin.far_shadow, 16.0, 20.0),
             near: shade(skin.near_shadow, 1.0, 1.5),
         }
@@ -296,88 +218,46 @@ impl Pane {
         on_shadow: bool,
     ) {
         let (w, h) = (self.size.w as usize, self.size.h as usize);
-        // Further in than this nothing bends or glows.
-        let rim = self.reach.max(self.shape.r).ceil() as usize + 1;
-        let flat = y >= rim.max(self.top_glow.len()) && y + rim < h;
+        // Only the corners are round.
+        let round = self.shape.r.ceil() as usize;
+        let is_straight = y >= round && y + round < h;
         for x in columns {
             let Some(p) = row.get_mut(x) else {
                 return;
             };
-            if flat && x >= rim && x + rim < w {
-                *p = self.middle(view, x, y);
+            if is_straight || (x >= round && x + round < w) {
+                *p = pack_solid(self.seen(view, x, y));
                 continue;
             }
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let (d, nx, ny) = self.shape.edge(fx, fy);
-            let cover = (d + 0.5).clamp(0.0, 1.0);
+            let cover = (self.shape.depth(x as f32 + 0.5, y as f32 + 0.5) + 0.5).clamp(0.0, 1.0);
             if cover == 0.0 {
                 continue;
             }
-            let [r, g, b] = self.glass_at(view, fx, fy, d.max(0.0), nx, ny);
-            *p = if cover == 1.0 {
-                pack([r, g, b, 1.0])
+            let under = if on_shadow && cover < 1.0 {
+                let margin = self.margin;
+                self.under(x + (-margin.x) as usize, y + (-margin.y) as usize)
             } else {
-                let under = if on_shadow {
-                    let margin = self.margin;
-                    self.under(x + (-margin.x) as usize, y + (-margin.y) as usize)
-                } else {
-                    [0.0; 4]
-                };
-                let mix = |g: f32, u: f32| g * cover + u * (1.0 - cover);
-                pack([
-                    mix(r, under[0]),
-                    mix(g, under[1]),
-                    mix(b, under[2]),
-                    mix(1.0, under[3]),
-                ])
+                [0.0; 4]
             };
+            let [r, g, b] = self.seen(view, x, y);
+            let mix = |over: f32, under: f32| over * cover + under * (1.0 - cover);
+            *p = pack([
+                mix(r, under[0]),
+                mix(g, under[1]),
+                mix(b, under[2]),
+                mix(1.0, under[3]),
+            ]);
         }
     }
 
-    /// The pane away from its rim, where only the tint is left.
-    fn middle(&self, view: &View, x: usize, y: usize) -> u32 {
-        let clear = self.vivid == 1.0 && self.skin.veil.a == 0.0 && self.skin.fill.a == 0.0;
-        if clear && view.shrink == 1.0 {
-            return view.pixels.get(y * view.w + x).copied().unwrap_or(0) | 0xff00_0000;
+    /// What people see through the glass at one spot.
+    fn seen(&self, view: &View, x: usize, y: usize) -> [f32; 3] {
+        let mut c = view.sample(x, y);
+        if self.vivid != 1.0 {
+            c = enliven(c, self.vivid);
         }
-        let mut c = enliven(view.sample(x as f32 + 0.5, y as f32 + 0.5), self.vivid);
-        lay(&mut c, self.skin.veil, 1.0);
-        lay(&mut c, self.skin.fill, 1.0);
-        pack([c[0], c[1], c[2], 1.0])
-    }
-
-    fn glass_at(&self, view: &View, x: f32, y: f32, d: f32, nx: f32, ny: f32) -> [f32; 3] {
-        let layer = if d < self.reach {
-            self.layers
-                .get((d * STEPS_PER_PX) as usize)
-                .copied()
-                .unwrap_or_default()
-        } else {
-            Layer {
-                fill: 1.0,
-                ..Layer::default()
-            }
-        };
-        let seen = view.sample(x - nx * layer.shift, y - ny * layer.shift);
-        let mut c = enliven(seen, self.vivid);
-        lay(&mut c, self.skin.veil, 1.0);
-        if layer.rim > 0.0 {
-            lay(&mut c, self.skin.rim, layer.rim * self.rim_light(x, y));
-        }
-        lay(&mut c, self.skin.fill, layer.fill);
-        if layer.glow > 0.004 {
-            lay(&mut c, self.skin.glow, layer.glow);
-        }
-        if let Some(glow) = self.top_glow.get(y as usize) {
-            lay(&mut c, self.skin.glow, *glow);
-        }
+        lay(&mut c, self.skin.fill);
         c
-    }
-
-    /// Light falls from the top left and leaves at the bottom right.
-    fn rim_light(&self, x: f32, y: f32) -> f32 {
-        let t = (x + y) / (self.shape.w + self.shape.h);
-        (1.0 - t / 0.34).max((t - 0.64) / 0.36).clamp(0.0, 1.0)
     }
 
     /// Distance to the pane's edge from a spot of `outer()`, positive inside.
@@ -386,7 +266,7 @@ impl Pane {
             x as f32 + self.margin.x as f32 + 0.5,
             y as f32 + self.margin.y as f32 + 0.5,
         );
-        self.shape.edge(fx, fy).0
+        self.shape.depth(fx, fy)
     }
 
     /// Shadow and outline at a spot of `outer()`, colour already multiplied by alpha.
@@ -397,11 +277,10 @@ impl Pane {
             over(&mut c, shade.colour, a);
         }
         let outside = -self.depth_at(x, y);
-        let width = EDGE_WIDTH * self.scale;
         over(
             &mut c,
             self.skin.edge,
-            (width - outside + 0.5).clamp(0.0, 1.0),
+            (self.edge - outside + 0.5).clamp(0.0, 1.0),
         );
         c
     }
@@ -448,24 +327,19 @@ impl Blur {
     }
 }
 
-/// The main button: solid colour under a thin shine, with a glow in its own colour around it.
-pub struct Gloss {
-    scale: f32,
-    size: PxSize,
+/// The main button: one solid colour, with a little of that colour around it.
+pub struct Plate {
     margin: PxRect,
     shape: Shape,
     glow: Shade,
 }
 
-impl Gloss {
+impl Plate {
     pub fn new(radius: f32, scale: Scale, size: PxSize) -> Self {
         let s = scale.factor();
         let (w, h) = (size.w as f32, size.h as f32);
-        let room = scale.px(22.0);
-        let margin = PxRect::new(0, 0, size.w, size.h).grow(room);
+        let margin = PxRect::new(0, 0, size.w, size.h).grow(scale.px(18.0));
         Self {
-            scale: s,
-            size,
             margin,
             shape: Shape {
                 w,
@@ -473,9 +347,9 @@ impl Gloss {
                 r: (radius * s).min(w.min(h) / 2.0),
             },
             glow: Shade {
-                colour: SNAP.alpha(0.34),
-                across: strip(margin.x, margin.w, 0.0, w, 7.0 * s),
-                down: strip(margin.y, margin.h, 4.0 * s, h, 7.0 * s),
+                colour: SNAP.alpha(0.26),
+                across: strip(margin.x, margin.w, 0.0, w, 5.0 * s),
+                down: strip(margin.y, margin.h, 3.0 * s, h, 5.0 * s),
             },
         }
     }
@@ -486,38 +360,18 @@ impl Gloss {
     }
 
     pub fn render(&self) -> Vec<u32> {
-        let s = self.scale;
-        let inner = PxRect::new(0, 0, self.size.w, self.size.h);
         let mut out = Vec::with_capacity(self.margin.size().area().unwrap_or(0));
-        for (j, down) in self.glow.down.iter().enumerate() {
-            for (i, across) in self.glow.across.iter().enumerate() {
-                let (x, y) = (i as i32 + self.margin.x, j as i32 + self.margin.y);
+        for (down, y) in self.glow.down.iter().zip(self.margin.y..) {
+            for (across, x) in self.glow.across.iter().zip(self.margin.x..) {
                 let mut c = [0.0; 4];
                 over(&mut c, self.glow.colour, across * down);
-                if inner.contains(PxPoint::new(x, y)) {
-                    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let d = self.shape.edge(fx, fy).0;
-                    let cover = (d + 0.5).clamp(0.0, 1.0);
-                    let near = |d: f32, sigma: f32| 1.0 - below(d / (sigma * s));
-                    over(&mut c, SNAP, cover);
-                    let lower = self.shape.edge(fx, fy + s).0;
-                    over(&mut c, SHINE_FOOT, near(lower, 0.5) * cover);
-                    over(&mut c, WHITE.alpha(0.28), near(d, 5.0) * cover);
-                    let upper = self.shape.edge(fx, fy - s).0;
-                    over(&mut c, WHITE.alpha(0.75), near(upper, 0.5) * cover);
-                }
+                let depth = self.shape.depth(x as f32 + 0.5, y as f32 + 0.5);
+                over(&mut c, SNAP, (depth + 0.5).clamp(0.0, 1.0));
                 out.push(pack(c));
             }
         }
         out
     }
-}
-
-/// How far light moves sideways through the bezel, 1 at the very edge and 0 where it is flat.
-fn bend(t: f32) -> f32 {
-    let u = 1.0 - t;
-    let slope = (u / (1.0 - u * u).max(1e-6).sqrt()).atan();
-    (slope - (slope.sin() / REFRACTION).asin()).tan() / STRONGEST_BEND
 }
 
 /// Share of a bell curve that lies below `z` widths.
@@ -536,10 +390,9 @@ fn strip(from: i32, n: i32, start: f32, length: f32, sigma: f32) -> Vec<f32> {
         .collect()
 }
 
-fn lay(c: &mut [f32; 3], colour: Colour, share: f32) {
-    let a = colour.a * share;
+fn lay(c: &mut [f32; 3], colour: Colour) {
     for (to, from) in c.iter_mut().zip([colour.r, colour.g, colour.b]) {
-        *to += (from - *to) * a;
+        *to += (from - *to) * colour.a;
     }
 }
 
@@ -560,6 +413,10 @@ fn pack(c: [f32; 4]) -> u32 {
     u32::from_le_bytes([b, g, r, a])
 }
 
+fn pack_solid([r, g, b]: [f32; 3]) -> u32 {
+    pack([r, g, b, 1.0])
+}
+
 /// What is behind the glass, blurred, with the edges repeated outward.
 struct View<'a> {
     pixels: Cow<'a, [u32]>,
@@ -568,17 +425,20 @@ struct View<'a> {
     shrink: f32,
 }
 
+/// A blur this wide still hides what is lost when the picture is made half as large.
+const HIDES_HALF: f32 = 8.0;
+
 impl<'a> View<'a> {
     fn new(source: &'a [u32], w: usize, h: usize, sigma: f32) -> Self {
-        // A wide blur hides the lost detail, and a quarter of the pixels is a quarter of the work.
-        let halve = sigma >= 5.0 && w >= 8 && h >= 8;
-        let (mut pixels, w, h, shrink) = if halve {
+        let (mut pixels, mut w, mut h) = (Cow::Borrowed(source), w, h);
+        let (mut sigma, mut shrink) = (sigma, 1.0);
+        // A quarter of the pixels is a quarter of the work.
+        while sigma >= HIDES_HALF && w >= 8 && h >= 8 {
             let (hw, hh) = (w / 2, h / 2);
-            (Cow::Owned(shrink_by_two(source, w, hw, hh)), hw, hh, 2.0)
-        } else {
-            (Cow::Borrowed(source), w, h, 1.0)
-        };
-        let sigma = sigma / shrink;
+            pixels = Cow::Owned(shrink_by_two(&pixels, w, hw, hh));
+            (w, h) = (hw, hh);
+            (sigma, shrink) = (sigma / 2.0, shrink * 2.0);
+        }
         if sigma > 0.0 {
             let radius = (((4.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0)
                 .round()
@@ -599,9 +459,14 @@ impl<'a> View<'a> {
     }
 
     /// Smoothly between the four nearest pixels.
-    fn sample(&self, x: f32, y: f32) -> [f32; 3] {
-        let x = (x / self.shrink - 0.5).clamp(0.0, (self.w - 1) as f32);
-        let y = (y / self.shrink - 0.5).clamp(0.0, (self.h - 1) as f32);
+    fn sample(&self, x: usize, y: usize) -> [f32; 3] {
+        if self.shrink == 1.0 {
+            return self.channels(x, y);
+        }
+        let inside = |v: usize, side: usize| {
+            ((v as f32 + 0.5) / self.shrink - 0.5).clamp(0.0, (side - 1) as f32)
+        };
+        let (x, y) = (inside(x, self.w), inside(y, self.h));
         let (x0, y0) = (x as usize, y as usize);
         let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
         let (fx, fy) = (x - x0 as f32, y - y0 as f32);
@@ -612,17 +477,18 @@ impl<'a> View<'a> {
             (x0, y1, (1.0 - fx) * fy),
             (x1, y1, fx * fy),
         ] {
-            let [b, g, r, _] = self
-                .pixels
-                .get(py * self.w + px)
-                .copied()
-                .unwrap_or(0)
-                .to_le_bytes();
-            for (to, v) in c.iter_mut().zip([r, g, b]) {
-                *to += f32::from(v) * share / 255.0;
+            for (to, v) in c.iter_mut().zip(self.channels(px, py)) {
+                *to += v * share;
             }
         }
         c
+    }
+
+    /// Red, green and blue of one pixel.
+    fn channels(&self, x: usize, y: usize) -> [f32; 3] {
+        let pixel = self.pixels.get(y * self.w + x).copied().unwrap_or(0);
+        let [b, g, r, _] = pixel.to_le_bytes();
+        [r, g, b].map(|v| f32::from(v) / 255.0)
     }
 }
 
@@ -699,13 +565,6 @@ mod tests {
     }
 
     #[test]
-    fn light_bends_most_at_the_edge_and_not_at_all_in_the_flat_part() {
-        assert!((0.85..1.0).contains(&bend(0.002)), "{}", bend(0.002));
-        assert!(bend(1.0).abs() < 1e-3);
-        assert!(bend(0.2) > bend(0.5) && bend(0.5) > bend(0.8));
-    }
-
-    #[test]
     fn the_bell_curve_is_close() {
         for (z, real) in [(0.0, 0.5), (1.0, 0.8413), (-1.0, 0.1587), (2.0, 0.9772)] {
             assert!((below(z) - real).abs() < 0.0005, "{z}: {}", below(z));
@@ -713,24 +572,22 @@ mod tests {
     }
 
     #[test]
-    fn the_rim_shows_what_is_further_in() {
-        // A dark block in the middle of white, seen through clear glass.
-        let dark = |x: i32, _| {
-            if (15..105).contains(&x) {
-                0xff00_0000
-            } else {
-                0xffff_ffff
-            }
-        };
-        let clear = Skin {
-            rim: LENS_SKIN.veil,
-            glow: LENS_SKIN.veil,
-            ..LENS_SKIN
-        };
-        let (pane, out) = poured(Glass::LENS, clear, dark);
-        assert_eq!(at(&pane, &out, 60, 30)[0], 0);
-        // Without bending, x = 2 would show white.
-        assert!(at(&pane, &out, 2, 30)[0] < 40);
+    fn the_magnifier_shows_every_colour_as_it_is_up_to_its_edge() {
+        let behind = |x: i32, y: i32| 0xff00_0000 | (x * 517 + y * 90_001) as u32;
+        let (pane, out) = poured(Glass::LENS, LENS_SKIN, behind);
+        for (x, y) in [(60, 30), (0, 30), (119, 30), (60, 0), (60, 59), (20, 20)] {
+            assert_eq!(u32::from_le_bytes(at(&pane, &out, x, y)), behind(x, y));
+        }
+    }
+
+    #[test]
+    fn nothing_sharp_can_be_seen_through_a_panel() {
+        // Lines as fine as writing, in the strongest colours there are.
+        let lines = |x: i32, _| if x % 4 < 2 { 0xff00_0000 } else { 0xffff_ffff };
+        let (pane, out) = poured(Glass::PANEL, Theme::LIGHT.panel, lines);
+        let row: Vec<u8> = (20..100).map(|x| at(&pane, &out, x, 30)[0]).collect();
+        let (least, most) = (row.iter().min().unwrap(), row.iter().max().unwrap());
+        assert!(most - least <= 2, "{least} to {most}");
     }
 
     #[test]

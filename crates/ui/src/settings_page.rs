@@ -197,7 +197,7 @@ impl View for SettingsPage {
                 }
             });
         });
-        stage.glass(Self::key_place(), Glass::KEY, KEY_SKIN, STAGE);
+        stage.glass(Self::key_place(), Glass::STRIP, KEY_SKIN, STAGE);
     }
 
     fn paint(&self, p: &Painter, theme: &Theme) {

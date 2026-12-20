@@ -1,4 +1,4 @@
-//! Colours, corners and the look of glass. The design's token table, as code.
+//! Colours, corners and the tint of glass. The design's token table, as code.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colour {
@@ -67,60 +67,50 @@ pub struct Theme {
 /// What a piece of glass is tinted with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Skin {
-    /// The readable middle.
     pub fill: Colour,
-    /// The whole pane, rim included.
-    pub veil: Colour,
-    pub rim: Colour,
-    pub glow: Colour,
+    /// The thin line around it.
     pub edge: Colour,
     pub far_shadow: Colour,
     pub near_shadow: Colour,
 }
 
 const LIGHT_SKIN: Skin = Skin {
-    fill: WHITE.alpha(0.75),
-    veil: WHITE.alpha(0.2),
-    rim: WHITE.alpha(0.95),
-    glow: WHITE.alpha(0.6),
+    fill: WHITE.alpha(0.8),
     edge: SHADOW.alpha(0.16),
     far_shadow: SHADOW.alpha(0.22),
     near_shadow: SHADOW.alpha(0.12),
 };
 
 const DARK_SKIN: Skin = Skin {
-    fill: Colour::rgb(0x201A17).alpha(0.78),
-    veil: Colour::rgb(0x201A17).alpha(0.5),
-    rim: WHITE.alpha(0.55),
-    glow: WHITE.alpha(0.1),
-    edge: Colour::rgb(0x000000).alpha(0.4),
+    fill: Colour::rgb(0x201A17).alpha(0.88),
+    // On a dark screen only something light can show where the pane ends.
+    edge: Colour::rgb(0x6E625B).alpha(0.7),
     ..LIGHT_SKIN
 };
 
 const LIGHT_CLEAR: Skin = Skin {
-    fill: WHITE.alpha(0.5),
+    fill: WHITE.alpha(0.6),
     ..LIGHT_SKIN
 };
 
 const DARK_CLEAR: Skin = Skin {
-    fill: Colour::rgb(0x2C2420).alpha(0.6),
+    fill: Colour::rgb(0x2C2420).alpha(0.8),
     ..DARK_SKIN
 };
 
-/// The key cap in settings: clearer than a panel, and light in both themes.
+/// The key cap in settings and the rim of a pinned picture: clearer than a panel, and light in both
+/// themes.
 pub const KEY_SKIN: Skin = Skin {
-    fill: WHITE.alpha(0.46),
-    veil: WHITE.alpha(0.14),
+    fill: WHITE.alpha(0.54),
     ..LIGHT_SKIN
 };
 
 /// The magnifier: nothing may tint the colours people are reading.
 pub const LENS_SKIN: Skin = Skin {
     fill: WHITE.alpha(0.0),
-    veil: WHITE.alpha(0.0),
+    edge: WHITE,
     far_shadow: SHADOW.alpha(0.34),
     near_shadow: SHADOW.alpha(0.0),
-    ..LIGHT_SKIN
 };
 
 impl Theme {
@@ -161,8 +151,6 @@ impl Theme {
         }
         let plain = Skin {
             fill: base.surface,
-            veil: base.surface,
-            rim: base.ink,
             edge: base.ink,
             ..base.panel
         };
