@@ -1,5 +1,7 @@
 //! The settings window, which is also the welcome the first time the app runs.
 
+use std::borrow::Cow;
+
 use domain::{
     geometry::{DipPoint, DipRect, DipSize},
     hotkey::{Hotkey, HotkeyError, Modifiers},
@@ -33,8 +35,8 @@ pub enum KeyState {
     Listening,
     /// Listening again, because the last try could not work.
     Refused(HotkeyError),
-    /// Another program holds the key that was tried.
-    Taken,
+    /// Another program holds this key.
+    Taken(Hotkey),
 }
 
 pub struct SettingsPage {
@@ -112,17 +114,17 @@ impl SettingsPage {
         Self::row(1 + usize::from(self.snipping_tool))
     }
 
-    fn hint(&self) -> (&'static str, bool) {
-        match self.key_state {
+    fn hint(&self) -> (Cow<'static, str>, bool) {
+        let (words, loud) = match self.key_state {
+            KeyState::Taken(key) => return (words::key_taken(&key.to_string()).into(), true),
             KeyState::Resting => (words::KEY_HINT, false),
             KeyState::Listening | KeyState::Refused(HotkeyError::UnknownKey) => {
                 (words::KEY_CANCEL, false)
             }
             KeyState::Refused(HotkeyError::NeedsModifier) => (words::KEY_NEEDS_MORE, true),
-            KeyState::Taken | KeyState::Refused(HotkeyError::UsedEverywhere) => {
-                (words::KEY_TAKEN, true)
-            }
-        }
+            KeyState::Refused(HotkeyError::UsedEverywhere) => (words::KEY_TAKEN, true),
+        };
+        (words.into(), loud)
     }
 }
 
@@ -200,7 +202,7 @@ impl View for SettingsPage {
         p.text(words::KEY, key, Type::medium(17.0), Align::Left, theme.ink);
         let (hint, loud) = self.hint();
         let colour = if loud { theme.snap_text } else { theme.muted };
-        p.text(hint, right, Type::regular(15.0), Align::Right, colour);
+        p.text(&hint, right, Type::regular(15.0), Align::Right, colour);
 
         let line = |r: DipRect| {
             p.fill(

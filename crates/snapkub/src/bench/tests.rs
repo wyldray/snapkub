@@ -1,5 +1,6 @@
 //! The windows of a capture working together, on a stage where nobody sees them.
 
+mod keyboard;
 mod texts;
 
 use std::{

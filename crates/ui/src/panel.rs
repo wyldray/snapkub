@@ -14,7 +14,10 @@ use domain::{
     motion::{self, Arrival, Farewell},
     picture::Picture,
 };
-use platform::{clipboard::words, dib::Dib, event_loop::Next, focus, preferences::Preferences};
+use platform::{
+    clipboard::words, dib::Dib, event_loop::Next, focus, preferences::Preferences,
+    session_end::Objection,
+};
 
 pub use crate::{
     face::{Face, Stage, Touch},
@@ -180,6 +183,8 @@ pub enum PanelEvent<C> {
     Dismissed,
     /// Another window became active.
     Left,
+    /// People want to sign out, and Windows waits because of `object_to_session_end`.
+    SessionEnds,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,8 +268,8 @@ impl Pose {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grip<C> {
-    /// The whole panel, held at this spot.
-    Panel(PxPoint),
+    /// The whole panel, held at this spot, and whether it has moved.
+    Panel { at: PxPoint, moved: bool },
     /// A button that can be carried, and whether it has left its place.
     Button { what: C, from: PxPoint, left: bool },
     /// A drag that began on the canvas. It goes on outside.
@@ -301,6 +306,10 @@ pub struct Panel<V: View> {
     stale: bool,
     /// What looks different while not everything is stale. These never overlap.
     stale_parts: Vec<PxRect>,
+    /// Why people should not sign out now.
+    objection: Option<Objection>,
+    /// Another window of ours is about to come up in the place of this one.
+    hands_on: bool,
     /// People still see an old look, because the new one could not be drawn. When to try again.
     again_at: Option<Instant>,
 }
@@ -311,6 +320,12 @@ fn join(places: &mut Vec<PxRect>, mut place: PxRect) {
         place = place.union(places.swap_remove(i));
     }
     places.push(place);
+}
+
+impl<V: View> Drop for Panel<V> {
+    fn drop(&mut self) {
+        self.give_keyboard_back();
+    }
 }
 
 impl<V: View> Panel<V> {
@@ -385,6 +400,8 @@ impl<V: View> Panel<V> {
             grip: None,
             stale: true,
             stale_parts: Vec::new(),
+            objection: None,
+            hands_on: false,
             again_at: None,
         };
         let now = Instant::now();
@@ -403,9 +420,25 @@ impl<V: View> Panel<V> {
         focus::is_on(self.layer.handle())
     }
 
-    /// Puts the panel in front of everything and gives it the keyboard.
+    /// Puts the panel in front of everything and gives it the keyboard. That goes back to where it
+    /// was when the panel closes.
     pub fn raise(&self) {
+        if !self.is_active() {
+            focus::remember();
+        }
         self.layer.raise();
+    }
+
+    fn give_keyboard_back(&self) {
+        if !self.hands_on && self.is_active() {
+            focus::go_back();
+        }
+    }
+
+    /// The keyboard stays here when the panel closes. The window that comes up in its place takes
+    /// it over, before this one is dropped.
+    pub fn hand_on(&mut self) {
+        self.hands_on = true;
     }
 
     /// Lies behind `front`, which people are working in, even if it was above everything before.
@@ -430,6 +463,15 @@ impl<V: View> Panel<V> {
         words::get(self.layer.handle(), most)
     }
 
+    /// While there is a reason `why`, Windows does not end without asking people first, and the
+    /// panel hears about it.
+    pub fn object_to_session_end(&mut self, why: Option<&str>) {
+        if why.is_some() != self.objection.is_some() {
+            self.inbox.object(why.is_some());
+            self.objection = why.map(|why| Objection::new(self.layer.handle(), why));
+        }
+    }
+
     pub fn close(&mut self) {
         if !self.is_closing() {
             self.tip = None;
@@ -452,7 +494,7 @@ impl<V: View> Panel<V> {
 
     /// The whole panel is being carried.
     pub fn is_carried(&self) -> bool {
-        matches!(self.grip, Some(Grip::Panel(_)))
+        matches!(self.grip, Some(Grip::Panel { .. }))
     }
 
     /// Nothing moves and nobody touches it.
@@ -662,8 +704,12 @@ impl<V: View> Panel<V> {
                 }
                 self.drop_grip()
             }
-            Input::Deactivated => Some(PanelEvent::Left),
+            Input::Deactivated => {
+                focus::remember();
+                Some(PanelEvent::Left)
+            }
             Input::Close => Some(PanelEvent::Dismissed),
+            Input::SessionEnds => Some(PanelEvent::SessionEnds),
             Input::Key(key) if self.view.is_typing() => Some(PanelEvent::Key(key)),
             Input::Key(key) => self.key(key),
             Input::Char(letter) => self.view.is_typing().then_some(PanelEvent::Typed(letter)),
@@ -699,7 +745,12 @@ impl<V: View> Panel<V> {
                 Some(hand(if is_on { Hand::Over } else { Hand::Away }, at))
             }
             Some(Grip::Canvas) => Some(hand(Hand::Drag, at)),
-            Some(Grip::Panel(from)) => {
+            Some(Grip::Panel { at: from, .. }) => {
+                if at == from {
+                    return None;
+                }
+                let moved = true;
+                self.grip = Some(Grip::Panel { at: from, moved });
                 let to = self.stand.corner;
                 self.carry_to(PxPoint::new(to.x + at.x - from.x, to.y + at.y - from.y));
                 // The window follows the pointer, so the pointer stays where it was on it.
@@ -763,7 +814,7 @@ impl<V: View> Panel<V> {
                     });
                 self.show_press(Some(i));
             }
-            None => self.grip = Some(Grip::Panel(at)),
+            None => self.grip = Some(Grip::Panel { at, moved: false }),
         }
         None
     }
@@ -786,14 +837,14 @@ impl<V: View> Panel<V> {
 
     fn drop_grip(&mut self) -> Option<PanelEvent<V::Command>> {
         match self.grip.take()? {
-            Grip::Panel(_) => {
+            Grip::Panel { moved: true, .. } => {
                 self.settle();
                 Some(PanelEvent::Moved)
             }
             Grip::Button {
                 what, left: true, ..
             } => Some(PanelEvent::Dropped(what)),
-            Grip::Button { .. } | Grip::Canvas => None,
+            Grip::Panel { .. } | Grip::Button { .. } | Grip::Canvas => None,
         }
     }
 
@@ -939,6 +990,10 @@ impl<V: View> Panel<V> {
         let calm = self.kit.preferences.calm;
         let pressing = self.step_press(now, calm);
         let (pose, moving) = self.step_phase(now, calm);
+        if self.is_closing() {
+            // People can go on, such as with pasting, before the panel is gone.
+            self.give_keyboard_back();
+        }
         if self.phase == Phase::Closed {
             return Next::Wait;
         }

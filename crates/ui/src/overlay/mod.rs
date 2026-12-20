@@ -20,7 +20,7 @@ use domain::{
     motion::{self, mix},
     picture::Picture,
 };
-use platform::{event_loop::Next, focus::Focus, hotkey::BorrowedKeys};
+use platform::{event_loop::Next, focus, hotkey::BorrowedKeys, preferences::double_click_time};
 
 use self::{
     base::{Dash, Look, Ring, changes},
@@ -108,8 +108,10 @@ pub struct Overlay {
     hint_change: Option<(bool, Instant)>,
     moved_at: Instant,
     band: Vec<u32>,
-    /// Who had the keyboard before us.
-    before: Option<Focus>,
+    /// Until then a press is the second half of a double click on the button that opened this.
+    deaf_until: Option<Instant>,
+    /// Whether the keyboard still has to go back to where people were typing.
+    took_focus: bool,
 }
 
 impl Overlay {
@@ -132,9 +134,15 @@ impl Overlay {
             hint_change: None,
             moved_at: now,
             band: Vec::new(),
-            before: None,
+            deaf_until: None,
+            took_focus: false,
             borrowed: None,
         }
+    }
+
+    /// People opened this with a click, and some click every button twice.
+    pub fn expect_second_click(&mut self) {
+        self.deaf_until = Some(self.opened + double_click_time());
     }
 
     /// Covers one monitor with its frozen picture.
@@ -153,7 +161,8 @@ impl Overlay {
     /// Takes the keyboard. Called once every screen is frozen, because other programs may redraw
     /// when they stop being the active one.
     pub fn take_focus(&mut self) {
-        self.before = Focus::now();
+        focus::remember();
+        self.took_focus = true;
         let home = self.home_of(self.capture.selection.pointer());
         self.borrowed = self.sheet(home).and_then(Sheet::take_focus);
     }
@@ -178,8 +187,8 @@ impl Overlay {
 
     fn give_focus_back(&mut self) {
         self.borrowed = None;
-        if let Some(before) = self.before.take() {
-            before.give_back();
+        if std::mem::take(&mut self.took_focus) {
+            focus::go_back();
         }
     }
 
@@ -223,6 +232,7 @@ impl Overlay {
                 }
                 selection.move_to(at);
             }
+            Input::Press(_) if self.deaf_until.is_some_and(|until| Instant::now() < until) => {}
             Input::Press(at) => {
                 selection.press(at);
                 if let Some(sheet) = self.sheet(self.home_of(at)) {
@@ -242,7 +252,7 @@ impl Overlay {
                 return Some(OverlayEvent::Chosen(selection.whole_screen()));
             }
             Input::Key(k) if k.code == ESC => return Some(OverlayEvent::Cancelled),
-            Input::RightClick | Input::Deactivated | Input::Close => {
+            Input::RightClick | Input::Deactivated | Input::Close | Input::SessionEnds => {
                 return Some(OverlayEvent::Cancelled);
             }
             Input::Key(_) | Input::Char(_) | Input::Leave | Input::Wheel(_) | Input::Activated => {}

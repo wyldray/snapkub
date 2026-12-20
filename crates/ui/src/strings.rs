@@ -20,17 +20,21 @@ pub mod settings {
     pub const KEY_LISTEN: &str = "กดปุ่มที่อยากใช้";
     pub const KEY_CANCEL: &str = "กด Esc เพื่อยกเลิก";
     pub const KEY_TAKEN: &str = "แอปอื่นใช้ปุ่มนี้อยู่ ลองปุ่มอื่น";
-    pub const KEY_NEEDS_MORE: &str = "ตัวอักษรต้องกดคู่กับ Ctrl หรือ Alt";
+    pub const KEY_NEEDS_MORE: &str = "ปุ่มนี้ต้องกดคู่กับ Ctrl หรือ Alt";
     pub const SNIPPING_TOOL: &str = "Snipping Tool ใช้ปุ่มนี้อยู่";
     pub const OPEN_WINDOWS: &str = "เปิดตั้งค่า Windows";
     pub const AUTOSTART: &str = "เปิดเองเมื่อเปิดเครื่อง";
     pub const TRY: &str = "ลองแคปเลย";
     pub const WHERE: &str = "เปิดหน้านี้ได้อีกจากกรรไกรข้างนาฬิกา";
+
+    pub fn key_taken(key: &str) -> String {
+        format!("แอปอื่นใช้ {key} อยู่ ลองปุ่มอื่น")
+    }
 }
 
 pub mod card {
     pub const COPIED: &str = "คัดลอกแล้ว วางได้เลย";
-    pub const COPY_AGAIN: &str = "ยังไม่ได้คัดลอก กดเพื่อคัดลอกอีกครั้ง";
+    pub const COPY_AGAIN: &str = "ยังไม่ได้คัดลอก กดเพื่อคัดลอก";
     pub const EDIT: &str = "แก้ไข";
     pub const PIN: &str = "ปัก";
     pub const SAVE: &str = "เซฟ";
@@ -60,7 +64,7 @@ pub mod pin {
 
 pub mod set {
     pub const TITLE: &str = "ชุดภาพ";
-    pub const SHRINK: &str = "ย่อ";
+    pub const SHRINK: &str = "ย่อเป็นแถบ";
     pub const END: &str = "จบชุดนี้";
     pub const MORE: &str = "แคปต่อ";
     pub const SEE_ALL: &str = "ดูทั้งชุด";
@@ -115,6 +119,7 @@ pub mod editor {
     pub const COPY_TIP: &str = "คัดลอก (Ctrl+C)";
     pub const COPIED: &str = "คัดลอกแล้ว";
     pub const DONE: &str = "เสร็จ";
+    pub const WOULD_BE_LOST: &str = "มีภาพที่แก้ไว้แต่ยังไม่ได้คัดลอกหรือเซฟ";
     pub const DONE_SET: &str = "เก็บเข้าชุด";
     pub const DONE_PIN: &str = "เก็บลงภาพปัก";
     pub const CLOSE: &str = "ปิด (Esc)";
@@ -183,6 +188,7 @@ pub mod notice {
     pub const TOO_MANY_PINS: &str = "ปักครบ 20 ภาพแล้ว เลิกปักบางภาพก่อน";
     pub const PIN_FAILED: &str = "ปักภาพไม่ได้ ลองอีกครั้ง";
     pub const READ_FAILED: &str = "ดึงข้อความไม่ได้ ลองกดอีกครั้ง";
+    pub const AUTOSTART_FAILED: &str = "ตั้งค่า \"เปิดเองเมื่อเปิดเครื่อง\" ไม่ได้ ลองอีกครั้ง";
 
     pub fn left_out(steps: &[usize]) -> String {
         let steps: Vec<_> = steps.iter().map(usize::to_string).collect();

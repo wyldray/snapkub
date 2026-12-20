@@ -8,9 +8,7 @@ use application::{
     shelf::Shelf,
 };
 use domain::geometry::{PxPoint, PxRect};
-use platform::{
-    event_loop::Next, focus::WayBack, preferences::Preferences, reading::Reader, screens::work_area,
-};
+use platform::{event_loop::Next, preferences::Preferences, reading::Reader, screens::work_area};
 use ui::{
     painter::Studio,
     panel::{Keyboard, Kit, Panel, PanelEvent, Stand, View},
@@ -34,7 +32,6 @@ struct TextWindow {
     panel: Panel<TextPanel>,
     /// What is read, for another try. Gone once the text is there.
     shelf: Option<Rc<Shelf>>,
-    way_back: WayBack,
 }
 
 /// Up from the lower edge, which stays where it is when the panel takes another height.
@@ -132,10 +129,6 @@ impl Texts {
         let Some(window) = &mut self.window else {
             return Next::Wait;
         };
-        // People can paste without waiting for the panel to be gone.
-        if window.panel.is_closing() && window.panel.is_active() {
-            std::mem::take(&mut window.way_back).go();
-        }
         let next = window.tick(now);
         if window.panel.is_closed() {
             self.reader.stop();
@@ -202,7 +195,6 @@ impl Texts {
 
 impl TextWindow {
     fn open(kit: Kit, shelf: Rc<Shelf>, spot: PxPoint) -> Result<Self, PortError> {
-        let way_back = WayBack::here();
         let (_, scale) = placing::screen_at(spot).ok_or(PortError::BadPicture)?;
         let mut view = TextPanel::new(&shelf.picture()?, scale);
         view.set_room(room_at(spot));
@@ -217,7 +209,6 @@ impl TextWindow {
             panel: Panel::open(view, kit.clone(), stand)?,
             kit,
             shelf: Some(shelf),
-            way_back,
         })
     }
 
@@ -323,10 +314,6 @@ impl TextWindow {
                 (Change::Nothing, None)
             }
             PanelEvent::Dismissed => (Change::Nothing, Some(Want::Close)),
-            PanelEvent::Left => {
-                self.way_back.left();
-                (Change::Nothing, None)
-            }
             _ => (Change::Nothing, None),
         }
     }

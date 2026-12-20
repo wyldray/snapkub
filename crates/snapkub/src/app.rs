@@ -41,7 +41,7 @@ use ui::{
     menu::{Menu, MenuCommand},
     overlay::{OverlayEvent, Session},
     painter::{Studio, Workshop},
-    panel::{Kit, Panel, PanelEvent, Stand, View},
+    panel::{Keyboard, Kit, Panel, PanelEvent, Stand, View},
     strings::{self, notice},
 };
 
@@ -58,10 +58,20 @@ const TIDY_AFTER: Duration = Duration::from_millis(400);
 /// must not open it again.
 const SAME_CLICK: Duration = Duration::from_millis(300);
 const TRAY_ICON_SIZE: f32 = 16.0;
+/// How often to ask for the capture key while another program has it. Windows does not tell when it
+/// is free.
+const TRY_KEY_AGAIN: Duration = Duration::from_secs(2);
 /// Right after signing in Explorer may be too busy to take the icon.
 const TRY_TRAY_AGAIN: Duration = Duration::from_secs(2);
 /// After this many tries Explorer is not running. It sends word when it starts.
 const TRAY_TRIES: u8 = 30;
+
+/// What people started a capture with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Start {
+    Key,
+    Button,
+}
 
 /// Fields are dropped from top to bottom: windows first, the host last, because it still answers
 /// for the clipboard while it goes.
@@ -81,6 +91,8 @@ pub struct App {
 
     settings: Settings,
     key_works: bool,
+    /// When another program last kept us from the key.
+    key_tried: Instant,
     preferences: Preferences,
 
     source: Arc<dyn ScreenSource>,
@@ -130,6 +142,7 @@ impl App {
             tray_next: None,
             settings,
             key_works,
+            key_tried: Instant::now(),
             preferences,
             source,
             store,
@@ -170,6 +183,7 @@ impl App {
         let now = Instant::now();
         let next = self
             .run_menu(now)
+            .sooner(self.run_key(now))
             .sooner(self.run_settings(now))
             .sooner(self.run_bench(now))
             .sooner(self.run_capture(now))
@@ -183,7 +197,7 @@ impl App {
             HostEvent::HotkeyPressed => {
                 let listening = self.page.as_mut().is_some_and(|p| p.takes_capture_key());
                 if !listening {
-                    self.capture();
+                    self.capture(Start::Key);
                 }
             }
             HostEvent::TrayClicked => self.click_tray(),
@@ -196,7 +210,8 @@ impl App {
             }
             HostEvent::PreferencesChanged => self.follow_windows(),
             HostEvent::OpenedAgain => self.open_settings(),
-            HostEvent::AskedToClose => self.is_quitting = true,
+            HostEvent::AskedToClose => self.is_quitting = self.bench.may_quit(),
+            HostEvent::SessionEnds => self.is_quitting = true,
             HostEvent::ClipboardTaken => self.bench.clipboard_taken(),
             HostEvent::Pasted { worked } => {
                 self.bench.pasted(worked);
@@ -307,16 +322,23 @@ impl App {
 
     fn follow(&mut self, command: MenuCommand) {
         match command {
-            MenuCommand::Capture => self.capture(),
+            MenuCommand::Capture => self.capture(Start::Button),
             MenuCommand::Settings => {
-                self.menu = None;
                 self.open_settings();
+                self.menu = None;
             }
             MenuCommand::Quit => self.is_quitting = self.bench.may_quit(),
             MenuCommand::Latest => {
                 let stands = self.bench.text_place();
-                let stand = placing::in_the_corner(card::SIZE, stands).map(card_stand);
+                let stand = placing::in_the_corner(card::SIZE, stands).map(|stand| Stand {
+                    // People who chose this with the keyboard go on with it.
+                    keyboard: Keyboard::AtOnce,
+                    ..card_stand(stand)
+                });
                 self.bench.show_latest(stand);
+                if let Some(menu) = &mut self.menu {
+                    menu.close();
+                }
             }
         }
     }
@@ -330,10 +352,6 @@ impl App {
         if let Some(page) = &self.page {
             page.raise();
             return;
-        }
-        if !self.key_works {
-            // The program that held the key may be gone by now.
-            self.key_works = self.keys.register(self.settings.hotkey).is_ok();
         }
         let with = Opening {
             hotkey: self.settings.hotkey,
@@ -369,26 +387,52 @@ impl App {
         next
     }
 
+    /// Without a capture key the app is of little use, and the program that has it may let go.
+    fn run_key(&mut self, now: Instant) -> Next {
+        if self.key_works {
+            return Next::Wait;
+        }
+        let wait = TRY_KEY_AGAIN.saturating_sub(now.saturating_duration_since(self.key_tried));
+        if !wait.is_zero() {
+            return Next::WaitFor(wait);
+        }
+        self.key_tried = now;
+        self.key_works = self.keys.register(self.settings.hotkey).is_ok();
+        if !self.key_works {
+            return Next::WaitFor(TRY_KEY_AGAIN);
+        }
+        if let Some(page) = &mut self.page {
+            page.key_works();
+        }
+        Next::Wait
+    }
+
     fn grant(&mut self, wish: Wish) {
         match wish {
             Wish::UseKey(hotkey) => {
                 let change = change_hotkey(&mut self.settings, hotkey, &self.keys, &self.store);
                 self.key_works = change.key_works();
-                let taken = matches!(change, KeyChange::Taken { .. });
+                let is_taken = matches!(change, KeyChange::Taken { .. });
                 self.bench.show_key(self.settings.hotkey.to_string());
                 if let Some(page) = &mut self.page {
-                    page.show_key(self.settings.hotkey, !taken);
+                    page.show_key(self.settings.hotkey, self.key_works);
+                    if is_taken {
+                        page.show_taken(hotkey);
+                    }
                 }
             }
             Wish::StartWithWindows(on) => {
                 let _ = self.autostart.set(on);
-                let on = self.autostart.is_on();
+                let is_on = self.autostart.is_on();
                 if let Some(page) = &mut self.page {
-                    page.show_autostart(on);
+                    page.show_autostart(is_on);
+                }
+                if is_on != on {
+                    self.tray.tell(notice::AUTOSTART_FAILED);
                 }
             }
             Wish::OpenWindowsSettings => shell::open_keyboard_settings(),
-            Wish::CaptureNow => self.capture(),
+            Wish::CaptureNow => self.capture(Start::Button),
         }
     }
 
@@ -399,7 +443,7 @@ impl App {
         session.is_some_and(|s| s.overlay.is_choosing())
     }
 
-    fn capture(&mut self) {
+    fn capture(&mut self, start: Start) {
         if self.is_choosing() {
             return;
         }
@@ -412,7 +456,12 @@ impl App {
         let eager_hints = self.settings.tips_left > 0;
         let waker = self.host.waker();
         match Session::start(self.kit(), &Desktop, waker, eager_hints) {
-            Ok(session) => self.session = Some(session),
+            Ok(mut session) => {
+                if start == Start::Button {
+                    session.overlay.expect_second_click();
+                }
+                self.session = Some(session);
+            }
             Err(_) => self.tray.tell(notice::CAPTURE_FAILED),
         }
         if eager_hints {
@@ -485,7 +534,7 @@ impl App {
         let (asks, next) = self.bench.turn(now, self.is_choosing());
         for ask in asks {
             match ask {
-                Ask::Capture => self.capture(),
+                Ask::Capture => self.capture(Start::Button),
                 Ask::Tell(words) => self.tray.tell(&words),
                 Ask::Quit => self.is_quitting = true,
             }

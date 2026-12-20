@@ -11,7 +11,6 @@ use domain::{
 };
 use platform::{
     event_loop::Next,
-    focus::WayBack,
     preferences::Preferences,
     screens::{pointer, work_area},
 };
@@ -19,6 +18,7 @@ use ui::{
     editor::{Change, Done, Editor, EditorCommand, Home, MOST_TYPED, Want},
     painter::Studio,
     panel::{Kit, Panel, PanelEvent, Stand, View},
+    strings::editor as words,
 };
 
 use crate::placing;
@@ -35,7 +35,6 @@ pub struct EditorWindow {
     ground: (Scale, PxSize),
     /// Where the pointer was seen last.
     pointer: PxPoint,
-    way_back: WayBack,
 }
 
 impl EditorWindow {
@@ -47,7 +46,6 @@ impl EditorWindow {
         density: f32,
         home: Home,
         from: Option<PxRect>,
-        way_back: WayBack,
     ) -> Result<Self, PortError> {
         let near = from.map_or_else(pointer, PxRect::middle);
         let (free, scale) = work_area(near).ok_or(PortError::BadPicture)?;
@@ -74,13 +72,12 @@ impl EditorWindow {
             kit,
             ground: (scale, free.size()),
             pointer: PxPoint::default(),
-            way_back,
         })
     }
 
-    /// Where the keyboard goes when the window closes. Nowhere at the second call.
-    pub fn take_way_back(&mut self) -> WayBack {
-        std::mem::take(&mut self.way_back)
+    /// Another editor comes up in the place of this one, and takes the keyboard over.
+    pub fn hand_on(&mut self) {
+        self.panel.hand_on();
     }
 
     /// Where a button of the window is.
@@ -243,6 +240,10 @@ impl EditorWindow {
         match event {
             PanelEvent::Chosen(command) => (Change::Anything, editor.choose(command, studio)),
             PanelEvent::Dismissed => (Change::Anything, editor.escape(studio)),
+            PanelEvent::SessionEnds => {
+                self.leave();
+                (Change::Nothing, None)
+            }
             PanelEvent::Key(key) => (Change::Anything, editor.key(key, studio)),
             PanelEvent::Typed(letter) => {
                 editor.type_words(letter.encode_utf8(&mut [0; 4]), studio);
@@ -259,10 +260,6 @@ impl EditorWindow {
                 if !self.panel.is_carried() {
                     self.settle();
                 }
-                (Change::Nothing, None)
-            }
-            PanelEvent::Left => {
-                self.way_back.left();
                 (Change::Nothing, None)
             }
             _ => (Change::Nothing, None),
@@ -311,6 +308,8 @@ impl EditorWindow {
         if looks_new {
             self.show(self.is_asking());
         }
+        let why = self.is_dirty().then_some(words::WOULD_BE_LOST);
+        self.panel.object_to_session_end(why);
         next.sooner(self.panel.tick(now))
     }
 }

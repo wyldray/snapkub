@@ -183,9 +183,17 @@ pub trait Badge {
     fn badge(&self, step: usize, side: i32) -> Result<Picture, PortError>;
 }
 
+/// Grows with everything that any program copies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CopyCount(pub u32);
+
 pub trait ClipboardWriter {
     /// Puts `what` on the clipboard, whatever is there now. This is for when people copy.
     fn offer(&self, what: Rc<dyn Offered>) -> Result<(), PortError>;
+    /// As `offer`, for a copy that did not work at first. What another program copied since `then`
+    /// stays, and then the answer is `ClipboardTaken`.
+    fn offer_late(&self, what: Rc<dyn Offered>, then: CopyCount) -> Result<(), PortError>;
+    fn count(&self) -> CopyCount;
     /// Puts `what` in the place of our last offer, which has changed. What another program copied
     /// since stays, and then the answer is `ClipboardTaken`.
     fn replace(&self, what: Rc<dyn Offered>) -> Result<(), PortError>;

@@ -182,10 +182,12 @@ impl Pins {
         let mut next = Next::Wait;
         for Pin { id, window } in &mut self.list {
             match window.events() {
-                Some(PinWish::Copy) => match pictures.copy_other(window.shelf()) {
-                    Ok(()) => window.show_copied(),
-                    Err(_) => tell(asks, notice::COPY_FAILED),
-                },
+                Some(PinWish::Copy) => {
+                    // If it does not work the bench tries again for a while, and then says so.
+                    if pictures.copy_other(window.shelf()).is_ok() {
+                        window.show_copied();
+                    }
+                }
                 Some(PinWish::Edit) => self.picked = Some((*id, window.place())),
                 None => {}
             }

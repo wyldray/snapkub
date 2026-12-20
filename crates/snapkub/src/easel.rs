@@ -5,7 +5,7 @@ use std::{rc::Rc, time::Instant};
 
 use application::{pictures::Pictures, ports::PortError, shelf::Shelf};
 use domain::{geometry::PxRect, picture_set::PictureId};
-use platform::{event_loop::Next, focus::WayBack, preferences::Preferences, save::Saver};
+use platform::{event_loop::Next, preferences::Preferences, save::Saver};
 use ui::{
     editor::{Done, Home, Want},
     panel::Kit,
@@ -64,8 +64,6 @@ pub struct Easel {
     work: Option<Work>,
     /// Happens once no editor is open, and not at all if people go on working in it.
     then: Option<Then>,
-    /// From the last editor to the next one, which opens in its place.
-    way_back: Option<WayBack>,
     /// The file dialog can outlive the editor it was opened from.
     saving: Option<Saving>,
 }
@@ -92,7 +90,6 @@ impl Easel {
             kit,
             work: None,
             then: None,
-            way_back: None,
             saving: None,
         }
     }
@@ -199,8 +196,7 @@ impl Easel {
     }
 
     fn start(&mut self, order: Order, around: &mut Around) {
-        let way_back = self.way_back.take().unwrap_or_else(WayBack::here);
-        match self.open(&order, around.pictures, way_back) {
+        match self.open(&order, around.pictures) {
             Ok(window) => {
                 if let Subject::Pin(id) = order.subject {
                     around.pins.set_aside(id);
@@ -216,29 +212,19 @@ impl Easel {
         }
     }
 
-    fn open(
-        &self,
-        order: &Order,
-        pictures: &Pictures,
-        way_back: WayBack,
-    ) -> Result<EditorWindow, PortError> {
+    fn open(&self, order: &Order, pictures: &Pictures) -> Result<EditorWindow, PortError> {
         // Marks are as thick as on the screen of the latest picture. Older ones may come from
         // another screen, where that is a little more or less than people are used to.
         let density = pictures.dpi() as f32 / NORMAL_DPI;
         let home = order.subject.home(pictures);
         let picture = order.shelf.picture()?;
-        let from = Some(order.from);
-        EditorWindow::open(self.kit.clone(), picture, density, home, from, way_back)
+        EditorWindow::open(self.kit.clone(), picture, density, home, Some(order.from))
     }
 
     /// While `is_choosing` the frozen screens lie on top, and no other editor may come up.
     pub fn turn(&mut self, now: Instant, is_choosing: bool, around: &mut Around) -> Next {
         if self.work.is_none() {
-            match self.then.take() {
-                Some(Then::Edit(order)) if !is_choosing => self.start(order, around),
-                Some(Then::Quit) => around.asks.push(Ask::Quit),
-                waiting => self.then = waiting,
-            }
+            self.go_to_next(is_choosing, around);
         }
         let wants = self.work.as_mut().map(|work| {
             work.find_home(around.pictures);
@@ -256,20 +242,15 @@ impl Easel {
         let ends_app = matches!(self.then, Some(Then::Quit));
         work.window
             .expect(work.subject.home(around.pictures), ends_app);
-        // People can paste without waiting for the window to be gone. The next editor passes the
-        // keyboard on to the same place.
-        if work.window.is_closing() && work.window.is_active() {
-            let way_back = work.window.take_way_back();
-            if matches!(self.then, Some(Then::Edit(_))) {
-                self.way_back.get_or_insert(way_back);
-            } else {
-                way_back.go();
-            }
+        if matches!(self.then, Some(Then::Edit(_))) {
+            work.window.hand_on();
         }
         let next = work.window.tick(now);
         if work.window.is_closed() {
-            self.end(around.pins);
+            let last = self.end(around.pins);
             // What people asked for meanwhile comes next.
+            self.go_to_next(is_choosing, around);
+            drop(last);
             return Next::Frame;
         }
         next
@@ -292,13 +273,24 @@ impl Easel {
         }
     }
 
-    fn end(&mut self, pins: &mut Pins) {
-        if let Some(Subject::Pin(id)) = self.work.take().map(|work| work.subject) {
+    fn go_to_next(&mut self, is_choosing: bool, around: &mut Around) {
+        match self.then.take() {
+            Some(Then::Edit(order)) if !is_choosing => self.start(order, around),
+            Some(Then::Quit) => around.asks.push(Ask::Quit),
+            waiting => self.then = waiting,
+        }
+    }
+
+    /// Answers with what is over. Its window still has the keyboard if that is to be handed on.
+    fn end(&mut self, pins: &mut Pins) -> Option<Work> {
+        let last = self.work.take();
+        if let Some(Subject::Pin(id)) = last.as_ref().map(|work| work.subject) {
             pins.bring_back(id, None);
         }
         if let Some(saving) = &mut self.saving {
             saving.revision = None;
         }
+        last
     }
 }
 
@@ -394,8 +386,11 @@ impl Work {
     fn copy(&mut self, around: &mut Around) -> Result<(), Notice> {
         let new = self.finished(around.pictures);
         let new = new.map_err(|_| notice::COPY_FAILED)?;
-        let done = around.pictures.copy_chosen(&new);
-        done.map_err(|_| notice::COPY_FAILED)?;
+        if around.pictures.copy_chosen(&new).is_err() {
+            // People have to know now whether they can close the editor, so nothing is tried later.
+            around.pictures.stop_catching_up();
+            return Err(notice::COPY_FAILED);
+        }
         self.go_on_with(new, around.pictures);
         Ok(())
     }

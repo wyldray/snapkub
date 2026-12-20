@@ -513,7 +513,7 @@ fn nothing_is_built_when_the_session_ends() {
             )
         };
         let told = std::iter::from_fn(|| host.next_event());
-        assert!(told.into_iter().any(|e| e == HostEvent::AskedToClose));
+        assert!(told.into_iter().any(|e| e == HostEvent::SessionEnds));
         drop(host);
         assert_eq!(flaky.asked.borrow().is_empty(), !stays);
         assert_eq!(is_there(format(w!("PNG"))), stays);

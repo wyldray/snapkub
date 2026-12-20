@@ -12,7 +12,6 @@ use platform::{event_loop::Next, preferences::Preferences};
 use ui::{
     panel::{Keyboard, Kit, Panel, PanelEvent, Stand, View},
     set_bar::{BarCommand, SetBar},
-    strings::notice,
 };
 
 use crate::{
@@ -238,10 +237,8 @@ impl SetCorner {
             match event {
                 PanelEvent::Chosen(BarCommand::All) if bar.view.is_copied => wants_board = true,
                 PanelEvent::Chosen(BarCommand::All) => {
+                    // If it does not work the bench tries again for a while, and then says so.
                     pictures.copy_set();
-                    if !pictures.is_set_copied() {
-                        asks.push(Ask::Tell(notice::COPY_FAILED.to_owned()));
-                    }
                 }
                 PanelEvent::Chosen(BarCommand::More) => asks.push(Ask::Capture),
                 PanelEvent::Chosen(BarCommand::End) => {

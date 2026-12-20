@@ -158,7 +158,9 @@ impl CardWindow {
                 .left
                 .saturating_sub(now.saturating_duration_since(since));
         }
-        let rests = held || self.panel.is_pointed() || self.panel.is_closing();
+        // With the keyboard it takes longer to get to a button than a glance does.
+        let is_held = held || self.panel.is_pointed() || self.panel.is_active();
+        let rests = is_held || self.panel.is_closing();
         self.running = (!rests && now >= self.starts).then_some(now);
         if rests {
             return Next::Wait;

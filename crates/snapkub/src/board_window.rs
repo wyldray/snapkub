@@ -170,10 +170,8 @@ impl BoardWindow {
                 self.close();
             }
             BoardCommand::CopyAgain => {
+                // If it does not work the bench tries again for a while, and then says so.
                 self.copy(pictures);
-                if !pictures.is_set_copied() {
-                    asks.push(Ask::Tell(notice::COPY_FAILED.to_owned()));
-                }
             }
             BoardCommand::Picture(id) => self.pick(id),
             BoardCommand::Remove(id) => self.take_out(id, pictures),

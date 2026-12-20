@@ -1,12 +1,13 @@
 //! What the person has chosen in Windows itself.
 
-use std::mem::size_of;
+use std::{mem::size_of, time::Duration};
 
 use windows::{
     Win32::{
         System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+            Input::KeyboardAndMouse::GetDoubleClickTime,
             WindowsAndMessaging::{
                 SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_ACTION,
                 SystemParametersInfoW,
@@ -51,6 +52,12 @@ pub fn print_screen_opens_snipping_tool() -> bool {
         w!(r"Control Panel\Keyboard"),
         w!("PrintScreenKeyForSnippingEnabled"),
     ) != Some(0)
+}
+
+/// The second press of a double click comes within this time.
+pub fn double_click_time() -> Duration {
+    // SAFETY: takes no arguments.
+    Duration::from_millis(unsafe { GetDoubleClickTime() }.into())
 }
 
 /// Fills `value`, or leaves it as it was when Windows has no answer.
