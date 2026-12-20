@@ -407,6 +407,10 @@ fn main() {
     sets(&studio, dir);
     editors::editors(&studio, dir);
     texts::texts(&studio, dir);
+    // The longest words that the line next to the key has to hold.
+    let mut taken = page(false, false);
+    taken.key_state = KeyState::Taken("Ctrl + Alt + Shift + ScrLk".parse().unwrap());
+    shot(&studio, dir, "settings-taken", &taken, false, 144, rest);
     shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
     shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
 }
