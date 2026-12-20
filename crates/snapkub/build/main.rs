@@ -15,6 +15,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let folder = env::var("CARGO_MANIFEST_DIR")?;
     let manifest = Path::new(&folder).join(MANIFEST);
+    let version = env::var("CARGO_PKG_VERSION")?;
+    if !fs::read_to_string(&manifest)?.contains(&format!("name=\"{NAME}\" version=\"{version}.0\""))
+    {
+        return Err(format!("{MANIFEST} does not say that this is version {version}").into());
+    }
     for argument in [
         "/MANIFEST:EMBED".to_owned(),
         format!("/MANIFESTINPUT:{}", manifest.display()),
@@ -25,7 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("cargo:rustc-link-arg-examples={argument}");
     }
     let icon = fs::read(Path::new(&folder).join(ICON))?;
-    let resources = resources::file(&icon, NAME, &env::var("CARGO_PKG_VERSION")?)?;
+    let resources = resources::file(&icon, NAME, &version)?;
     let path = Path::new(&env::var("OUT_DIR")?).join("snapkub.res");
     fs::write(&path, resources)?;
     println!("cargo:rustc-link-arg-bins={}", path.display());
