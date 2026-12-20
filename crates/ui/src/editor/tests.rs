@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use domain::{
-    document::{MAX_MARKS, PicPoint, Shape},
+    document::{Badge, MAX_MARKS, PicPoint, Shape},
     picture::Picture,
 };
 
@@ -199,6 +199,7 @@ fn words_that_are_given_up_leave_nothing() {
 fn words_stay_in_the_field_while_the_picture_is_full() {
     let mut desk = Desk::with(Home::Clipboard, PxSize::new(2000, 1000));
     let editing = &mut desk.editor.editing;
+    editing.choose_badge(Badge::Disc);
     editing.take(Tool::Step);
     for i in 0..MAX_MARKS {
         let (column, row) = (i % 36, i / 36);

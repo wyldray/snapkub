@@ -163,7 +163,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{PicPoint, Shape, Swatch};
+    use crate::document::{Badge, DOWN, PicPoint, Shape, Swatch};
     use crate::geometry::PxSize;
     use crate::picture::Picture;
 
@@ -176,6 +176,8 @@ mod tests {
         let step = Shape::Step {
             at: PicPoint::new(x, 50.0),
             colour: Swatch::Orange,
+            badge: Badge::Disc,
+            aim: DOWN,
         };
         d.with_mark(step).unwrap().0
     }

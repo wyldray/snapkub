@@ -7,7 +7,7 @@ use std::{
 
 use application::edit::{Editing, Tool};
 use domain::{
-    document::Swatch,
+    document::{Badge, Swatch},
     geometry::{PxPoint, PxSize, Scale},
 };
 use ui::{
@@ -170,6 +170,21 @@ pub fn editors(studio: &Studio, dir: &Path) {
     shot(studio, dir, "editor-type", &desk.editor, false, 144, rest);
     desk.editor.type_words("กดตรงนี้ก่อน", studio);
     desk.choose(Command::Fonts);
+    let mut badges = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
+    let pulls = [(0.0, 0.0), (-40.0, -40.0), (40.0, -40.0), (40.0, 0.0)];
+    for (i, badge) in Badge::ALL.into_iter().chain(Badge::ALL).enumerate() {
+        badges.choose(Command::Tool(Tool::Step));
+        badges.choose(Command::Badge(badge));
+        let at = (60.0 + 68.0 * (i % 8) as f32, 120.0 + 110.0 * (i / 8) as f32);
+        let (dx, dy) = pulls[if i < 8 { 0 } else { i % 4 }];
+        let colour = Swatch::ALL[i % 6];
+        badges.drag(Tool::Step, colour, &[at, (at.0 + dx, at.1 + dy)]);
+    }
+    badges.choose(Command::Badge(Badge::Drop));
+    for (name, dark) in [("editor-badges", false), ("editor-badges-dark", true)] {
+        shot(studio, dir, name, &badges.editor, dark, 144, rest);
+    }
+
     for (name, dark) in [("editor-fonts", false), ("editor-fonts-dark", true)] {
         shot(studio, dir, name, &desk.editor, dark, 144, rest);
     }

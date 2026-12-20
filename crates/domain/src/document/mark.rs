@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::badge::Badge;
 use super::geom::PicPoint;
 use super::geom::PicRect;
 use super::stroke::Stroke;
@@ -77,8 +78,13 @@ pub enum Shape {
     },
     /// The number is not stored: it is the place among the step numbers, so deleting one closes the gap.
     Step {
+        /// The middle of the number.
         at: PicPoint,
         colour: Swatch,
+        badge: Badge,
+        /// The direction of the tip, as an angle that grows from the right towards the bottom. Badges
+        /// without a tip keep it for the next one.
+        aim: f32,
     },
     /// Solid bar over private data. Its colour is not a choice: it must always hide.
     Cover {

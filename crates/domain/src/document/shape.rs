@@ -1,6 +1,7 @@
 //! The geometry of each kind of mark: what it covers, what is under a point, where the renderer draws.
 //! Sizes are the design's. `density` is how many picture pixels one of its units takes.
 
+use super::badge::BADGE_TIP;
 use super::geom::{Circle, PicPoint, PicRect, distance_to_outline, distance_to_segment};
 use super::mark::{
     ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_RADIUS, FRAME_WIDTH, PEN_WIDTH, Shape,
@@ -14,6 +15,8 @@ pub const TEXT_LINE_HEIGHT: f32 = 1.5 * TEXT_SIZE;
 
 /// Edges are soft, so a repaint reaches one pixel past what the shape strictly covers.
 const ANTIALIAS_MARGIN: f32 = 1.0;
+/// Half as wide as the tail of a step number is, seen from far enough away.
+const TAIL: f32 = 4.0;
 
 /// How big a text is taken to be, as shares of the text size. The renderer measures the real thing;
 /// the document cannot, so it guesses twice: wide, so a repaint never misses a letter, and snug, so a
@@ -142,9 +145,14 @@ impl Shape {
                 let room = if font.is_some() { WILDEST } else { 1.0 };
                 text_box(*at, text, &WIDE_FIT, room, density).grow(margin)
             }
-            Self::Step { at, .. } => {
-                let c = badge_circle(*at, density);
-                PicRect::between(*at, *at).grow(c.radius + margin)
+            Self::Step { at, badge, .. } => {
+                // Far enough for a tip in every direction.
+                let reach = if badge.points() {
+                    BADGE_TIP
+                } else {
+                    BADGE_RADIUS
+                };
+                PicRect::between(*at, *at).grow(reach * density + margin)
             }
             Self::Highlighter { rect, .. } | Self::Cover { rect } => rect.grow(margin),
             Self::Pen { .. } | Self::Frame { .. } => {
@@ -194,7 +202,13 @@ impl Shape {
             Self::Highlighter { rect, .. } | Self::Cover { rect } => {
                 rect.grow(tolerance).contains(p)
             }
-            Self::Step { at, .. } => p.distance(*at) <= BADGE_RADIUS * density + tolerance,
+            Self::Step { at, badge, aim, .. } => {
+                let tip = badge.tip(*at, *aim, density);
+                let is_on_tail = tip.is_some_and(|tip| {
+                    distance_to_segment(p, *at, tip) <= TAIL * density + tolerance
+                });
+                is_on_tail || p.distance(*at) <= BADGE_RADIUS * density + tolerance
+            }
             Self::Text { at, text, .. } => text_box(*at, text, &SNUG_FIT, 1.0, density)
                 .grow(tolerance)
                 .contains(p),
@@ -213,12 +227,7 @@ impl Shape {
                 *to = to.offset(dx, dy);
             }
             Self::Frame { rect, .. } | Self::Highlighter { rect, .. } | Self::Cover { rect } => {
-                *rect = PicRect::new(
-                    rect.left + dx,
-                    rect.top + dy,
-                    rect.right + dx,
-                    rect.bottom + dy,
-                );
+                *rect = rect.moved(dx, dy);
             }
             Self::Text { at, .. } | Self::Step { at, .. } => *at = at.offset(dx, dy),
         }
@@ -275,6 +284,7 @@ fn highest_pile(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::badge::{Badge, DOWN};
 
     fn pt(x: f32, y: f32) -> PicPoint {
         PicPoint::new(x, y)
@@ -338,6 +348,8 @@ mod tests {
         let step = Shape::Step {
             at: pt(100.0, 100.0),
             colour: Swatch::Orange,
+            badge: Badge::Disc,
+            aim: DOWN,
         };
         assert_eq!(
             step.outer_bounds(1.0),
@@ -413,6 +425,8 @@ mod tests {
         let step = Shape::Step {
             at: pt(100.0, 100.0),
             colour: Swatch::Blue,
+            badge: Badge::Disc,
+            aim: DOWN,
         };
         assert!(step.is_under(pt(110.0, 110.0), 0.0, 1.0));
         assert!(!step.is_under(pt(120.0, 120.0), 0.0, 1.0));
@@ -454,6 +468,8 @@ mod tests {
         let step = Shape::Step {
             at: pt(100.0, 100.0),
             colour: Swatch::Orange,
+            badge: Badge::Disc,
+            aim: DOWN,
         };
         assert!(step.is_under(pt(100.0, 125.0), 0.0, 1.5));
         assert!(!step.is_under(pt(100.0, 125.0), 0.0, 1.0));

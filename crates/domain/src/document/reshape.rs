@@ -3,10 +3,12 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::f32::consts::FRAC_PI_4;
 
+use super::badge::direction;
 use super::geom::{PicPoint, PicRect};
 use super::mark::Shape;
 
-/// A grip on a selected mark. Boxes and strokes have the eight round the box; arrows have their two ends.
+/// A grip on a selected mark. Boxes and strokes have the eight round the box; arrows have their two ends,
+/// and step numbers that point have their tip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
     TopLeft,
@@ -82,20 +84,24 @@ fn sign(v: f32) -> f32 {
 }
 
 impl Shape {
-    /// Where to draw the grips. Marks with no grips (text, step numbers) can only be moved.
-    pub fn handles(&self) -> Vec<(Handle, PicPoint)> {
+    /// Where to draw the grips. Marks with no grips, such as text, can only be moved.
+    pub fn handles(&self, density: f32) -> Vec<(Handle, PicPoint)> {
         match self {
             Self::Arrow { from, to, .. } => vec![(Handle::Start, *from), (Handle::End, *to)],
             Self::Pen { .. }
             | Self::Highlighter { .. }
             | Self::Frame { .. }
             | Self::Cover { .. } => box_handles(self.extent()).to_vec(),
-            Self::Text { .. } | Self::Step { .. } => Vec::new(),
+            Self::Step { at, badge, aim, .. } => {
+                let tip = badge.tip(*at, *aim, density);
+                tip.map(|tip| (Handle::End, tip)).into_iter().collect()
+            }
+            Self::Text { .. } => Vec::new(),
         }
     }
 
     /// The mark with one grip dragged to `to`, which must be finite and on the picture.
-    /// `constrain` is Shift: an arrow turns in 45 degree steps and a frame stays square.
+    /// `constrain` is Shift: what points turns in 45 degree steps and a frame stays square.
     /// `None` when this mark has no such grip.
     pub(super) fn reshaped(
         &self,
@@ -124,6 +130,10 @@ impl Shape {
                         rescale(p.y, (old.top, old.bottom), (new.top, new.bottom)),
                     )
                 });
+            }
+            // The tip only turns around the number.
+            Self::Step { at, badge, aim, .. } if handle == Handle::End && badge.points() => {
+                *aim = direction(*at, to, constrain).unwrap_or(*aim);
             }
             Self::Text { .. } | Self::Step { .. } => return None,
         }
@@ -209,6 +219,7 @@ fn rescale(v: f32, from: (f32, f32), onto: (f32, f32)) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::badge::{Badge, DOWN};
     use crate::document::mark::Swatch;
     use crate::document::stroke::Stroke;
 
@@ -379,21 +390,33 @@ mod tests {
     }
 
     #[test]
-    fn text_and_numbers_have_no_grips() {
+    fn a_number_is_turned_by_its_tip_and_one_without_a_tip_has_no_grip() {
         let n = Shape::Step {
             at: pt(10.0, 10.0),
             colour: Swatch::Orange,
+            badge: Badge::Disc,
+            aim: DOWN,
         };
-        assert!(n.handles().is_empty());
-        assert!(
-            n.reshaped(Handle::Start, pt(0.0, 0.0), false, AREA)
-                .is_none()
-        );
+        assert!(n.handles(1.0).is_empty());
+        assert!(n.reshaped(Handle::End, pt(0.0, 0.0), false, AREA).is_none());
+        let n = Shape::Step {
+            at: pt(100.0, 100.0),
+            colour: Swatch::Orange,
+            badge: Badge::Drop,
+            aim: DOWN,
+        };
+        let tip = |shape: &Shape| shape.handles(1.0).first().map(|(_, at)| *at);
+        assert!(tip(&n).unwrap().distance(pt(100.0, 130.0)) < 0.01);
+        let turned = n.reshaped(Handle::End, pt(300.0, 110.0), true, AREA);
+        assert!(tip(&turned.unwrap()).unwrap().distance(pt(130.0, 100.0)) < 0.01);
+        // Nobody can tell where it should point.
+        let same = n.reshaped(Handle::End, pt(100.0, 100.0), false, AREA);
+        assert_eq!(same, Some(n));
     }
 
     #[test]
     fn grips_sit_on_the_corners_and_middles() {
-        let grips = frame(0.0, 0.0, 100.0, 50.0).handles();
+        let grips = frame(0.0, 0.0, 100.0, 50.0).handles(1.0);
         assert_eq!(grips.len(), 8);
         assert!(grips.contains(&(Handle::Right, pt(100.0, 25.0))));
         assert!(grips.contains(&(Handle::TopLeft, pt(0.0, 0.0))));

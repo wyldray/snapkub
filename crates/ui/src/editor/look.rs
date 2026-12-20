@@ -7,7 +7,10 @@ use application::{
     ports::PortError,
 };
 use domain::{
-    document::{BACKGROUND_CORNER, FontName, PicPoint, PicRect, Shape, Swatch},
+    document::{
+        BACKGROUND_CORNER, BADGE_RADIUS, BADGE_TIP, Badge, DOWN, FontName, PicPoint, PicRect,
+        Shape, Swatch,
+    },
     geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
     picture::{Picture, cut},
     scaling::{magnified, scaled},
@@ -24,7 +27,7 @@ use crate::{
     icons,
     painter::{Align, OWN_FONT, Painter, Type},
     panel::{Control, Kind, View},
-    sheet,
+    sheet, step_badge,
     strings::{self, editor as words, keys},
     surface::Surface,
     text_field::Look,
@@ -86,11 +89,7 @@ impl View for Editor {
                 EditorCommand::Tool(tool) => self.editing.tool() == tool,
                 _ => self.document().background().is_some(),
             };
-            if is_on {
-                Control::main(command, place).tip(name)
-            } else {
-                Control::plain(command, place).tip(name)
-            }
+            choice(is_on, command, place).tip(name)
         }));
         match self.bar() {
             Bar::Nothing => {}
@@ -105,6 +104,14 @@ impl View for Editor {
                     Tray::Font => {
                         let place = self.plan.tray(tray);
                         all.push(Control::plain(EditorCommand::Fonts, place).tip(words::FONT_TIP));
+                    }
+                    Tray::Badges => {
+                        let names = Badge::ALL.into_iter().zip(words::BADGES).enumerate();
+                        all.extend(names.map(|(i, (badge, name))| {
+                            let is_on = badge == self.choices().badge;
+                            let place = self.plan.small(tray, i);
+                            choice(is_on, EditorCommand::Badge(badge), place).tip(name)
+                        }));
                     }
                 }
             }
@@ -244,6 +251,9 @@ impl View for Editor {
             EditorCommand::Colour(colour) => {
                 self.paint_swatch(centred(c.place, SWATCH), colour, p, theme);
             }
+            EditorCommand::Badge(badge) => {
+                paint_badge_button(c.place, badge, c.kind == Kind::Main, p, theme);
+            }
             EditorCommand::Fonts => self.paint_font_button(c.place, p, theme),
             EditorCommand::Font(row) => {
                 if let Some(fonts) = &self.fonts {
@@ -296,6 +306,12 @@ impl View for Editor {
                 let said = Spoken::new(name.copied().unwrap_or_default());
                 said.role(Role::Choice(self.editing.colour() == colour))
             }
+            EditorCommand::Badge(badge) => {
+                let at = Badge::ALL.iter().position(|b| *b == badge);
+                let name = at.and_then(|i| words::BADGES.get(i));
+                let said = Spoken::new(name.copied().unwrap_or_default());
+                said.role(Role::Choice(self.choices().badge == badge))
+            }
             EditorCommand::Fonts => {
                 Spoken::named(&words::font(self.font_name())).hint(words::FONT_TIP)
             }
@@ -320,7 +336,8 @@ impl View for Editor {
         } else {
             // What the tool does is on the tool's button.
             let [_, hint] = self.hint();
-            if hint == words::WRITING || hint == words::PICKED {
+            let is_about_now = matches!(self.editing.picked(), Picked::Mark(_));
+            if is_about_now || self.is_writing() {
                 let [_, place] = self.plan.hint(self.tray());
                 notes.push(Note::new(NOTE_HINT, hint, place));
             }
@@ -655,9 +672,16 @@ impl Editor {
         let [name, hint] = known.map_or(["", ""], |(_, words, _)| *words);
         match self.editing.picked() {
             _ if self.is_writing() => [name, words::WRITING],
+            Picked::Mark(_) if self.points() => [name, words::PICKED_TIP],
             Picked::Mark(_) => [name, words::PICKED],
+            Picked::Nothing if self.points() => [name, words::STEP_TIP],
             _ => [name, hint],
         }
+    }
+
+    /// Whether step numbers with a tip are in the hand.
+    fn points(&self) -> bool {
+        self.editing.tool() == Tool::Step && self.choices().badge.points()
     }
 
     fn paint_hint(&self, p: &Painter, theme: &Theme) {
@@ -704,6 +728,41 @@ impl Editor {
         let field = &writing.field;
         field.paint(p, writing.place, writing.baseline, &look);
     }
+}
+
+/// One of several things of which people have one.
+fn choice(is_on: bool, command: EditorCommand, place: DipRect) -> Control<EditorCommand> {
+    if is_on {
+        Control::main(command, place)
+    } else {
+        Control::plain(command, place)
+    }
+}
+
+/// The badge as it will be, only smaller, around the first number.
+fn paint_badge_button(r: DipRect, badge: Badge, is_on: bool, p: &Painter, theme: &Theme) {
+    const UNIT: f32 = 0.58;
+    let (body, ground) = if is_on {
+        (WHITE, SNAP)
+    } else {
+        (theme.ink, theme.surface)
+    };
+    let colours = step_badge::Colours {
+        body,
+        middle: ground,
+        on_body: ground,
+    };
+    // With its tip it is higher, and all of it goes into the middle.
+    let up = if badge.points() {
+        (BADGE_TIP - BADGE_RADIUS) / 2.0 * UNIT
+    } else {
+        0.0
+    };
+    let at = DipPoint {
+        x: r.centre().x,
+        y: r.centre().y - up,
+    };
+    step_badge::paint(p, badge, (at, DOWN), UNIT, &colours, "1");
 }
 
 /// The window's ground: paper with a grid, as in the capture's other places, but with finer lines.

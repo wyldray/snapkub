@@ -83,6 +83,15 @@ impl PicRect {
         p.x >= self.left && p.x <= self.right && p.y >= self.top && p.y <= self.bottom
     }
 
+    pub fn moved(self, dx: f32, dy: f32) -> Self {
+        Self::new(
+            self.left + dx,
+            self.top + dy,
+            self.right + dx,
+            self.bottom + dy,
+        )
+    }
+
     pub fn grow(self, by: f32) -> Self {
         Self::new(
             self.left - by,

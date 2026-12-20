@@ -9,7 +9,7 @@ use std::{
 
 use application::ports::{PortError, SettingsStore};
 use domain::{
-    document::{Choices, FontName},
+    document::{Badge, Choices, FontName},
     settings::{Settings, TIPS_AT_FIRST},
 };
 use serde_json::{Value, json};
@@ -94,6 +94,10 @@ fn parse(v: &Value) -> Settings {
         welcomed: flag("welcomed", usual.welcomed),
         choices: Choices {
             font: v["textFont"].as_str().and_then(FontName::new),
+            badge: v["badge"]
+                .as_str()
+                .and_then(Badge::from_key)
+                .unwrap_or_default(),
         },
     }
 }
@@ -104,6 +108,7 @@ fn to_json(s: &Settings) -> Value {
         "tipsLeft": s.tips_left,
         "welcomed": s.welcomed,
         "textFont": s.choices.font.as_ref().map(FontName::as_str),
+        "badge": s.choices.badge.key(),
     })
 }
 
@@ -123,6 +128,7 @@ mod tests {
             welcomed: true,
             choices: Choices {
                 font: FontName::new("TH Sarabun New"),
+                badge: Badge::Sign,
             },
         };
         assert_eq!(parse(&to_json(&s)), s);
@@ -130,7 +136,9 @@ mod tests {
 
     #[test]
     fn one_bad_value_costs_only_itself() {
-        let s = read(r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"textFont":"a\u0000b"}"#);
+        let s = read(
+            r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"textFont":"a\u0000b","badge":"cloud"}"#,
+        );
         assert_eq!(
             s,
             Settings {

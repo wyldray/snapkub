@@ -22,6 +22,7 @@ pub mod set_bar;
 pub mod set_board;
 pub mod settings_page;
 pub mod sheet;
+mod step_badge;
 pub mod strings;
 pub mod surface;
 mod svg_path;

@@ -163,11 +163,26 @@ pub mod editor {
     pub const BACKDROP: [&str; 2] = ["พื้นหลัง (G)", "กดซ้ำเพื่อเอาออก"];
     /// Instead of what to do, while a mark that is there already is picked.
     pub const PICKED: &str = "ลากเพื่อย้าย กด Delete เพื่อลบ";
+    pub const PICKED_TIP: &str = "ลากเพื่อย้าย ลากปลายแหลมเพื่อหมุน";
+    /// Instead of what `STEP` says, for numbers with a tip.
+    pub const STEP_TIP: &str = "คลิกจุดที่อยากชี้ ลากเพื่อหมุนไปทางอื่น";
     pub const WRITING: &str = "กด Enter เมื่อพิมพ์เสร็จ กด Esc เพื่อยกเลิก";
     pub const TYPE_HERE: &str = "พิมพ์แล้วกด Enter";
 
     /// In the order of `Swatch::ALL`.
     pub const COLOURS: [&str; 6] = ["สีส้ม", "สีขาว", "สีเหลือง", "สีเขียว", "สีน้ำเงิน", "สีดำ"];
+
+    /// In the order of `Badge::ALL`.
+    pub const BADGES: [&str; 8] = [
+        "หยดน้ำ",
+        "หมุดแผนที่",
+        "วงกลมปลายแหลม",
+        "กล่องคำพูด",
+        "ป้ายชี้ทาง",
+        "วงกลม",
+        "วงแหวน",
+        "สี่เหลี่ยม",
+    ];
 
     pub const FONT_TIP: &str = "เปลี่ยนฟอนต์";
     pub const WITH_THAI: &str = "มีตัวอักษรไทย";

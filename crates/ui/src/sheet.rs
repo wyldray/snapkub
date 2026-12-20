@@ -4,9 +4,9 @@
 use application::ports::PortError;
 use domain::{
     document::{
-        ARROW_WIDTH, BACKGROUND_CORNER, BADGE_FONT_SIZE, Document, FRAME_WIDTH, FontName,
-        HIGHLIGHTER_ALPHA, Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch,
-        TEXT_LINE_HEIGHT, TEXT_SIZE, Text, arrow_head, badge_circle,
+        ARROW_WIDTH, BACKGROUND_CORNER, Document, FRAME_WIDTH, FontName, HIGHLIGHTER_ALPHA, Mark,
+        MarkId, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch, TEXT_LINE_HEIGHT, TEXT_SIZE,
+        Text, arrow_head,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, checked_area},
@@ -16,6 +16,7 @@ use platform::dib::Dib;
 use crate::{
     fonts::Face,
     painter::{Align, Painter, Studio, Type, Weight},
+    step_badge,
     surface::{Surface, over},
     theme::Colour,
 };
@@ -23,9 +24,6 @@ use crate::{
 /// The finished picture is drawn in pieces of this size, so that its own pixels are the only large
 /// thing in memory.
 const PIECE: i32 = 1024;
-/// Numbers from 100 up need smaller digits to stay in their disc.
-const LONG_NUMBER: u32 = 100;
-const LONG_NUMBER_SIZE: f32 = 0.74;
 
 pub fn colour(swatch: Swatch) -> Colour {
     Colour::rgb(swatch.argb() & 0x00ff_ffff)
@@ -93,20 +91,20 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
                 }
             });
         }
-        Shape::Step { at, colour: c } => {
-            let disc = badge_circle(*at, density);
-            p.dot(dip(disc.centre), disc.radius, colour(*c));
-            let number = document.step_number(mark.id).unwrap_or(1);
-            let size = if number < LONG_NUMBER {
-                BADGE_FONT_SIZE
-            } else {
-                BADGE_FONT_SIZE * LONG_NUMBER_SIZE
+        Shape::Step {
+            at,
+            colour: c,
+            badge,
+            aim,
+        } => {
+            let number = document.step_number(mark.id).unwrap_or(1).to_string();
+            let on_body = Colour::rgb(c.badge_label_argb() & 0x00ff_ffff);
+            let colours = step_badge::Colours {
+                body: colour(*c),
+                middle: on_body,
+                on_body,
             };
-            let ink = Colour::rgb(c.badge_label_argb() & 0x00ff_ffff);
-            let style = Type::medium(size * density);
-            // Digits are as high as 0.74 of their size, so this puts them in the middle.
-            let at = dip(at.offset(0.0, 0.37 * size * density));
-            p.words(&number.to_string(), at, style, Align::Centre, ink);
+            step_badge::paint(p, *badge, (dip(*at), *aim), density, &colours, &number);
         }
         Shape::Cover { rect } => {
             // Whole pixels, the same ones the finished picture loses.
@@ -315,7 +313,7 @@ fn pieces(size: PxSize) -> impl Iterator<Item = PxRect> {
 
 #[cfg(test)]
 mod tests {
-    use domain::document::COVER_ARGB;
+    use domain::document::{Badge, COVER_ARGB, DOWN};
 
     use super::*;
     use crate::theme::SHADOW;
@@ -483,6 +481,8 @@ mod tests {
             Shape::Step {
                 at: pt(250.0, 100.0),
                 colour: Swatch::Orange,
+                badge: Badge::Disc,
+                aim: DOWN,
             },
         );
         let out = finished(&studio, &document).unwrap();
@@ -503,6 +503,49 @@ mod tests {
         let up = ink(PxRect::new(240, 83, 20, 17), white);
         let down = ink(PxRect::new(240, 100, 20, 17), white);
         assert!(up > 0 && down > 0);
+    }
+
+    #[test]
+    fn badges_stay_inside_the_bounds_that_are_repainted_for_them_and_reach_their_tips() {
+        let studio = Studio::new().unwrap();
+        let density = 2.0;
+        let size = PxSize::new(300, 300);
+        let at = pt(150.0, 150.0);
+        for (badge, turn) in Badge::ALL
+            .into_iter()
+            .flat_map(|b| (0..8u8).map(move |t| (b, t)))
+        {
+            let aim = DOWN + f32::from(turn) * 0.7;
+            let shape = Shape::Step {
+                at,
+                colour: Swatch::Blue,
+                badge,
+                aim,
+            };
+            let bounds = shape.outer_bounds(density).pixels();
+            let blank = Picture::new(size, vec![0xFFFF_FFFF; 90_000]).unwrap();
+            let document = Document::new(blank).at_density(density);
+            let document = with(&document, shape);
+            let mut canvas = Dib::new(size).unwrap();
+            studio
+                .paint(&mut canvas, Scale::ONE, PxPoint::default(), |p| {
+                    draw_marks(p, &document, None);
+                })
+                .unwrap();
+            let drawn = |x: i32, y: i32| {
+                let pixel = canvas.argb().get((y * size.w + x) as usize);
+                pixel.is_some_and(|p| *p != 0)
+            };
+            for (x, y) in (0..size.h).flat_map(|y| (0..size.w).map(move |x| (x, y))) {
+                let is_inside = bounds.contains(PxPoint::new(x, y));
+                assert!(is_inside || !drawn(x, y), "{badge:?} {aim} at {x}, {y}");
+            }
+            // A little before the very tip, which is thinner than a pixel.
+            if badge.points() {
+                let (x, y) = (at.x + 54.0 * aim.cos(), at.y + 54.0 * aim.sin());
+                assert!(drawn(x as i32, y as i32), "{badge:?} {aim} has no tip");
+            }
+        }
     }
 
     fn note(at: PicPoint, words: &str) -> Shape {

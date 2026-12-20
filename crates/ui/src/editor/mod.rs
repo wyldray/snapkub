@@ -18,7 +18,7 @@ use application::{
 };
 use domain::{
     document::{
-        Choices, Document, Fit, FontName, Handle, Mark, MarkId, PicRect, Swatch, TEXT_SIZE,
+        Badge, Choices, Document, Fit, FontName, Handle, Mark, MarkId, PicRect, Swatch, TEXT_SIZE,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     motion::{self, Motion, mix},
@@ -101,6 +101,7 @@ pub enum EditorCommand {
     Fonts,
     /// The font in this row of the list.
     Font(usize),
+    Badge(Badge),
     /// Answers to the question before closing.
     Lose,
     Keep,
@@ -335,7 +336,9 @@ impl Editor {
     /// What the tool in the hand adds to the colours.
     fn tray(&self) -> Tray {
         match self.editing.tool() {
-            Tool::Text if self.editing.picked() != Picked::Backdrop => Tray::Font,
+            _ if self.editing.picked() == Picked::Backdrop => Tray::Nothing,
+            Tool::Text => Tray::Font,
+            Tool::Step => Tray::Badges,
             _ => Tray::Nothing,
         }
     }
@@ -404,6 +407,7 @@ impl Editor {
                 self.pop(motion::BACKDROP, motion::BACKDROP_FROM_SCALE);
             }
             EditorCommand::Colour(colour) => self.editing.choose(colour),
+            EditorCommand::Badge(badge) => self.editing.choose_badge(badge),
             EditorCommand::Fonts if fonts.is_none() => self.open_fonts(studio),
             EditorCommand::Fonts => {}
             EditorCommand::Font(row) => {

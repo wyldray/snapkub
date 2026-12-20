@@ -1,7 +1,7 @@
 //! Where everything is in the editor's window, in design units.
 
 use domain::{
-    document::{BACKGROUND_PADDING, Document},
+    document::{BACKGROUND_PADDING, Badge, Document},
     geometry::{DipRect, DipSize, PxSize, Scale},
 };
 
@@ -57,13 +57,19 @@ pub enum Tray {
     Nothing,
     /// The button that opens the list of fonts.
     Font,
+    /// The kinds of badges for step numbers.
+    Badges,
 }
+
+/// Small buttons next to each other, such as those for the badges.
+const SMALL: f32 = 38.0;
 
 impl Tray {
     fn width(self) -> f32 {
         let inside = match self {
             Self::Nothing => return 0.0,
             Self::Font => 188.0,
+            Self::Badges => Badge::ALL.len() as f32 * SMALL,
         };
         TRAY_BEFORE + inside + TRAY_AFTER
     }
@@ -205,6 +211,12 @@ impl Plan {
         let x = bar.right() - tray.width() + TRAY_BEFORE;
         let y = bar.centre().y - BUTTON / 2.0;
         DipRect::new(x, y, bar.right() - TRAY_AFTER - x, BUTTON)
+    }
+
+    /// One of the small buttons in the tray.
+    pub fn small(&self, tray: Tray, index: usize) -> DipRect {
+        let r = self.tray(tray);
+        DipRect::new(r.x + index as f32 * SMALL, r.y, SMALL, r.h)
     }
 
     /// The line between the colours and the tray.

@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use domain::{
-    document::{Document, Handle, MarkId, PicPoint, PicRect, Shape, Stroke, Swatch, Text},
+    document::{Badge, Document, Handle, MarkId, PicPoint, PicRect, Shape, Stroke, Swatch, Text},
     geometry::{PxPoint, PxRect, PxSize},
     picture::Picture,
 };
@@ -55,7 +55,12 @@ impl Dice {
                 colour,
                 font: None,
             },
-            3 => Shape::Step { at: from, colour },
+            3 => Shape::Step {
+                at: from,
+                colour,
+                badge: Badge::ALL[self.below(8) as usize],
+                aim: to.x,
+            },
             4 => Shape::Frame {
                 rect: PicRect::between(from, to),
                 colour,

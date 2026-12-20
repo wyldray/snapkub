@@ -6,6 +6,7 @@
 //! Dragging a mark: keep the document from when the drag began and ask it for the result of the whole drag
 //! each time, rather than adding up small moves.
 
+mod badge;
 mod choices;
 mod fit;
 mod geom;
@@ -18,6 +19,7 @@ mod stroke;
 
 use std::sync::Arc;
 
+pub use badge::{BADGE_TIP, Badge, DOWN};
 pub use choices::Choices;
 pub use fit::Fit;
 pub use geom::{Circle, PicPoint, PicRect};
@@ -67,6 +69,8 @@ pub enum DocumentError {
     EmptyText,
     #[error("only text marks have text")]
     NotText,
+    #[error("only step numbers have a badge")]
+    NotStep,
     #[error("a cover keeps one colour, so that it always hides")]
     NoColour,
     #[error("this mark cannot be changed from that handle")]
@@ -208,6 +212,42 @@ impl Document {
         Shape::Arrow { from, to, colour }
     }
 
+    /// A step number for what is at `spot`. One that points has its tip there, and hangs where there is
+    /// room for it on the part of the picture that is kept.
+    pub fn step_at(&self, spot: PicPoint, colour: Swatch, badge: Badge) -> Shape {
+        let crop = PicRect::of_size(self.crop().size());
+        let crop = crop.moved(self.crop().x as f32, self.crop().y as f32);
+        let (hung, aim) = badge::hung_on(spot, crop, self.density);
+        Shape::Step {
+            at: if badge.points() { hung } else { spot },
+            colour,
+            badge,
+            aim,
+        }
+    }
+
+    /// A step number whose tip stays at `spot` while people pull the number towards `to`. With `snap`
+    /// (Shift) it turns in 45 degree steps.
+    pub fn step_from_drag(
+        &self,
+        spot: PicPoint,
+        to: PicPoint,
+        colour: Swatch,
+        badge: Badge,
+        snap: bool,
+    ) -> Shape {
+        let is_pulled = spot.distance(to) > BADGE_RADIUS * self.density / 2.0;
+        match badge::direction(to, spot, snap).filter(|_| is_pulled && badge.points()) {
+            Some(aim) => Shape::Step {
+                at: badge::towards(spot, aim, -BADGE_TIP * self.density),
+                colour,
+                badge,
+                aim,
+            },
+            None => self.step_at(spot, colour, badge),
+        }
+    }
+
     /// The box of a frame or a highlight as dragged. With `square` (Shift) the sides are equal.
     pub fn box_from_drag(&self, a: PicPoint, b: PicPoint, square: bool) -> PicRect {
         let area = self.area();
@@ -245,7 +285,9 @@ impl Document {
 
     /// Where to draw the grips of a selected mark.
     pub fn handles(&self, id: MarkId) -> Vec<(Handle, PicPoint)> {
-        self.mark(id).map(|m| m.shape.handles()).unwrap_or_default()
+        self.mark(id)
+            .map(|m| m.shape.handles(self.density))
+            .unwrap_or_default()
     }
 
     /// The grip of a selected mark nearest to a point, if one is close enough.
@@ -352,6 +394,17 @@ impl Document {
             return Err(DocumentError::NotText);
         };
         *font = name;
+        self.replacing(index, shape)
+    }
+
+    /// Another badge behind a step number. The number stays where it is.
+    pub fn with_badge(&self, id: MarkId, wanted: Badge) -> Result<Self, DocumentError> {
+        let (index, mark) = self.find(id)?;
+        let mut shape = mark.shape.clone();
+        let Shape::Step { badge, .. } = &mut shape else {
+            return Err(DocumentError::NotStep);
+        };
+        *badge = wanted;
         self.replacing(index, shape)
     }
 
@@ -477,9 +530,19 @@ impl Document {
                 colour,
                 font,
             },
-            Shape::Step { at, colour } => Shape::Step {
+            Shape::Step {
+                at,
+                colour,
+                badge,
+                aim,
+            } => Shape::Step {
                 at: self.fitted_point(at)?,
                 colour,
+                badge,
+                aim: aim
+                    .is_finite()
+                    .then_some(aim)
+                    .ok_or(DocumentError::NotFinite)?,
             },
         })
     }
@@ -551,6 +614,8 @@ mod tests {
         Shape::Step {
             at,
             colour: Swatch::Orange,
+            badge: Badge::Disc,
+            aim: DOWN,
         }
     }
 

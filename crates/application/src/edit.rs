@@ -6,7 +6,7 @@
 
 use domain::{
     document::{
-        Choices, Document, DocumentError, FontName, Handle, History, Mark, MarkId, PicPoint,
+        Badge, Choices, Document, DocumentError, FontName, Handle, History, Mark, MarkId, PicPoint,
         PicRect, Shape, StrokeBuilder, Swatch, Text,
     },
     picture::Picture,
@@ -253,6 +253,23 @@ impl Editing {
         }
     }
 
+    /// The badge for the next step number, and for the one that was touched last.
+    pub fn choose_badge(&mut self, badge: Badge) {
+        self.let_go();
+        self.choices.badge = badge;
+        let Picked::Mark(id) = self.picked else {
+            return;
+        };
+        let now = self.document();
+        let is_other = matches!(
+            now.mark(id).map(|m| &m.shape),
+            Some(Shape::Step { badge: old, .. }) if *old != badge
+        );
+        if is_other && let Ok(next) = now.with_badge(id, badge) {
+            self.history.commit(next);
+        }
+    }
+
     // The hand
 
     /// What is at a spot, as far as the tool in the hand can take hold of it. `reach` is how far off
@@ -299,8 +316,10 @@ impl Editing {
         self.picked = Picked::Mark(mark);
         let shape = self.document().mark(mark).map(|m| &m.shape);
         let colour = shape.and_then(Shape::colour);
-        if let Some(Shape::Text { font, .. }) = shape {
-            self.choices.font = font.clone();
+        match shape {
+            Some(Shape::Text { font, .. }) => self.choices.font = font.clone(),
+            Some(Shape::Step { badge, .. }) => self.choices.badge = *badge,
+            _ => {}
         }
         if let Some(colour) = colour {
             self.colour = colour;
@@ -322,8 +341,15 @@ impl Editing {
         match self.tool {
             Tool::Text => return Some(Spot { at, mark: None }),
             Tool::Step => {
-                let colour = self.colour;
-                self.add(Shape::Step { at, colour });
+                self.history.begin_drag();
+                let before = self.document().clone();
+                // It is there at once, and turns if people go on to drag.
+                self.add(before.step_at(at, self.colour, self.choices.badge));
+                self.grip = Some(Grip::Drawing {
+                    before,
+                    from: at,
+                    line: None,
+                });
             }
             Tool::Crop => self.grip = Some(Grip::Cropping { from: at, to: at }),
             Tool::Pen | Tool::Highlighter | Tool::Arrow | Tool::Frame | Tool::Cover => {
@@ -344,10 +370,10 @@ impl Editing {
         None
     }
 
-    /// The pointer moved with the button down. `constrain` is Shift: arrows turn in steps of 45
-    /// degrees and boxes are square.
+    /// The pointer moved with the button down. `constrain` is Shift: what points turns in steps
+    /// of 45 degrees and boxes are square.
     pub fn drag(&mut self, at: PicPoint, constrain: bool) {
-        let (tool, colour) = (self.tool, self.colour);
+        let (tool, colour, badge) = (self.tool, self.colour, self.choices.badge);
         let next = match &mut self.grip {
             None => return,
             Some(Grip::Cropping { to, .. }) => {
@@ -375,7 +401,11 @@ impl Editing {
                 if let Some(line) = line {
                     line.push(at);
                 }
-                drawn(before, tool, colour, *from, line.as_ref(), at, constrain)
+                let shape = match tool {
+                    Tool::Step => Some(before.step_from_drag(*from, at, colour, badge, constrain)),
+                    _ => drawn(before, tool, colour, *from, line.as_ref(), at, constrain),
+                };
+                shape
                     .ok_or(DocumentError::TooSmall)
                     .and_then(|shape| before.with_mark(shape))
                     .map(|(document, _)| document)
@@ -589,7 +619,7 @@ fn drawn(
 #[cfg(test)]
 mod tests {
     use domain::{
-        document::{MAX_MARKS, MAX_STROKE_POINTS},
+        document::{DOWN, MAX_MARKS, MAX_STROKE_POINTS},
         geometry::{PxRect, PxSize},
     };
 
@@ -604,7 +634,13 @@ mod tests {
     fn editing() -> Editing {
         let size = PxSize::new(400, 300);
         let picture = Picture::new(size, vec![0xFF11_2233; 120_000]).unwrap();
-        Editing::new(picture, 1.0)
+        // A disc is right where people click.
+        with_badge(Editing::new(picture, 1.0), Badge::Disc)
+    }
+
+    fn with_badge(e: Editing, badge: Badge) -> Editing {
+        let choices = e.choices().clone();
+        e.with_choices(Choices { badge, ..choices })
     }
 
     fn drag(e: &mut Editing, from: PicPoint, to: PicPoint) -> Released {
@@ -826,7 +862,15 @@ mod tests {
         let mut full = editing().document().clone();
         for i in 0..MAX_MARKS {
             let (at, colour) = (pt(i as f32 % 400.0, 20.0), Swatch::Blue);
-            full = full.with_mark(Shape::Step { at, colour }).unwrap().0;
+            full = full
+                .with_mark(Shape::Step {
+                    at,
+                    colour,
+                    badge: Badge::Disc,
+                    aim: DOWN,
+                })
+                .unwrap()
+                .0;
         }
         let mut e = editing();
         e.history = History::new(full);
@@ -1044,10 +1088,72 @@ mod tests {
         texts.collect()
     }
 
+    /// The number, its badge and where its tip is.
+    fn pointing(e: &Editing) -> (PicPoint, Badge, Option<PicPoint>) {
+        let steps = shapes(e).into_iter().find_map(|shape| match shape {
+            Shape::Step { at, badge, aim, .. } => {
+                let near = |p: PicPoint| pt(p.x.round(), p.y.round());
+                Some((near(at), badge, badge.tip(at, aim, 1.0).map(near)))
+            }
+            _ => None,
+        });
+        steps.unwrap()
+    }
+
+    #[test]
+    fn a_number_with_a_tip_points_at_the_click_and_turns_around_it_while_people_drag() {
+        let mut e = with_badge(editing(), Badge::Drop);
+        e.take(Tool::Step);
+        assert_eq!(e.press(pt(200.0, 150.0), REACH), None);
+        let click = (pt(200.0, 120.0), Badge::Drop, Some(pt(200.0, 150.0)));
+        assert_eq!(pointing(&e), click);
+        // A hand that shakes turns nothing.
+        e.drag(pt(203.0, 152.0), false);
+        assert_eq!(pointing(&e), click);
+        e.drag(pt(300.0, 160.0), true);
+        assert_eq!(pointing(&e).0, pt(230.0, 150.0));
+        assert_eq!(pointing(&e).2, Some(pt(200.0, 150.0)));
+        assert_eq!(e.release(), Released::Nothing);
+        // All of that is one step.
+        assert!(e.undo());
+        assert!(shapes(&e).is_empty());
+        // Esc takes a number back that has just appeared.
+        e.press(pt(200.0, 150.0), REACH);
+        assert!(e.call_off());
+        assert!(shapes(&e).is_empty());
+    }
+
+    #[test]
+    fn a_tip_is_turned_later_and_another_badge_goes_to_the_number_touched_last() {
+        let mut e = with_badge(editing(), Badge::Pin);
+        e.take(Tool::Step);
+        e.press(pt(200.0, 150.0), REACH);
+        e.release();
+        // By the tip it turns, by the number it moves.
+        let tip = pt(200.0, 150.0);
+        assert!(matches!(e.under(tip, REACH), Under::Grip(_, Handle::End)));
+        drag(&mut e, tip, pt(100.0, 120.0));
+        assert_eq!(pointing(&e).2, Some(pt(170.0, 120.0)));
+        drag(&mut e, pt(200.0, 120.0), pt(220.0, 140.0));
+        assert_eq!(pointing(&e).0, pt(220.0, 140.0));
+        e.choose_badge(Badge::Disc);
+        assert_eq!(pointing(&e), (pt(220.0, 140.0), Badge::Disc, None));
+        assert!(e.undo());
+        assert_eq!(pointing(&e).1, Badge::Pin);
+        // Nothing is picked after a step back, so this is only for the next one.
+        e.choose_badge(Badge::Sign);
+        assert_eq!(pointing(&e).1, Badge::Pin);
+        // Touching a number takes its badge into the hand.
+        e.press(pt(220.0, 140.0), REACH);
+        e.release();
+        assert_eq!(e.choices().badge, Badge::Pin);
+    }
+
     #[test]
     fn a_font_goes_to_the_next_text_and_to_the_one_touched_last_in_one_step() {
         let mut e = editing().with_choices(Choices {
             font: Some(font("Tahoma")),
+            ..Choices::default()
         });
         e.take(Tool::Text);
         let spot = e.press(pt(50.0, 60.0), REACH).unwrap();
