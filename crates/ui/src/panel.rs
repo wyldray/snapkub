@@ -451,6 +451,8 @@ impl<V: View> Panel<V> {
         if !self.is_closing() {
             self.tip = None;
             self.phase = Phase::Closing(Instant::now());
+            // Without animations there is no other frame to say it in.
+            self.speak();
         }
     }
 
@@ -683,8 +685,8 @@ impl<V: View> Panel<V> {
         }
     }
 
-    /// Does what a screen reader asked for. It may have asked a while ago: if the button is gone or
-    /// off by now, nothing happens.
+    /// Does what a screen reader asked for, as a press of the mouse or the Tab key would. It may have
+    /// asked a while ago: if the button is gone or off by now, nothing happens.
     fn grant(&mut self, request: Request) -> Option<PanelEvent<V::Command>> {
         let (Request::Press(number) | Request::Focus(number)) = request;
         let command = self.numbers.command(number)?;
@@ -694,7 +696,11 @@ impl<V: View> Panel<V> {
             .position(|c| c.command == command && c.kind != Kind::Off)?;
         match request {
             Request::Press(_) => self.chosen(at),
-            Request::Focus(_) => self.focus_at(at),
+            Request::Focus(_) => {
+                let is_never = self.stand.keyboard == Keyboard::Never;
+                let is_closed_to_keys = is_never || controls.get(at)?.mouse_only;
+                (!is_closed_to_keys).then(|| self.focus_at(at)).flatten()
+            }
         }
     }
 

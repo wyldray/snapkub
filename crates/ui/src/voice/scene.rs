@@ -106,7 +106,7 @@ impl Note {
 
 /// Tells the things on a panel apart. It stays with a thing as long as the panel is open, wherever
 /// the thing goes, and no other thing ever gets it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     /// By its number in `Numbers`.
     Button(u32),
@@ -189,6 +189,27 @@ impl Scene {
         Self {
             title: title.to_owned(),
             place,
+            ..Self::default()
+        }
+    }
+
+    /// Nothing but these, without words and with nothing to do.
+    pub fn of_shadows(keys: impl Iterator<Item = Key>) -> Self {
+        let things = keys.map(|key| Thing {
+            key,
+            inside: None,
+            role: Role::Words,
+            name: String::new(),
+            hint: String::new(),
+            shortcut: String::new(),
+            place: PxRect::default(),
+            is_seen: false,
+            works: false,
+            takes_keyboard: false,
+            line: None,
+        });
+        Self {
+            things: things.collect(),
             ..Self::default()
         }
     }

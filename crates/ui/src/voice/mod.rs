@@ -6,72 +6,34 @@
 //! call at any time answer from that. What a screen reader asks for goes into the window's queue
 //! like a press of the mouse. Nothing of this happens before somebody listens.
 
+mod herald;
 mod library;
 mod provider;
+mod request;
 mod scene;
+#[cfg(test)]
+mod tests;
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
     sync::Arc,
 };
 
-use windows::{
-    Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-        UI::{
-            Accessibility::{
-                IRawElementProviderSimple, UIA_AutomationFocusChangedEventId, UIA_NamePropertyId,
-                UIA_SelectionItem_ElementSelectedEventId, UIA_ToggleToggleStatePropertyId,
-                UiaRootObjectId,
-            },
-            WindowsAndMessaging::WM_APP,
-        },
-    },
-    core::BSTR,
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    UI::Accessibility::{IRawElementProviderSimple, UiaRootObjectId},
 };
 
 use self::{
+    herald::{Event, What},
     library::Library,
-    provider::{Shared, provider, toggled},
+    provider::{Shared, provider},
 };
 pub use self::{
     library::expect_screen_reader,
+    request::Request,
     scene::{Ground, Key, Note, Numbers, Role, Scene, Spoken, Thing},
 };
-
-/// The message that carries a `Request` to the window, from whatever thread it was made on.
-pub const REQUEST: u32 = WM_APP + 0x51;
-
-/// So that Windows knows which news belong together.
-const NEWS: &str = "SnapKub.News";
-
-/// What a screen reader asks for, with the number of the button that it means.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Request {
-    Press(u32),
-    /// Move the keyboard there.
-    Focus(u32),
-}
-
-impl Request {
-    fn pack(self) -> (WPARAM, LPARAM) {
-        let (number, sort) = match self {
-            Self::Press(number) => (number, 0),
-            Self::Focus(number) => (number, 1),
-        };
-        (WPARAM(number as usize), LPARAM(sort))
-    }
-
-    /// Any program can send the message, so it can say anything.
-    pub fn unpack(w: WPARAM, l: LPARAM) -> Option<Self> {
-        let number = u32::try_from(w.0).ok()?;
-        match l.0 {
-            0 => Some(Self::Press(number)),
-            1 => Some(Self::Focus(number)),
-            _ => None,
-        }
-    }
-}
 
 /// The part of a window that answers screen readers.
 #[derive(Default)]
@@ -102,6 +64,11 @@ impl Voice {
         Some(library.answer(window, w, l, &self.speaker(window).root))
     }
 
+    /// What a screen reader asks for with this message, if it is one of those.
+    pub fn request(&self, message: u32, w: WPARAM, l: LPARAM) -> Option<Request> {
+        self.speaks.get()?.shared.post.open(message, w, l)
+    }
+
     /// Somebody may look at the panel or wait to hear from it, so it has to write down what it shows.
     pub fn is_wanted(&self) -> bool {
         !self.is_over.get()
@@ -126,60 +93,70 @@ impl Voice {
         let speaker = self.speaker(window);
         let scene = Arc::new(scene);
         let before = speaker.shared.show(scene.clone()).unwrap_or_default();
-        if let Some(library) = library::loaded().filter(|l| l.is_heard()) {
-            speaker.tell(library, &before, &scene, news);
+        if library::loaded().is_some_and(Library::is_heard) {
+            herald::tell(speaker.changes(&before, &scene, news));
         }
     }
 
     /// The window is going. Whoever still holds one of its objects only gets errors from now on.
     pub fn end(&self, window: HWND) {
         self.is_over.set(true);
-        if let Some(speaker) = self.speaks.get() {
-            speaker.shared.end();
-            if let Some(library) = library::loaded() {
-                // There is nothing left to do when this fails. The objects answer with errors anyway.
-                let _ = library.forget(window, &speaker.root);
+        let Some(speaker) = self.speaks.get() else {
+            return;
+        };
+        if let Some(library) = library::loaded() {
+            library.forget(window);
+            // The library asks an object who it is before it lets go of it, so they answer until
+            // this is done. Otherwise it would keep all that a client still holds.
+            for part in speaker.shared.farewell() {
+                library.disconnect(&part);
             }
+            library.disconnect(&speaker.root);
         }
+        speaker.shared.end();
     }
 }
 
 impl Speaker {
-    /// Says what changed for people. Nothing that only moves is told: a place can change with every
-    /// frame. Windows may come back with questions meanwhile, so nothing is held or borrowed here.
-    fn tell(&self, library: &Library, before: &Scene, now: &Scene, news: Vec<String>) {
+    /// What people should hear of. Nothing that only moves is told: a place can change with every
+    /// frame.
+    fn changes(&self, before: &Scene, now: &Scene, news: Vec<String>) -> Vec<Event> {
+        let event = |to, what| Event {
+            shared: self.shared.clone(),
+            to,
+            what,
+        };
+        let mut all = Vec::new();
         for new in now.things.iter().filter(|t| t.role != Role::Words) {
             if let Some(old) = before.find(new.key) {
-                self.tell_change(library, old, new, now.focus == Some(new.key));
+                let has_keyboard = now.focus == Some(new.key);
+                let changes = changes_of(old, new, has_keyboard).into_iter().flatten();
+                all.extend(changes.map(|what| event(Some(new.key), what)));
             }
         }
         if self.focus.replace(now.focus) != now.focus && now.is_active {
-            let provider = provider(&self.shared, now.focus);
-            library.tell(&provider, UIA_AutomationFocusChangedEventId);
+            all.push(event(now.focus, What::GotKeyboard));
         }
         let heard = self.news.replace(news.clone());
         let fresh: Vec<String> = news.into_iter().filter(|n| !heard.contains(n)).collect();
         if !fresh.is_empty() {
-            library.tell_news(&self.root, &fresh.join(" "), NEWS);
+            all.push(event(None, What::News(fresh.join(" "))));
         }
+        all
     }
+}
 
-    fn tell_change(&self, library: &Library, old: &Thing, new: &Thing, has_keyboard: bool) {
-        let provider = || provider(&self.shared, Some(new.key));
-        match (old.role, new.role) {
-            (Role::Switch(was), Role::Switch(is)) if was != is => {
-                let states = [was, is].map(|on| toggled(on).0.into());
-                library.tell_change(&provider(), UIA_ToggleToggleStatePropertyId, states);
-            }
-            (Role::Choice(false), Role::Choice(true)) => {
-                library.tell(&provider(), UIA_SelectionItem_ElementSelectedEventId);
-            }
-            _ => {}
-        }
-        // Only where people are, or a picture that moves up would rename all that are behind it.
-        if has_keyboard && old.name != new.name {
-            let names = [&old.name, &new.name].map(|name| BSTR::from(name).into());
-            library.tell_change(&provider(), UIA_NamePropertyId, names);
-        }
-    }
+fn changes_of(old: &Thing, new: &Thing, has_keyboard: bool) -> [Option<What>; 2] {
+    let state = match (old.role, new.role) {
+        (Role::Switch(was), Role::Switch(on)) if was != on => Some(What::Switched { on }),
+        (Role::Choice(false), Role::Choice(true)) => Some(What::Picked),
+        _ => None,
+    };
+    // Only where people are, or a picture that moves up would rename all that are behind it.
+    let is_renamed = has_keyboard && old.name != new.name;
+    let name = is_renamed.then(|| What::Renamed {
+        from: old.name.clone(),
+        to: new.name.clone(),
+    });
+    [state, name]
 }

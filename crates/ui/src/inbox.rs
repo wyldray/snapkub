@@ -259,7 +259,6 @@ impl platform::window::Handler for Inbox {
             WM_CLOSE => Input::Close,
             // Answered from what the panel wrote down last.
             WM_GETOBJECT => return self.voice.as_ref()?.answer(window, w, l),
-            voice::REQUEST if self.voice.is_some() => Input::Asked(voice::Request::unpack(w, l)?),
             WM_DESTROY => {
                 if let Some(voice) = &self.voice {
                     voice.end(window);
@@ -276,7 +275,7 @@ impl platform::window::Handler for Inbox {
                 self.cursor.get().show();
                 return Some(LRESULT(1));
             }
-            _ => return None,
+            _ => Input::Asked(self.voice.as_ref()?.request(message, w, l)?),
         };
         self.queue.put(input);
         Some(LRESULT(0))
