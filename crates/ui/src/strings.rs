@@ -125,16 +125,24 @@ pub mod card {
     pub const COPIED: &str = "คัดลอกแล้ว วางได้เลย";
     pub const COPY_AGAIN: &str = "ยังไม่ได้คัดลอก กดเพื่อคัดลอก";
     pub const EDIT: &str = "แก้ไข";
+    /// What the picture itself does.
+    pub const PICTURE: &str = "คลิกภาพเพื่อแก้ไข";
     pub const PIN: &str = "ปัก";
     pub const SAVE: &str = "เซฟ";
     pub const SAVED: &str = "เซฟแล้ว";
     pub const READ: &str = "ดึงข้อความ";
     pub const MORE: &str = "แคปต่อ";
+    pub const MORE_TIP: &str = "แคปเพิ่มเป็นชุด แล้ววางทุกภาพทีเดียว";
     pub const ALONE: &str = "ไม่เข้าชุด";
     pub const ALONE_TIP: &str = "คัดลอกเฉพาะภาพนี้ ชุดเดิมยังอยู่";
 
     pub fn number(n: usize) -> String {
         format!("ภาพที่ {n}")
+    }
+
+    /// On the top of a picture that was taken while it was scrolled.
+    pub fn long(screens: i32) -> String {
+        format!("ยาว {screens} หน้าจอ")
     }
 
     pub fn set_copied(n: usize) -> String {
@@ -458,13 +466,13 @@ pub mod long {
     pub const CANCEL: &str = "ยกเลิก";
     pub const CANCEL_TIP: &str = "ยกเลิก (Esc)";
 
-    pub fn height(rows: i32) -> String {
-        let (thousands, rest) = (rows / 1000, rows % 1000);
-        if thousands > 0 {
-            format!("ยาว {thousands},{rest:03} px")
-        } else {
-            format!("ยาว {rest} px")
-        }
+    /// The question before what has been taken is thrown away, and its answers.
+    pub const ASK: &str = "ทิ้งภาพที่แคปไว้ไหม";
+    pub const DISCARD: &str = "ทิ้ง";
+    pub const KEEP: &str = "เก็บไว้";
+
+    pub fn so_far(screens: i32) -> String {
+        format!("ได้แล้ว {screens} หน้าจอ")
     }
 }
 
@@ -506,9 +514,9 @@ pub mod overlay {
     /// What a capture screen is called.
     pub const TITLE: &str = "เลือกส่วนที่จะแคป กด Enter เอาทั้งจอ กด Tab แคปแบบเลื่อน กด Esc ยกเลิก";
     pub const LONG_TITLE: &str =
-        "แคปแบบเลื่อน เลือกส่วนที่เลื่อนได้ กด Enter เอาทั้งจอ กด Tab แคปปกติ กด Esc ยกเลิก";
+        "แคปแบบเลื่อน เลือกส่วนที่เลื่อนได้ ภาพเริ่มจากที่เห็นอยู่ กด Enter เอาทั้งจอ กด Tab แคปปกติ กด Esc ยกเลิก";
     pub const DRAG: &str = "ลากเลือก";
-    pub const DRAG_LONG: &str = "ลากคลุมส่วนที่เลื่อนได้";
+    pub const DRAG_LONG: &str = "ลากคลุมส่วนที่เลื่อนได้ เริ่มจากที่เห็นอยู่";
     pub const CLICK: &str = "คลิกเอาทั้งหน้าต่าง";
     pub const ENTER: &str = "Enter";
     pub const WHOLE: &str = "ทั้งจอ";

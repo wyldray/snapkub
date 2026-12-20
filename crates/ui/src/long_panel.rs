@@ -19,25 +19,38 @@ use crate::{
 pub enum LongCommand {
     Done,
     Cancel,
+    /// The answer to the question whether what has been taken may go.
+    Discard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LongPanel {
     pub mode: Mode,
-    /// How high the picture is by now.
-    pub height: i32,
+    /// How many times as high as that part of the screen the picture is by now.
+    pub screens: i32,
+    /// People wanted to end it without keeping anything.
+    pub is_asking: bool,
 }
 
-pub const SIZE: DipSize = DipSize { w: 420.0, h: 76.0 };
+pub const SIZE: DipSize = DipSize { w: 468.0, h: 76.0 };
 const PAD: f32 = 16.0;
 const CHIP: f32 = 44.0;
 const BUTTON: f32 = 44.0;
-const DONE: f32 = 76.0;
+const WIDE: f32 = 76.0;
 const GAP: f32 = 6.0;
 const TEXT_LEFT: f32 = PAD + CHIP + 14.0;
 
+/// How many times `view` a picture is high, in whole numbers.
+pub fn screens(height: i32, view: i32) -> i32 {
+    let view = view.max(1);
+    (height.saturating_add(view / 2) / view).max(1)
+}
+
 impl LongPanel {
     fn state(&self) -> &'static str {
+        if self.is_asking {
+            return words::ASK;
+        }
         match self.mode {
             Mode::Rolling => words::ROLLING,
             Mode::Paused => words::PAUSED,
@@ -46,14 +59,24 @@ impl LongPanel {
         }
     }
 
+    fn label(&self, command: LongCommand) -> &'static str {
+        match command {
+            LongCommand::Done if self.is_asking => words::KEEP,
+            LongCommand::Done => words::DONE,
+            LongCommand::Cancel => words::CANCEL,
+            LongCommand::Discard => words::DISCARD,
+        }
+    }
+
     /// What people can do now, or else how far it is.
     fn detail(&self) -> Cow<'static, str> {
+        let so_far = words::so_far(self.screens);
+        if self.is_asking {
+            return so_far.into();
+        }
         match self.mode {
-            Mode::Rolling => words::height(self.height).into(),
-            Mode::ByHand => {
-                let height = words::height(self.height);
-                format!("{height} {}", words::END_BY_HAND).into()
-            }
+            Mode::Rolling => so_far.into(),
+            Mode::ByHand => format!("{so_far} {}", words::END_BY_HAND).into(),
             Mode::Paused => words::COME_BACK.into(),
             Mode::Behind => words::GO_BACK.into(),
         }
@@ -69,8 +92,15 @@ impl View for LongPanel {
 
     fn controls(&self) -> Vec<Control<LongCommand>> {
         let top = (SIZE.h - BUTTON) / 2.0;
-        let cancel = DipRect::new(SIZE.w - 12.0 - BUTTON, top, BUTTON, BUTTON);
-        let done = DipRect::new(cancel.x - GAP - DONE, top, DONE, BUTTON);
+        let last = DipRect::new(SIZE.w - 12.0 - WIDE, top, WIDE, BUTTON);
+        let first = last.offset(-GAP - WIDE, 0.0);
+        if self.is_asking {
+            return vec![
+                Control::plain(LongCommand::Discard, first),
+                Control::main(LongCommand::Done, last),
+            ];
+        }
+        let (done, cancel) = (first, last);
         vec![
             Control::main(LongCommand::Done, done).tip(words::DONE_TIP),
             Control::plain(LongCommand::Cancel, cancel).tip(words::CANCEL_TIP),
@@ -106,16 +136,11 @@ impl View for LongPanel {
     }
 
     fn paint_control(&self, c: &Control<LongCommand>, _: bool, p: &Painter, theme: &Theme) {
-        match c.command {
-            LongCommand::Done => {
-                let style = Type::medium(17.0);
-                p.text(words::DONE, c.place, style, Align::Centre, WHITE);
-            }
-            LongCommand::Cancel => {
-                let icon = c.place.inset(11.0);
-                p.icon(icons::CLOSE, icons::VIEW, icon, icons::STROKE, theme.ink);
-            }
-        }
+        let (style, ink) = match c.command {
+            LongCommand::Done => (Type::medium(17.0), WHITE),
+            LongCommand::Cancel | LongCommand::Discard => (Type::regular(17.0), theme.ink),
+        };
+        p.text(self.label(c.command), c.place, style, Align::Centre, ink);
     }
 
     fn title(&self) -> Cow<'_, str> {
@@ -123,15 +148,18 @@ impl View for LongPanel {
     }
 
     fn spoken(&self, c: &Control<LongCommand>) -> Spoken {
+        let said = Spoken::new(self.label(c.command));
         match c.command {
-            LongCommand::Done => Spoken::new(words::DONE).key(keys::ENTER),
-            LongCommand::Cancel => Spoken::new(words::CANCEL).key(keys::ESC),
+            LongCommand::Done => said.key(keys::ENTER),
+            LongCommand::Cancel => said.key(keys::ESC),
+            LongCommand::Discard => said,
         }
     }
 
-    /// The height changes many times a second, so only what people have to do is read out.
+    /// How far it is changes all the time, so only what people have to do is read out.
     fn news(&self) -> Vec<String> {
         let say = match self.mode {
+            _ if self.is_asking => self.state().to_owned(),
             Mode::Rolling => self.state().to_owned(),
             Mode::ByHand => format!("{} {}", self.state(), words::END_BY_HAND),
             Mode::Paused | Mode::Behind => format!("{} {}", self.state(), self.detail()),
@@ -147,11 +175,25 @@ mod tests {
 
     const MODES: [Mode; 4] = [Mode::Rolling, Mode::Paused, Mode::ByHand, Mode::Behind];
 
+    fn all(screens: i32) -> Vec<LongPanel> {
+        let with = |is_asking| {
+            move |mode| LongPanel {
+                mode,
+                screens,
+                is_asking,
+            }
+        };
+        MODES
+            .map(with(false))
+            .into_iter()
+            .chain(MODES.map(with(true)))
+            .collect()
+    }
+
     #[test]
     fn every_state_has_names_and_says_what_to_do() {
-        for mode in MODES {
-            let panel = LongPanel { mode, height: 3240 };
-            let scene = assert_named(&panel, &format!("{mode:?}"));
+        for panel in all(4) {
+            let scene = assert_named(&panel, &format!("{panel:?}"));
             assert_eq!(scene.title, words::TITLE);
             assert!(panel.news().iter().all(|n| n.contains(panel.state())));
         }
@@ -160,15 +202,24 @@ mod tests {
     #[test]
     fn the_words_end_before_the_buttons() {
         let studio = Studio::new().unwrap();
-        for mode in MODES {
-            let panel = LongPanel {
-                mode,
-                height: 30_000,
-            };
+        for panel in all(150) {
             let state = studio.measure(panel.state(), Type::medium(18.0));
             let detail = studio.measure(&panel.detail(), Type::regular(14.0));
             let room = panel.controls()[0].place.x - 8.0 - TEXT_LEFT;
-            assert!(state.max(detail) <= room, "{mode:?}: {state} {detail}");
+            assert!(state.max(detail) <= room, "{panel:?}: {state} {detail}");
+            for c in panel.controls() {
+                let label = studio.measure(panel.label(c.command), Type::medium(17.0));
+                assert!(label + 12.0 <= c.place.w, "{:?}: {label}", c.command);
+            }
         }
+    }
+
+    #[test]
+    fn half_a_screen_more_counts_as_one() {
+        assert_eq!(
+            [0, 500, 749, 750, 3000].map(|h| screens(h, 500)),
+            [1, 1, 1, 2, 6]
+        );
+        assert_eq!(screens(i32::MAX, 0), i32::MAX);
     }
 }

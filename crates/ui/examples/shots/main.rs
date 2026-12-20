@@ -24,7 +24,7 @@ use domain::{
 };
 use platform::{codec::PngCodec, dib::Dib};
 use ui::{
-    card::{Card, Copied},
+    card::{Card, Contents, Copied},
     long_panel::LongPanel,
     menu::Menu,
     overlay::{Take, still},
@@ -35,6 +35,7 @@ use ui::{
     set_board::SetBoard,
     settings_page::{KeyState, SettingsPage},
     setup_page::{Reason, SetupPage, Standing, Step, Work},
+    strings::notice,
     surface::Surface,
     switch::Switch,
     theme::{Colour, Theme},
@@ -405,12 +406,54 @@ fn report(studio: &Studio, scale: Scale, w: f32, h: f32) -> Picture {
 fn cards(studio: &Studio, dir: &Path) {
     for (tail, dark, dpi) in [("", false, 144), ("-dark", true, 144), ("-125", false, 120)] {
         let scale = Scale::from_dpi(dpi);
+        let card = |picture: &Picture, screens, step, copied| {
+            let what = Contents {
+                picture,
+                screens,
+                step,
+                copied,
+            };
+            Card::new(what, scale, studio).unwrap()
+        };
+        let long = report(studio, scale, 616.0, 2944.0);
+        let mut first = card(&long, 8, None, Copied::Picture);
+        first.left = 0.7;
+        let rest = Touch::default();
+        shot(
+            studio,
+            dir,
+            &format!("card-long{tail}"),
+            &first,
+            dark,
+            dpi,
+            rest,
+        );
+        let mut later = card(&long, 8, Some(2), Copied::Set(2));
+        shot(
+            studio,
+            dir,
+            &format!("card-long-set{tail}"),
+            &later,
+            dark,
+            dpi,
+            rest,
+        );
+        later.warn(notice::SET_FULL, studio);
+        shot(
+            studio,
+            dir,
+            &format!("card-warning{tail}"),
+            &later,
+            dark,
+            dpi,
+            rest,
+        );
         let picture = report(studio, scale, 616.0, 368.0);
-        let mut alone = Card::new(&picture, None, Copied::Picture, scale, studio).unwrap();
+        let mut alone = card(&picture, 1, None, Copied::Picture);
         alone.left = 0.7;
         let rest = Touch::default();
         shot(studio, dir, &format!("card{tail}"), &alone, dark, dpi, rest);
-        let third = Card::new(&picture, Some(3), Copied::Set(3), scale, studio).unwrap();
+        let third = card(&picture, 1, Some(3), Copied::Set(3));
         shot(
             studio,
             dir,
@@ -422,16 +465,32 @@ fn cards(studio: &Studio, dir: &Path) {
         );
     }
     let scale = Scale::from_dpi(144);
+    let card = |picture: &Picture, screens, step, copied| {
+        let what = Contents {
+            picture,
+            screens,
+            step,
+            copied,
+        };
+        Card::new(what, scale, studio).unwrap()
+    };
     let wide = report(studio, scale, 900.0, 60.0);
-    let mut saved = Card::new(&wide, None, Copied::Picture, scale, studio).unwrap();
+    let mut saved = card(&wide, 1, None, Copied::Picture);
     (saved.saved, saved.left) = (Some(1.0), 0.2);
     let hover = |i| Touch {
         hover: Some(i),
         ..Touch::default()
     };
     shot(studio, dir, "card-saved", &saved, false, 144, hover(2));
-    let lost = Card::new(&wide, Some(2), Copied::No, scale, studio).unwrap();
-    shot(studio, dir, "card-lost", &lost, false, 144, hover(5));
+    let lost = card(&wide, 1, Some(2), Copied::No);
+    shot(studio, dir, "card-lost", &lost, false, 144, hover(6));
+    let touched = card(
+        &report(studio, scale, 616.0, 368.0),
+        1,
+        None,
+        Copied::Picture,
+    );
+    shot(studio, dir, "card-picture", &touched, false, 144, hover(5));
 }
 
 fn wants_contrast() -> bool {
@@ -464,14 +523,19 @@ fn main() {
     };
     for (tail, dark) in [("", false), ("-dark", true)] {
         shot(&studio, dir, &format!("menu{tail}"), &menu, dark, 144, rest);
-        for (name, mode) in [
-            ("rolling", Mode::Rolling),
-            ("paused", Mode::Paused),
-            ("by-hand", Mode::ByHand),
-            ("behind", Mode::Behind),
+        for (name, mode, is_asking) in [
+            ("rolling", Mode::Rolling, false),
+            ("paused", Mode::Paused, false),
+            ("by-hand", Mode::ByHand, false),
+            ("behind", Mode::Behind, false),
+            ("ask", Mode::Paused, true),
         ] {
             let name = format!("long-{name}{tail}");
-            let panel = LongPanel { mode, height: 3240 };
+            let panel = LongPanel {
+                mode,
+                screens: 4,
+                is_asking,
+            };
             shot(&studio, dir, &name, &panel, dark, 144, rest);
         }
         shot(

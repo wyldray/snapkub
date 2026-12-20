@@ -22,6 +22,8 @@ use crate::placing;
 
 /// Between the part of the screen and the panel.
 const GAP: f32 = 14.0;
+/// Up to this many screens people have it again in a moment, so nothing asks before they go.
+const QUICKLY_TAKEN: i32 = 2;
 
 /// What people chose, and the screens that it lies on.
 #[derive(Clone, Copy)]
@@ -55,10 +57,7 @@ impl LongWindow {
         let gap = part.scale.px(GAP);
         let stand =
             placing::beside(part.area, gap, long_panel::SIZE).ok_or(PortError::BadPicture)?;
-        let view = LongPanel {
-            mode: capture.mode(),
-            height: capture.height(),
-        };
+        let view = view(&capture, part.area);
         windows_finder::bring_forward(part.area.middle());
         let ring = AreaRing::around(part.area, part.screen, part.scale)?;
         let stand = Stand {
@@ -87,14 +86,25 @@ impl LongWindow {
         wheel: &dyn Wheel,
     ) -> (Option<Ended>, Next) {
         for event in self.panel.events() {
+            let is_asking = self.panel.view.is_asking;
             let ended = match event {
                 PanelEvent::Chosen(LongCommand::Done) => Ended::Done,
+                PanelEvent::Chosen(LongCommand::Discard) => Ended::Cancelled,
                 PanelEvent::Chosen(LongCommand::Cancel)
                 | PanelEvent::Dismissed
-                | PanelEvent::Closed => Ended::Cancelled,
+                | PanelEvent::Closed => {
+                    if !is_asking && self.panel.view.screens <= QUICKLY_TAKEN {
+                        return (Some(Ended::Cancelled), Next::Frame);
+                    }
+                    self.ask(!is_asking);
+                    continue;
+                }
                 _ => continue,
             };
             return (Some(ended), Next::Frame);
+        }
+        if self.panel.view.is_asking {
+            return (None, self.panel.tick(now));
         }
         if now >= self.look_at {
             match self.capture.look(now, source, wheel) {
@@ -110,11 +120,15 @@ impl LongWindow {
         (None, Next::WaitFor(wait).sooner(self.panel.tick(now)))
     }
 
+    /// Nothing scrolls while the question stands.
+    fn ask(&mut self, on: bool) {
+        self.panel.view.is_asking = on;
+        // A failed redraw leaves the old words, and the panel tries again by itself.
+        let _ = self.panel.refresh();
+    }
+
     fn show(&mut self) {
-        let view = LongPanel {
-            mode: self.capture.mode(),
-            height: self.capture.height(),
-        };
+        let view = view(&self.capture, self.part.area);
         if self.panel.view != view {
             self.panel.view = view;
             // A failed redraw leaves the old words, and the panel tries again by itself.
@@ -127,6 +141,14 @@ impl LongWindow {
         let Self { capture, part, .. } = self;
         let taken = capture.finish();
         (taken.unwrap_or_else(|| source.grab(part.area)), part)
+    }
+}
+
+fn view(capture: &ScrollCapture, area: PxRect) -> LongPanel {
+    LongPanel {
+        mode: capture.mode(),
+        screens: long_panel::screens(capture.height(), area.h),
+        is_asking: false,
     }
 }
 

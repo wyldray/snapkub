@@ -489,6 +489,34 @@ fn words_that_could_not_be_copied_are_not_cut_out() {
 }
 
 #[test]
+fn what_did_not_work_is_said_on_the_card_while_there_is_one() {
+    let mut rig = Rig::new();
+    for _ in 0..20 {
+        rig.capture();
+        rig.bench.follow_card(CardCommand::Pin);
+    }
+    rig.capture();
+    rig.bench.follow_card(CardCommand::Pin);
+    assert_eq!(rig.asks, []);
+    rig.bench.drop_card();
+    rig.bench.follow_card(CardCommand::Pin);
+    rig.run(20);
+    assert_eq!(rig.asks, [Ask::Tell(notice::TOO_MANY_PINS.to_owned())]);
+}
+
+#[test]
+fn a_click_on_the_picture_of_the_card_opens_the_editor() {
+    let mut rig = Rig::new();
+    rig.capture();
+    let card = rig.bench.card.as_ref().unwrap();
+    let (place, picture) = (card.place(), card.landing().middle());
+    let at = PxPoint::new(picture.x - place.x, picture.y - place.y);
+    rig.stage.standing_at(place).unwrap().click(at);
+    rig.run(40);
+    assert!(rig.is_editing());
+}
+
+#[test]
 fn an_open_text_box_does_not_keep_the_app_awake() {
     let mut rig = Rig::new();
     rig.capture_and_edit();

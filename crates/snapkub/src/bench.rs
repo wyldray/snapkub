@@ -12,15 +12,16 @@ use platform::{
     save::{Answer, Saver},
 };
 use ui::{
-    card::CardCommand,
+    card::{CardCommand, Contents},
     flight::Flight,
+    long_panel,
     panel::{Kit, Stand},
     strings::notice,
 };
 
 use crate::{
     asks::{Ask, Notice, tell},
-    card_window::{CardWindow, Contents},
+    card_window::CardWindow,
     easel::{Around, Easel, Order, Subject},
     pins::Pins,
     placing::lower_right,
@@ -151,13 +152,9 @@ impl Bench {
         self.make_room();
         self.area = Some(cut.area);
         let taken = self.pictures.take(cut.picture.clone(), cut.dpi);
-        match taken {
-            Taken::SetFull => self.tell(notice::SET_FULL),
-            Taken::NotKept => self.tell(notice::NOT_KEPT),
-            Taken::Alone | Taken::Step(_) => {}
-        }
         let contents = Contents {
             picture: &cut.picture,
+            screens: long_panel::screens(cut.picture.size().h, cut.area.h),
             step: match taken {
                 Taken::Step(n) => Some(n),
                 _ => None,
@@ -169,6 +166,11 @@ impl Bench {
         self.card = cut.card.and_then(|(stand, behind)| {
             CardWindow::open(kit, stand, contents, behind.as_ref()).ok()
         });
+        match taken {
+            Taken::SetFull => self.warn(notice::SET_FULL),
+            Taken::NotKept => self.warn(notice::NOT_KEPT),
+            Taken::Alone | Taken::Step(_) => {}
+        }
         if let Some(card) = self.card.as_ref().filter(|_| cut.is_seen)
             && !self.kit.preferences.calm
         {
@@ -189,8 +191,10 @@ impl Bench {
             return;
         };
         let opened = latest.picture().and_then(|picture| {
+            let height = picture.size().h;
             let contents = Contents {
                 picture: &picture,
+                screens: self.area.map_or(1, |a| long_panel::screens(height, a.h)),
                 step: None,
                 copied: self.pictures.copied(),
             };
@@ -261,6 +265,15 @@ impl Bench {
 
     fn tell(&mut self, words: Notice) {
         tell(&mut self.asks, words);
+    }
+
+    /// Says what did not work on the card, where people are looking. Without one it is said next to
+    /// the clock.
+    fn warn(&mut self, words: Notice) {
+        let kit = &self.kit;
+        if !self.card.as_mut().is_some_and(|c| c.warn(words, kit)) {
+            self.tell(words);
+        }
     }
 
     /// Takes in what happened and moves everything on. While people choose what to capture, nothing
@@ -414,7 +427,7 @@ impl Bench {
             CardCommand::Save => self.save_latest(),
             CardCommand::More => match self.pictures.start_set() {
                 Ok(()) => self.asks.push(Ask::Capture),
-                Err(_) => self.tell(notice::NOT_KEPT),
+                Err(_) => self.warn(notice::NOT_KEPT),
             },
             CardCommand::Alone => {
                 self.pictures.leave_out_latest();
@@ -425,7 +438,7 @@ impl Bench {
                 self.clipboard_taken();
             }
             CardCommand::Pin => self.pin_latest(),
-            CardCommand::Edit => self.edit_latest(),
+            CardCommand::Edit | CardCommand::Picture => self.edit_latest(),
             CardCommand::Read => self.read_latest(),
         }
     }
@@ -442,7 +455,7 @@ impl Bench {
                     card.close();
                 }
             }
-            Err(words) => self.tell(words),
+            Err(words) => self.warn(words),
         }
     }
 
@@ -455,7 +468,7 @@ impl Bench {
         };
         match self.texts.read(latest, lower_right(card.place())) {
             Ok(()) => card.close(),
-            Err(_) => self.tell(notice::READ_FAILED),
+            Err(_) => self.warn(notice::READ_FAILED),
         }
     }
 
@@ -468,7 +481,7 @@ impl Bench {
                 .asked_at
                 .is_some_and(|at| at.elapsed() < double_click_time());
             if !is_same_click {
-                self.tell(notice::SAVE_OPEN);
+                self.warn(notice::SAVE_OPEN);
             }
             return;
         }
@@ -481,7 +494,7 @@ impl Bench {
                 self.saving_card = true;
                 self.asked_at = Some(Instant::now());
             }
-            Err(_) => self.tell(notice::SAVE_FAILED),
+            Err(_) => self.warn(notice::SAVE_FAILED),
         }
     }
 
@@ -496,7 +509,7 @@ impl Bench {
         let on_card = std::mem::take(&mut self.saving_card);
         match (answer, &mut self.card) {
             (Answer::Saved, Some(card)) if on_card => card.show_saved(),
-            (Answer::Failed, _) if on_card => self.tell(notice::SAVE_FAILED),
+            (Answer::Failed, _) if on_card => self.warn(notice::SAVE_FAILED),
             (Answer::Failed, _) => self.easel.warn(&mut self.asks, notice::SAVE_FAILED),
             (Answer::Saved | Answer::Cancelled, _) => {}
         }

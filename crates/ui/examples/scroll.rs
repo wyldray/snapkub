@@ -36,7 +36,7 @@ use platform::{
 };
 use ui::{
     area_ring::AreaRing,
-    long_panel::LongPanel,
+    long_panel::{self, LongPanel},
     painter::{Align, Painter, Studio, Type},
     panel::{Keyboard, Kit, Panel, Stand},
     theme::{Colour, DARK_INK, SNAP, WHITE},
@@ -265,7 +265,8 @@ fn take(folder: &Path) {
     let ring = AreaRing::around(AREA, screen, Scale::ONE).unwrap();
     let view = LongPanel {
         mode: Mode::Rolling,
-        height: AREA.h,
+        screens: 1,
+        is_asking: false,
     };
     let stand = Stand {
         on_top: true,
@@ -287,7 +288,8 @@ fn take(folder: &Path) {
             at = now + capture.pause();
             panel.view = LongPanel {
                 mode: capture.mode(),
-                height: capture.height(),
+                screens: long_panel::screens(capture.height(), AREA.h),
+                is_asking: false,
             };
             panel.refresh().unwrap();
         }

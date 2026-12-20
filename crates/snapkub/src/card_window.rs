@@ -10,12 +10,14 @@ use domain::{
 };
 use platform::{event_loop::Next, preferences::Preferences};
 use ui::{
-    card::{Card, CardCommand, Copied},
+    card::{Card, CardCommand, Contents, Copied},
     panel::{Kit, Panel, PanelEvent, Stand},
 };
 
 /// How often the line that shows the time left is drawn. It moves half a pixel at a time.
 const LINE_STEP: Duration = Duration::from_millis(40);
+/// Long enough to read two lines.
+const WARNING_STAYS: Duration = Duration::from_secs(7);
 
 pub struct CardWindow {
     panel: Panel<Card>,
@@ -30,14 +32,6 @@ pub struct CardWindow {
     saved: Option<Instant>,
 }
 
-/// What goes on the card.
-pub struct Contents<'a> {
-    pub picture: &'a Picture,
-    /// Which picture of the set it is, if it belongs to one.
-    pub step: Option<usize>,
-    pub copied: Copied,
-}
-
 impl CardWindow {
     /// `behind` is what the card covers, when the desk cannot show that yet.
     pub fn open(
@@ -47,12 +41,7 @@ impl CardWindow {
         behind: Option<&Picture>,
     ) -> Result<Self, PortError> {
         let calm = kit.preferences.calm;
-        let Contents {
-            picture,
-            step,
-            copied,
-        } = contents;
-        let card = Card::new(picture, step, copied, stand.scale, &*kit.studio()?)?;
+        let card = Card::new(contents, stand.scale, &*kit.studio()?)?;
         let panel = match behind {
             Some(behind) => Panel::open_over(card, kit, stand, behind)?,
             None => Panel::open(card, kit, stand)?,
@@ -115,6 +104,21 @@ impl CardWindow {
         let _ = self.panel.redress();
     }
 
+    /// Says on the card what did not work. `false` when nobody would see it there.
+    pub fn warn(&mut self, words: &str, kit: &Kit) -> bool {
+        let Ok(studio) = kit.studio() else {
+            return false;
+        };
+        if self.panel.is_closing() || self.panel.is_closed() {
+            return false;
+        }
+        self.panel.view.warn(words, &studio);
+        self.left = WARNING_STAYS;
+        // A failed redraw leaves the last picture standing, and the panel tries again by itself.
+        let _ = self.panel.redress();
+        true
+    }
+
     /// The picture was saved. Nothing is left to do here, so the card soon goes.
     pub fn show_saved(&mut self) {
         self.saved = Some(Instant::now());
@@ -122,18 +126,21 @@ impl CardWindow {
     }
 
     pub fn events(&mut self) -> Vec<CardCommand> {
-        let events = self.panel.events();
-        events
-            .into_iter()
-            .filter_map(|event| match event {
-                PanelEvent::Chosen(command) => Some(command),
-                PanelEvent::Dismissed | PanelEvent::Closed => {
-                    self.close();
-                    None
+        let mut commands = Vec::new();
+        for event in self.panel.events() {
+            match event {
+                PanelEvent::Chosen(command) => {
+                    // People go on, so it was read.
+                    if self.panel.view.forget_warning() {
+                        let _ = self.panel.redress();
+                    }
+                    commands.push(command);
                 }
-                _ => None,
-            })
-            .collect()
+                PanelEvent::Dismissed | PanelEvent::Closed => self.close(),
+                _ => {}
+            }
+        }
+        commands
     }
 
     /// While `held` people are busy with the card somewhere else, such as in the file dialog.

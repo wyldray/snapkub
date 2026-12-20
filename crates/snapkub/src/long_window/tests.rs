@@ -152,12 +152,49 @@ fn esc_gives_it_up() {
 }
 
 #[test]
+fn what_took_a_while_is_not_thrown_away_without_a_question() {
+    let mut rig = Rig::new();
+    while rig.window.panel.view.screens <= QUICKLY_TAKEN {
+        assert_eq!(rig.run(Duration::from_millis(50)), None);
+    }
+    rig.panel.key(ESC);
+    assert_eq!(rig.run(Duration::from_millis(300)), None);
+    assert!(rig.window.panel.view.is_asking);
+    let so_far = rig.window.capture.height();
+    // Nothing scrolls meanwhile, and Esc goes back to where it was.
+    assert_eq!(rig.run(Duration::from_millis(500)), None);
+    assert_eq!(rig.window.capture.height(), so_far);
+    rig.panel.key(ESC);
+    assert_eq!(rig.run(Duration::from_millis(30)), None);
+    assert!(!rig.window.panel.view.is_asking);
+    rig.panel.key(ESC);
+    assert_eq!(rig.run(Duration::from_millis(30)), None);
+    rig.panel.key(ENTER);
+    assert_eq!(rig.run(Duration::from_secs(1)), Some(Ended::Done));
+    rig.check(so_far..=LENGTH);
+}
+
+#[test]
+fn people_can_throw_it_away_once_they_were_asked() {
+    let mut rig = Rig::new();
+    while rig.window.panel.view.screens <= QUICKLY_TAKEN {
+        assert_eq!(rig.run(Duration::from_millis(50)), None);
+    }
+    rig.panel.key(ESC);
+    assert_eq!(rig.run(Duration::from_millis(50)), None);
+    let place = rig.window.panel.place();
+    let at = PxPoint::new(place.w - 130, long_panel::SIZE.h as i32 / 2);
+    rig.panel.click(at);
+    assert_eq!(rig.run(Duration::from_secs(1)), Some(Ended::Cancelled));
+}
+
+#[test]
 fn the_button_ends_it_before_anything_has_moved() {
     let mut rig = Rig::new();
     let place = rig.window.panel.place();
     let size = long_panel::SIZE;
     rig.panel
-        .click(PxPoint::new(place.w - 100, size.h as i32 / 2));
+        .click(PxPoint::new(place.w - 130, size.h as i32 / 2));
     assert_eq!(rig.run(Duration::from_secs(1)), Some(Ended::Done));
     rig.check(AREA.h..=AREA.h);
 }
