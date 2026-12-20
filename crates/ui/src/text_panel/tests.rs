@@ -678,7 +678,17 @@ fn what_is_printed_never_shows_the_words() {
         words: "ลับ secret".to_owned(),
         cut: true,
     };
-    for shown in [format!("{want:?}"), format!("{wish:?}")] {
+    let from_editor = crate::editor::Want::CopyWords {
+        words: "ลับ secret".to_owned(),
+        cut: true,
+    };
+    let line = domain::typing::Line::new("ลับ secret", 100);
+    for shown in [
+        format!("{want:?}"),
+        format!("{wish:?}"),
+        format!("{from_editor:?}"),
+        format!("{line:?}"),
+    ] {
         assert!(shown.contains("10 characters"), "{shown}");
         assert!(!shown.contains("secret") && !shown.contains("ลับ"));
     }

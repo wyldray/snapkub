@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Line {
     text: String,
     caret: usize,
@@ -13,6 +13,13 @@ pub struct Line {
     anchor: usize,
     /// Most characters it takes.
     most: usize,
+}
+
+impl std::fmt::Debug for Line {
+    /// Never prints the words: they are private.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Line({} characters)", self.text.chars().count())
+    }
 }
 
 impl Line {

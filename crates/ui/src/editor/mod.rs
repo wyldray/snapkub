@@ -99,7 +99,7 @@ pub enum EditorCommand {
 }
 
 /// What the editor needs somebody else for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Want {
     /// Put the finished picture on the clipboard.
     Copy,
@@ -120,6 +120,28 @@ pub enum Want {
     TooLarge,
     /// Say that the picture is full of marks.
     TooMany,
+}
+
+impl std::fmt::Debug for Want {
+    /// Never prints the words: they are private.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::Copy => "Copy",
+            Self::Save => "Save",
+            Self::Pin => "Pin",
+            Self::Read => "Read",
+            Self::Finish => "Finish",
+            Self::Close => "Close",
+            Self::CopyWords { words, cut } => {
+                let count = words.chars().count();
+                return write!(f, "CopyWords({count} characters, cut: {cut})");
+            }
+            Self::PasteWords => "PasteWords",
+            Self::TooLarge => "TooLarge",
+            Self::TooMany => "TooMany",
+        };
+        f.write_str(name)
+    }
 }
 
 /// What worked just now.
