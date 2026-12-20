@@ -307,6 +307,14 @@ impl Pictures {
         matches!(self.offer, Some(Offer::Set(_))) && self.has(id) && self.would_paste()
     }
 
+    /// Takes what we offered off the clipboard, because it must not be pasted any more.
+    pub fn take_back(&mut self) {
+        // It fails if it is not ours any more, or while another program reads it.
+        let _ = self.tools.clipboard.withdraw();
+        self.offer = None;
+        self.behind = None;
+    }
+
     /// Whether our offer is on the clipboard, or will be once another program lets go of it.
     fn would_paste(&self) -> bool {
         self.is_behind() || self.tools.clipboard.is_ours()
@@ -337,10 +345,12 @@ impl Pictures {
         if let Some(latest) = latest.filter(|l| is_alone && Rc::ptr_eq(l, old)) {
             *latest = new.clone();
         }
-        if let Some(Offer::One { shelf, .. }) = &mut self.offer
+        if let Some(Offer::One { shelf, chosen }) = &mut self.offer
             && Rc::ptr_eq(shelf, old)
         {
             *shelf = new.clone();
+            // Nobody pressed copy for this one, so the clipboard history does not get it.
+            *chosen = false;
             self.renew();
         }
     }

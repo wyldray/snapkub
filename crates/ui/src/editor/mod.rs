@@ -387,6 +387,11 @@ impl Editor {
         self.is_asking &= self.is_dirty();
     }
 
+    /// The picture as it was at `revision` is no longer anywhere else.
+    pub fn show_lost(&mut self, revision: u64) {
+        self.editing.mark_lost(revision);
+    }
+
     /// Whether there is work that would be lost, but for words that people are still typing.
     pub fn has_unsaved_marks(&self) -> bool {
         self.editing.is_dirty()
@@ -394,6 +399,8 @@ impl Editor {
 
     /// Says what did not work where people are looking, until they go on or have had the time to read it.
     pub fn warn(&mut self, words: impl Into<Cow<'static, str>>) {
+        // What lies over the picture would hide it.
+        self.popup = None;
         self.warning = Some((words.into(), Instant::now()));
     }
 

@@ -553,7 +553,10 @@ fn a_picture_from_a_file_lands_on_the_picture_that_is_being_edited() {
     rig.capture_and_edit();
     rig.choose(EditorCommand::Tool(Tool::Picture));
     assert!(rig.bench.opener.is_asking());
-    // One dialog at a time.
+    // One dialog at a time. The second half of a double click is no new wish.
+    rig.choose(EditorCommand::Browse);
+    assert_eq!(rig.editor().warning(), None);
+    rig.run(u64::from(double_click_time().subsec_millis()) + 50);
     rig.choose(EditorCommand::Browse);
     assert_eq!(rig.editor().warning(), Some(notice::BROWSE_OPEN));
     // Work goes on while it is open.

@@ -515,6 +515,7 @@ fn main() {
         snipping_tool,
         autostart: Switch::new(welcome),
         welcome,
+        room: f32::INFINITY,
     };
     let rest = Touch::default();
     let busy = Touch {
@@ -565,4 +566,9 @@ fn main() {
     shot(&studio, dir, "settings-taken", &taken, false, 144, rest);
     shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
     shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
+    let low = SettingsPage {
+        room: 480.0,
+        ..page(true, true)
+    };
+    shot(&studio, dir, "welcome-low", &low, false, 192, rest);
 }

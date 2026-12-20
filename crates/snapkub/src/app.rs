@@ -229,12 +229,13 @@ impl App {
             HostEvent::TrayLost => self.show_tray(TRAY_TRIES),
             HostEvent::ScreensChanged => {
                 self.session = None;
-                self.finish_long();
                 self.renew_tray_icon();
                 self.menu = None;
                 self.page = None;
                 self.farewell = None;
                 self.bench.screens_changed();
+                // Its card comes up where it can be seen.
+                self.finish_long();
             }
             HostEvent::PreferencesChanged => self.follow_windows(),
             HostEvent::OpenedAgain => self.open_settings(),
@@ -389,6 +390,8 @@ impl App {
 
     /// Ends the app, unless people would lose something. Then they are asked first.
     fn quit(&mut self) {
+        // What has been taken so far can still be pasted afterwards.
+        self.finish_long();
         if !self.bench.may_quit() {
             return;
         }
@@ -406,7 +409,7 @@ impl App {
         let Some(farewell) = &mut self.farewell else {
             return Next::Wait;
         };
-        let (answer, next) = farewell.turn(now);
+        let (answer, next) = farewell.turn(now, self.bench.pins());
         match answer {
             None => return next,
             Some(Answer::Stay) => {}
@@ -654,6 +657,9 @@ impl App {
         let Some(long) = &mut self.long else {
             return Next::Wait;
         };
+        let is_busy_elsewhere =
+            self.menu.is_some() || self.page.is_some() || self.farewell.is_some();
+        long.leave_keys_to_others(is_busy_elsewhere);
         let (ended, next) = long.turn(now, &*self.source, &Mouse);
         match ended {
             None => return next,
@@ -661,7 +667,7 @@ impl App {
             Some(Ended::Done) => self.finish_long(),
             Some(Ended::Full) => {
                 self.finish_long();
-                self.tray.tell(notice::LONG_FULL);
+                self.bench.warn(notice::LONG_FULL);
             }
         }
         Next::Frame

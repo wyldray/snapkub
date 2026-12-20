@@ -54,6 +54,10 @@ impl Wheel for Page {
         self.at.lock().unwrap().1 = at;
     }
 
+    fn window_under(&self) -> usize {
+        0
+    }
+
     fn turn(&self, by: i32) -> bool {
         let mut at = self.at.lock().unwrap();
         at.0 = (at.0 - by * NOTCH / WHEEL_NOTCH).clamp(0, LENGTH - AREA.h);

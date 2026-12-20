@@ -412,9 +412,10 @@ impl View for Editor {
                 let said = Spoken::new(name).hint(hint);
                 match c.command {
                     // Pressed again, it goes.
-                    EditorCommand::Backdrop => {
-                        said.role(Role::Switch(self.document().background().is_some()))
+                    EditorCommand::Backdrop if self.document().background().is_some() => {
+                        said.role(Role::Switch(true))
                     }
+                    EditorCommand::Backdrop => Spoken::new(name).role(Role::Switch(false)),
                     EditorCommand::Tool(tool) => {
                         said.role(Role::Choice(self.editing.tool() == tool))
                     }
@@ -1035,6 +1036,9 @@ impl Editor {
         // Half a sentence helps nobody, so in a narrow window the name has to do.
         let has_room = p.measure(hint, quiet) <= second.w;
         let row = if has_room { first } else { second };
+        if p.measure(name, loud) > row.w {
+            return;
+        }
         p.text(name, row, loud, Align::Left, theme.ink);
         if has_room {
             p.text(hint, second, quiet, Align::Left, theme.muted);

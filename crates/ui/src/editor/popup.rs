@@ -83,7 +83,7 @@ impl Popup {
                 None
             }
             Self::Icons(_) => None,
-            Self::Lines(menu) => Some(menu.turn_wheel(notches)),
+            Self::Lines(menu) => menu.turn_wheel(notches),
         }
     }
 

@@ -54,6 +54,8 @@ pub trait WindowFinder {
 pub trait Wheel {
     fn pointer(&self) -> PxPoint;
     fn put_pointer(&self, at: PxPoint);
+    /// Which window lies under the pointer. The number only tells one window from another.
+    fn window_under(&self) -> usize;
     /// Turns it where the pointer is. `WHEEL_NOTCH` is one notch, and less than zero goes down. `false`
     /// when nothing was turned, because what lies there is not for scrolling.
     fn turn(&self, by: i32) -> bool;

@@ -2,6 +2,7 @@
 //! only itself.
 
 use std::{
+    collections::HashMap,
     fs,
     io::{Read, Write},
     path::PathBuf,
@@ -15,7 +16,7 @@ use domain::{
     },
     settings::{Settings, TIPS_AT_FIRST},
 };
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 
 /// A real file is far smaller; anything bigger is not ours.
 const LARGEST_FILE: u64 = 64 * 1024;
@@ -44,14 +45,15 @@ impl JsonFile {
     }
 
     fn read(&self) -> Option<Value> {
-        let mut text = String::new();
+        let mut text = Vec::new();
         fs::File::open(&self.path)
             .ok()?
             .take(LARGEST_FILE)
-            .read_to_string(&mut text)
+            .read_to_end(&mut text)
             .ok()?;
-        // Some editors mark the start of a text file this way.
-        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+        // Some editors mark the start of a text file this way, and others write letters in an older way.
+        let text = String::from_utf8_lossy(&text);
+        values(text.trim_start_matches('\u{feff}'))
     }
 }
 
@@ -79,6 +81,16 @@ impl SettingsStore for JsonFile {
             code: e.raw_os_error().unwrap_or(-1),
         })
     }
+}
+
+/// Every value is taken apart on its own. One that cannot be read is as good as not there.
+fn values(text: &str) -> Option<Value> {
+    let all: HashMap<String, Box<RawValue>> = serde_json::from_str(text).ok()?;
+    let read = |(name, raw): (String, Box<RawValue>)| {
+        let value = serde_json::from_str(raw.get()).ok()?;
+        Some((name, value))
+    };
+    Some(Value::Object(all.into_iter().filter_map(read).collect()))
 }
 
 fn parse(v: &Value) -> Settings {
@@ -160,7 +172,7 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> Settings {
-        parse(&serde_json::from_str(text).unwrap_or_default())
+        parse(&values(text).unwrap_or_default())
     }
 
     #[test]
@@ -203,6 +215,21 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    #[test]
+    fn a_value_that_no_one_can_read_costs_only_itself() {
+        for bad in [r#""textFont":"\ud800""#, r#""tipsLeft":1e999"#] {
+            let read = read(&format!(r#"{{{bad},"welcomed":true,"hotkey":"F9"}}"#));
+            assert!(read.welcomed, "{bad}");
+            assert_eq!(read.hotkey.to_string(), "F9");
+        }
+        // Notepad as it was long ago wrote Thai letters in one byte each.
+        let path = std::env::temp_dir().join(format!("snapkub-old-{}.json", std::process::id()));
+        fs::write(&path, b"{\"textFont\":\"\xa1\xa2\",\"hotkey\":\"F9\"}").unwrap();
+        let settings = JsonFile::new(path.clone()).load();
+        fs::remove_file(path).unwrap();
+        assert_eq!(settings.hotkey.to_string(), "F9");
     }
 
     #[test]

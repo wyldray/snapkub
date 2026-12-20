@@ -123,6 +123,10 @@ impl CardWindow {
     pub fn show_saved(&mut self) {
         self.saved = Some(Instant::now());
         self.left = motion::CARD_STAYS_SAVED;
+        // It is no longer true that something did not work.
+        if self.panel.view.forget_warning() {
+            let _ = self.panel.redress();
+        }
     }
 
     pub fn events(&mut self) -> Vec<CardCommand> {
@@ -182,7 +186,9 @@ impl CardWindow {
         if self.saved.is_none() && now.saturating_duration_since(self.drawn) >= LINE_STEP {
             self.drawn = now;
             self.panel.view.left = self.left.as_secs_f32() / motion::CARD_STAYS.as_secs_f32();
-            self.redraw();
+            if self.panel.view.shows_time() {
+                self.redraw();
+            }
         }
         Next::WaitFor(self.left.min(LINE_STEP))
     }

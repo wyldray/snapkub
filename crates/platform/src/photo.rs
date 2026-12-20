@@ -1,11 +1,7 @@
 //! Reads the picture files that other programs made. Nothing in them can be trusted, so this runs only
 //! in the process of the file dialog, which ends right after it.
 
-use std::{
-    fs::{self, File},
-    io::Read,
-    path::Path,
-};
+use std::{fs::OpenOptions, io::Read, os::windows::fs::OpenOptionsExt, path::Path};
 
 use domain::{
     geometry::PxSize,
@@ -27,6 +23,7 @@ use windows::{
             WICBitmapTransformRotate180, WICBitmapTransformRotate270,
             WICDecodeMetadataCacheOnDemand,
         },
+        Storage::FileSystem::FILE_SHARE_READ,
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, StructuredStorage::PROPVARIANT},
             Variant::VT_UI2,
@@ -66,7 +63,12 @@ impl From<std::io::Error> for Refused {
 
 /// The picture in this file, upright and no larger than `room`. COM has to run on this thread.
 pub(crate) fn read(path: &Path, room: PxSize) -> Result<Picture, Refused> {
-    let about = fs::metadata(path)?;
+    // While it is open nobody can change it or put another one in its place.
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(path)?;
+    let about = file.metadata()?;
     if !about.is_file() {
         return Err(Refused::Unreadable);
     }
@@ -74,17 +76,17 @@ pub(crate) fn read(path: &Path, room: PxSize) -> Result<Picture, Refused> {
         return Err(Refused::TooLarge);
     }
     let mut start = Vec::new();
-    File::open(path)?.take(12).read_to_end(&mut start)?;
+    (&file).take(12).read_to_end(&mut start)?;
     let kind = kind_of(&start).ok_or(Refused::Unreadable)?;
     // SAFETY: COM runs on this thread, says the caller. All texts and sizes outlive the calls that
     // read them.
     unsafe {
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let file = wic.CreateStream()?;
-        file.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_READ.0)?;
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_READ.0)?;
         let decoder = wic.CreateDecoder(&kind, &GUID_VendorMicrosoft)?;
-        decoder.Initialize(&file, WICDecodeMetadataCacheOnDemand)?;
+        decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand)?;
         let frame = decoder.GetFrame(0)?;
         picture(&wic, &frame, room)
     }
@@ -224,7 +226,7 @@ fn upright(orientation: u16) -> WICBitmapTransformOptions {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{fs, path::PathBuf};
 
     use application::ports::PictureCodec;
     use windows::Win32::{
@@ -435,7 +437,7 @@ mod tests {
         assert_eq!(refused("wide.png", &lie), Refused::TooLarge);
         // Nothing of a file that is too large is read.
         let path = folder.0.join("huge.png");
-        File::create(&path)
+        fs::File::create(&path)
             .unwrap()
             .set_len(LARGEST_FILE + 1)
             .unwrap();

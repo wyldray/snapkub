@@ -453,13 +453,18 @@ impl<V: View> Panel<V> {
         panel.layer.reveal();
         match stand.keyboard {
             Keyboard::AtOnce => panel.raise(),
-            Keyboard::EnterAndEsc => {
-                let keys = [VK_RETURN, VK_ESCAPE];
-                panel.keys = Some(BorrowedKeys::new(panel.layer.handle(), &keys));
-            }
+            Keyboard::EnterAndEsc => panel.borrow_keys(true),
             Keyboard::WhenClicked | Keyboard::Never => {}
         }
         Ok(panel)
+    }
+
+    /// Takes Enter and Esc from every program, or gives them back for a while.
+    pub fn borrow_keys(&mut self, on: bool) {
+        if on != self.keys.is_some() {
+            let keys = [VK_RETURN, VK_ESCAPE];
+            self.keys = on.then(|| BorrowedKeys::new(self.layer.handle(), &keys));
+        }
     }
 
     /// People are working in this panel right now.
@@ -482,10 +487,10 @@ impl<V: View> Panel<V> {
         }
     }
 
-    /// The keyboard stays here when the panel closes. The window that comes up in its place takes
-    /// it over, before this one is dropped.
-    pub fn hand_on(&mut self) {
-        self.hands_on = true;
+    /// Whether the keyboard stays here when the panel closes. The window that comes up in its place
+    /// takes it over then, before this one is dropped.
+    pub fn hand_on(&mut self, to_next: bool) {
+        self.hands_on = to_next;
     }
 
     /// Lies behind `front`, which people are working in, even if it was above everything before.

@@ -96,6 +96,8 @@ pub struct ScrollCapture {
     has_moved: bool,
     /// How many of the spots were tried.
     tried: usize,
+    /// The window that the wheel turned in first. Nothing else is for scrolling.
+    window: Option<usize>,
 }
 
 impl ScrollCapture {
@@ -116,6 +118,7 @@ impl ScrollCapture {
             fruitless: 0,
             has_moved: false,
             tried: 0,
+            window: None,
         }
     }
 
@@ -222,7 +225,7 @@ impl ScrollCapture {
         wheel: &dyn Wheel,
     ) -> Option<End> {
         let waited = now.saturating_duration_since(self.since);
-        let is_slow = step == Step::Same && self.turned != Turned::Answered;
+        let is_slow = matches!(step, Step::Same | Step::Up(_)) && self.turned != Turned::Answered;
         let least = if is_slow { SLOW } else { SOONEST };
         let patience = if self.restless < PLAYS_ON {
             PATIENCE
@@ -240,7 +243,8 @@ impl ScrollCapture {
         let turned = mem::replace(&mut self.turned, Turned::Answered);
         match step {
             Step::Up(_) if turned == Turned::Back(1) => return Some(End::Bottom),
-            Step::Same if turned == Turned::Down => {
+            // Pages get shorter at their end, when what said that more was coming goes away.
+            Step::Same | Step::Up(_) if turned == Turned::Down => {
                 self.fruitless += self.turn;
                 if self.fruitless >= FRUITLESS {
                     if self.has_moved {
@@ -266,10 +270,16 @@ impl ScrollCapture {
                         return None;
                     }
                 };
-                self.turned = Turned::Back(backs);
-                self.since = now;
-                self.seen = None;
-                wheel.turn(self.turn);
+                if self.turn_wheel(self.turn, wheel) {
+                    self.mode = Mode::Rolling;
+                    self.turned = Turned::Back(backs);
+                    self.since = now;
+                    self.seen = None;
+                } else {
+                    // The way back has to wait until the pointer is there again.
+                    self.mode = Mode::Paused;
+                    self.turned = turned;
+                }
                 return None;
             }
             Step::Down(by) => {
@@ -298,6 +308,17 @@ impl ScrollCapture {
 
     /// The wheel only turns while the pointer is where it should scroll. So people can go to a button, or
     /// to another window, and nothing else moves.
+    fn turn_wheel(&mut self, by: i32, wheel: &dyn Wheel) -> bool {
+        let window = wheel.window_under();
+        let is_there =
+            self.area.contains(wheel.pointer()) && self.window.is_none_or(|first| first == window);
+        let has_turned = is_there && wheel.turn(by);
+        if has_turned {
+            self.window = Some(window);
+        }
+        has_turned
+    }
+
     fn turn_on(&mut self, now: Instant, wheel: &dyn Wheel) {
         let most = if self.rate > 0.0 {
             (self.view() as f32 * STRIDE / self.rate) as i32
@@ -310,7 +331,7 @@ impl ScrollCapture {
         self.turn = if whole > 0 { whole } else { most }.clamp(LEAST_TURN, MOST_TURN);
         self.since = now;
         self.seen = None;
-        if self.area.contains(wheel.pointer()) && wheel.turn(-self.turn) {
+        if self.turn_wheel(-self.turn, wheel) {
             self.mode = Mode::Rolling;
             self.turned = Turned::Down;
         } else {

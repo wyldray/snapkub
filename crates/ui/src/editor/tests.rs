@@ -835,6 +835,37 @@ fn letters_grow_and_shrink_while_people_type_and_later() {
 }
 
 #[test]
+fn words_that_wrap_keep_their_place_and_get_no_empty_lines_in_other_sizes() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Text);
+    desk.click((300, 100));
+    desk.write(
+        "กดปุ่มนี้ก่อน แล้วรอจนกว่าหน้าจอจะขึ้นว่าเสร็จ แล้วค่อยปิดเครื่อง "
+            .repeat(3)
+            .trim(),
+    );
+    desk.key(ENTER, false);
+    let written = |desk: &Desk| match &desk.editor.document().marks()[0].shape {
+        // Tenths of a pixel, because every way there is worked out a little differently.
+        Shape::Text { text, at, .. } => (
+            text.as_str().to_owned(),
+            [at.x, at.y].map(|v| (v * 10.0).round()),
+        ),
+        _ => unreachable!(),
+    };
+    let before = written(&desk);
+    for _ in 0..4 {
+        desk.choose(EditorCommand::Larger);
+        let (text, _) = written(&desk);
+        assert!(text.contains('\n') && !text.contains("\n\n"));
+    }
+    for _ in 0..4 {
+        desk.choose(EditorCommand::Smaller);
+    }
+    assert_eq!(written(&desk), before);
+}
+
+#[test]
 fn esc_takes_back_what_people_chose_while_they_typed() {
     let mut desk = Desk::new(Home::Clipboard);
     desk.tool(Tool::Text);

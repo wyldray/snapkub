@@ -8,7 +8,7 @@ use domain::{document::Choices, geometry::PxRect, picture_set::PictureId};
 use platform::{
     event_loop::Next,
     open::{self, Opener},
-    preferences::Preferences,
+    preferences::{Preferences, double_click_time},
     save::Saver,
 };
 use ui::{
@@ -85,8 +85,12 @@ struct Work {
     taken: Option<PxRect>,
     /// The window had the keyboard at the last look.
     was_active: bool,
-    /// The state of the picture that people would paste.
+    /// The state of the picture that was put on the clipboard last without being asked to.
     handed_out: Option<u64>,
+    /// The same, as long as nothing else keeps that state.
+    only_handed_out: Option<u64>,
+    /// When a file dialog was asked for.
+    asked_at: Option<Instant>,
 }
 
 struct Saving {
@@ -150,6 +154,7 @@ impl Easel {
     pub fn edit(&mut self, order: Order, pictures: &Pictures) {
         if let Some(work) = &mut self.work {
             work.find_home(pictures);
+            work.look_after_clipboard(pictures);
             if work.is_of(&order) && !work.window.is_closing() {
                 return work.window.raise();
             }
@@ -160,7 +165,10 @@ impl Easel {
 
     /// Whether the app can end now. If not it asks in the editor, and `Ask::Quit` follows once
     /// people have answered.
-    pub fn may_quit(&mut self) -> bool {
+    pub fn may_quit(&mut self, pictures: &Pictures) -> bool {
+        if let Some(work) = &mut self.work {
+            work.keep_only_if(pictures.offers_alone(&work.shelf));
+        }
         let work = self.work.as_mut();
         let Some(work) = work.filter(|w| w.window.is_dirty() && !w.window.is_closing()) else {
             return true;
@@ -228,6 +236,8 @@ impl Easel {
                     taken: order.taken,
                     was_active: false,
                     handed_out: None,
+                    only_handed_out: None,
+                    asked_at: None,
                 });
             }
             Err(_) => tell(around.asks, notice::EDIT_FAILED),
@@ -260,12 +270,8 @@ impl Easel {
         let Some(work) = &mut self.work else {
             return Next::Wait;
         };
-        let was_asking = work.window.is_asking();
         work.hand_out_on_leaving(around);
-        // Nothing is lost any more, so what people asked for can go on.
-        if self.then.is_some() && was_asking && !work.window.is_dirty() {
-            work.window.close();
-        }
+        work.look_after_clipboard(around.pictures);
         if *work.window.choices() != self.choices {
             self.choices = work.window.choices().clone();
             around.asks.push(Ask::Keep(self.choices.clone()));
@@ -277,9 +283,8 @@ impl Easel {
         let ends_app = matches!(self.then, Some(Then::Quit));
         work.window
             .expect(work.subject.home(around.pictures), ends_app);
-        if matches!(self.then, Some(Then::Edit(_))) {
-            work.window.hand_on();
-        }
+        let is_followed = matches!(self.then, Some(Then::Edit(_)));
+        work.window.hand_on(is_followed);
         let next = work.window.tick(now);
         if work.window.is_closed() {
             // Nothing is left to put a picture on.
@@ -304,8 +309,10 @@ impl Easel {
         let Some(window) = window.filter(|w| !w.is_closing()) else {
             return;
         };
-        if let Some(want) = window.place(picture) {
-            self.grant(want, around);
+        match window.place(picture) {
+            Ok(Some(want)) => self.grant(want, around),
+            Ok(None) => {}
+            Err(_) => self.warn(around.asks, notice::PLACE_PICTURE_FAILED),
         }
     }
 
@@ -315,6 +322,7 @@ impl Easel {
         };
         let is_pin = want == Want::Pin;
         let done = match want {
+            Want::Save if around.saver.is_asking() => work.unless_double_click(notice::SAVE_OPEN),
             Want::Save => work.save(around).map(|saving| self.saving = Some(saving)),
             other => work.grant(other, around),
         };
@@ -404,10 +412,13 @@ impl Work {
             Want::TooLarge => return Err(notice::TOO_LARGE),
             Want::TooMany => return Err(notice::TOO_MANY_MARKS),
             Want::TooManyPictures => return Err(notice::TOO_MANY_PICTURES),
-            Want::Browse if around.opener.is_asking() => return Err(notice::BROWSE_OPEN),
+            Want::Browse if around.opener.is_asking() => {
+                return self.unless_double_click(notice::BROWSE_OPEN);
+            }
             Want::Browse => {
                 let asked = around.opener.ask(self.window.picture_size());
                 asked.map_err(|_| notice::BROWSE_FAILED)?;
+                self.asked_at = Some(Instant::now());
             }
             // The window does this itself. Here is what it could not do.
             Want::CopyWords { .. } => return Err(notice::COPY_FAILED),
@@ -418,6 +429,16 @@ impl Work {
         Ok(())
     }
 
+    /// The second half of a double click asks for nothing new.
+    fn unless_double_click(&self, words: Notice) -> Result<(), Notice> {
+        let is_one = |at: Instant| at.elapsed() < double_click_time();
+        if self.asked_at.is_some_and(is_one) {
+            Ok(())
+        } else {
+            Err(words)
+        }
+    }
+
     /// The picture as people would get it now.
     fn finished(&self, pictures: &Pictures) -> Result<Rc<Shelf>, PortError> {
         Ok(pictures.shelve(self.window.finished()?))
@@ -426,6 +447,7 @@ impl Work {
     /// People kept `new`. From now on nothing hands out the picture from before.
     fn go_on_with(&mut self, new: Rc<Shelf>, pictures: &mut Pictures) {
         pictures.outdate(&self.shelf, &new);
+        self.only_handed_out = None;
         self.shelf = new;
     }
 
@@ -458,24 +480,50 @@ impl Work {
         let has_left = std::mem::replace(&mut self.was_active, is_active) && !is_active;
         let revision = self.window.revision();
         let is_new = self.window.has_unsaved_marks() && self.handed_out != Some(revision);
-        if !has_left || !is_new || self.window.is_closing() || !self.is_offered(around.pictures) {
+        if !has_left || !is_new || self.window.is_closing() {
             return;
         }
         let in_set = self.is_offered_in_set(around.pictures);
+        let is_alone = around.pictures.offers_alone(&self.shelf);
+        // The card hands out the latest picture too, even if something else was copied since.
+        if !in_set && !is_alone && !around.pictures.is_latest(&self.shelf) {
+            return;
+        }
         match self.hand_out(around) {
             Ok(()) => self.handed_out = Some(revision),
-            // Nobody looks at the editor now.
-            Err(words) => return tell(around.asks, words),
+            Err(words) => {
+                // Better nothing to paste than something that people have covered.
+                if in_set || is_alone {
+                    around.pictures.take_back();
+                }
+                // Nobody looks at the editor now.
+                return tell(around.asks, words);
+            }
         }
-        // A pin, or a set that was not copied, still has the picture from before.
-        if in_set || self.subject.home(around.pictures) == Home::Clipboard {
+        // To click somewhere else is no answer to a question.
+        if self.window.is_asking() {
+            return;
+        }
+        if in_set {
             self.window.show_kept(revision);
+        } else if is_alone && self.subject.home(around.pictures) == Home::Clipboard {
+            // A pin, or a set that was not copied, still has the picture from before.
+            self.window.show_kept(revision);
+            self.only_handed_out = Some(revision);
         }
     }
 
-    /// Whether people would paste this picture, alone or with its set.
-    fn is_offered(&self, pictures: &Pictures) -> bool {
-        self.is_offered_in_set(pictures) || pictures.offers_alone(&self.shelf)
+    /// What was only put on the clipboard is not safe for long: the next capture takes its place.
+    fn look_after_clipboard(&mut self, pictures: &Pictures) {
+        let is_there = pictures.offers_alone(&self.shelf) || pictures.is_latest(&self.shelf);
+        self.keep_only_if(is_there && !pictures.is_behind());
+    }
+
+    /// Closing asks again if the state that was only handed out is gone.
+    fn keep_only_if(&mut self, is_there: bool) {
+        if let Some(revision) = self.only_handed_out.take_if(|_| !is_there) {
+            self.window.show_lost(revision);
+        }
     }
 
     fn is_offered_in_set(&self, pictures: &Pictures) -> bool {
@@ -488,7 +536,7 @@ impl Work {
             return self.keep(around);
         }
         let new = self.finished(around.pictures);
-        let new = new.map_err(|_| notice::COPY_FAILED)?;
+        let new = new.map_err(|_| notice::FINISH_FAILED)?;
         self.go_on_with(new, around.pictures);
         Ok(())
     }
@@ -496,7 +544,7 @@ impl Work {
     /// Copies this one picture, wherever it belongs.
     fn copy(&mut self, around: &mut Around) -> Result<(), Notice> {
         let new = self.finished(around.pictures);
-        let new = new.map_err(|_| notice::COPY_FAILED)?;
+        let new = new.map_err(|_| notice::FINISH_FAILED)?;
         if around.pictures.copy_chosen(&new).is_err() {
             // People have to know now whether they can close the editor, so nothing is tried later.
             around.pictures.stop_catching_up();
@@ -508,9 +556,6 @@ impl Work {
 
     /// Opens the file dialog. People answer it in their own time.
     fn save(&mut self, around: &mut Around) -> Result<Saving, Notice> {
-        if around.saver.is_asking() {
-            return Err(notice::SAVE_OPEN);
-        }
         let revision = Some(self.window.revision());
         let new = self.finished(around.pictures);
         let new = new.map_err(|_| notice::SAVE_FAILED)?;
@@ -518,6 +563,7 @@ impl Work {
         let png = new.pack().and_then(|()| new.png());
         let asked = png.and_then(|png| around.saver.ask(png));
         asked.map_err(|_| notice::SAVE_FAILED)?;
+        self.asked_at = Some(Instant::now());
         Ok(Saving {
             old: self.shelf.clone(),
             new,

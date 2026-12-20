@@ -54,6 +54,7 @@ impl SettingsWindow {
             snipping_tool: snipping_tool_has(with.hotkey),
             autostart: Switch::new(with.autostart),
             welcome: with.welcome,
+            room: placing::height_room(None).unwrap_or(f32::INFINITY),
         };
         let stand = Stand {
             listed: true,
@@ -184,6 +185,8 @@ impl SettingsWindow {
         if has != self.panel.view.snipping_tool {
             self.panel.view.snipping_tool = has;
             self.redraw();
+            // The page is higher or lower now.
+            placing::bring_in(&mut self.panel);
         }
     }
 }

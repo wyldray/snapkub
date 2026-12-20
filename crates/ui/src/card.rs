@@ -265,6 +265,11 @@ impl Card {
         }
     }
 
+    /// Whether the line is there that says how long the card stays.
+    pub fn shows_time(&self) -> bool {
+        self.warning.is_none() && self.copied != Copied::No
+    }
+
     fn paint_status(&self, p: &Painter, theme: &Theme) {
         let Some(text) = self.status() else {
             return;

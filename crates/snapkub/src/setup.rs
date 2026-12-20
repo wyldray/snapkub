@@ -47,6 +47,7 @@ const LICENCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/LICENSES.txt")
 /// How long the app may take to end before people are told that it is in the way.
 const QUIET: Duration = Duration::from_millis(900);
 const LOOK_AGAIN: Duration = Duration::from_millis(80);
+const STARTER_ENDS: Duration = Duration::from_secs(5);
 /// The program file is still held for a moment after the app has ended.
 const LET_GO: Duration = Duration::from_secs(6);
 
@@ -76,16 +77,20 @@ pub fn errand(program: &Path, flag: &OsStr, after_flag: &OsStr) -> Option<Errand
 
 /// The whole life of the process that runs an errand. `source` is what shows through the window.
 pub fn run(errand: Errand, places: Places, source: Arc<dyn ScreenSource>) -> ExitCode {
-    let _only = match errand {
-        // The one that started this copy is just ending.
-        Errand::Finish { .. } => None,
-        Errand::Install | Errand::Uninstall => match OnlyOne::claim(RUNNING) {
-            Some(only) => Some(only),
-            None => {
-                shell::alert(strings::APP, words::ALREADY_OPEN);
-                return ExitCode::SUCCESS;
-            }
-        },
+    let is_copy = matches!(errand, Errand::Finish { .. });
+    // The one that started this copy is just ending. Whoever is there after that is putting the app in
+    // again, and this would take it away from under them.
+    let patience = if is_copy {
+        STARTER_ENDS
+    } else {
+        Duration::ZERO
+    };
+    let Some(_only) = claimed(patience) else {
+        shell::alert(strings::APP, words::ALREADY_OPEN);
+        if is_copy {
+            install::leave_nothing_behind();
+        }
+        return ExitCode::SUCCESS;
     };
     let kit = Kit {
         workshop: Rc::new(Workshop::default()),
@@ -106,13 +111,25 @@ pub fn run(errand: Errand, places: Places, source: Arc<dyn ScreenSource>) -> Exi
             }
         },
     };
-    if matches!(errand, Errand::Finish { .. }) {
+    if is_copy {
         install::leave_nothing_behind();
     }
     if done {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// The right to be the only one that puts in or takes away, as soon as it is free.
+fn claimed(patience: Duration) -> Option<OnlyOne> {
+    let since = Instant::now();
+    loop {
+        let only = OnlyOne::claim(RUNNING);
+        if only.is_some() || since.elapsed() >= patience {
+            return only;
+        }
+        thread::sleep(LOOK_AGAIN);
     }
 }
 
@@ -168,11 +185,7 @@ impl SetupWindow {
                 .map_or(Standing::Nothing, |there| standing(&there.version)),
             folder: places.app_folder().display().to_string(),
             desktop_icon: Switch::new(there.as_ref().is_none_or(|there| there.desktop_icon)),
-            autostart: Switch::new(
-                there
-                    .as_ref()
-                    .is_some_and(|there| there.starts_with_windows),
-            ),
+            autostart: Switch::new(install::starts_with_windows(&places)),
             forgets: Switch::new(false),
         };
         let calm = kit.preferences.calm;

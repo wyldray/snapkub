@@ -372,6 +372,7 @@ fn panels(kit: &Kit, screens: &[Screen], dir: &Path) {
             snipping_tool: true,
             autostart: ui::switch::Switch::new(true),
             welcome: false,
+            room: f32::INFINITY,
         };
         let stand = |dx: i32| Stand {
             on_top: true,

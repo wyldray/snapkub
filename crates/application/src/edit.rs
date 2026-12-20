@@ -231,6 +231,11 @@ impl Editing {
         self.history.mark_saved_as(revision);
     }
 
+    /// What was safe as `revision` is gone again.
+    pub fn mark_lost(&mut self, revision: u64) {
+        self.history.forget_saved(revision);
+    }
+
     /// A number that only this very state of the picture has.
     pub fn revision(&self) -> u64 {
         self.history.revision()
@@ -301,7 +306,12 @@ impl Editing {
             return None;
         }
         let next = now.with_letters(id, letters.clone()).ok()?;
-        let (at, words) = seat(&next, *at, self.words(id)?);
+        // Larger and then smaller again ends where it began.
+        let before = self.history.before_last();
+        let before = before.filter(|_| self.is_trying(Trial::Size(id)));
+        let at = before.and_then(|b| place_of(b, id)).unwrap_or(*at);
+        // The lines break anew.
+        let (at, words) = seat(&next, at, &self.words(id)?.replace('\n', ""));
         reworded(&next, id, at, &words).ok()
     }
 
@@ -340,12 +350,19 @@ impl Editing {
 
     /// One more try takes the place of the one before it.
     fn try_out(&mut self, trial: Trial, next: Document) {
-        if self.tried == Some((trial, self.revision())) {
-            self.history.amend(next);
+        let is_step = if self.is_trying(trial) {
+            self.history.amend(next)
         } else {
+            let before = self.revision();
             self.history.commit(next);
-        }
-        self.tried = Some((trial, self.revision()));
+            self.revision() != before
+        };
+        // Without a step of its own, the next try must not take the place of what was there before.
+        self.tried = is_step.then(|| (trial, self.revision()));
+    }
+
+    fn is_trying(&self, trial: Trial) -> bool {
+        self.tried == Some((trial, self.revision()))
     }
 
     /// The badge for the next step number, and for the one that was touched last.
@@ -821,6 +838,9 @@ impl Editing {
     fn step(&mut self, to: fn(&mut History) -> bool) -> bool {
         self.let_go();
         let has_changed = to(&mut self.history);
+        if self.document().has_steps() {
+            self.first_number = self.document().first_number();
+        }
         // What is still there stays picked, because people go on with it.
         match self.picked {
             Picked::Mark(id) if self.document().mark(id).is_some() => self.pick(id),
@@ -1691,6 +1711,30 @@ mod tests {
         assert!(e.undo());
         assert_eq!((size(&e), e.choices().letters.size.number()), (24, 24));
         assert!(e.undo() && !e.can_undo());
+    }
+
+    #[test]
+    fn a_try_that_changed_nothing_does_not_take_the_step_before_it_along() {
+        let mut e = editing();
+        e.take(Tool::Step);
+        e.press(pt(50.0, 50.0), REACH);
+        e.release();
+        assert!(e.unpick());
+        // The first number cannot be lower than one.
+        e.choose_first_number(0);
+        e.choose_first_number(1);
+        e.choose_first_number(2);
+        assert!(e.undo());
+        assert_eq!((shapes(&e).len(), e.first_number()), (1, 1));
+        // There and back again is no step either.
+        e.choose_first_number(2);
+        e.choose_first_number(1);
+        e.choose_first_number(5);
+        assert!(e.undo());
+        assert_eq!((shapes(&e).len(), e.first_number()), (1, 1));
+        assert!(e.undo() && !e.can_undo());
+        // What was taken back does not come back with the next number.
+        assert_eq!(e.first_number(), 1);
     }
 
     #[test]

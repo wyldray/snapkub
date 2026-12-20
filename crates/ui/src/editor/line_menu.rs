@@ -77,6 +77,8 @@ pub struct LineMenu {
     has_keys: bool,
     /// The pointer holds the knob.
     is_sliding: bool,
+    /// How far the wheel has turned since the last change, in notches.
+    turned: f32,
 }
 
 /// As large as it has to be.
@@ -103,6 +105,7 @@ impl LineMenu {
             at: 0,
             has_keys: false,
             is_sliding: false,
+            turned: 0.0,
         }
     }
 
@@ -196,10 +199,16 @@ impl LineMenu {
         EditorCommand::Width(self.now.line.width.changed(steps))
     }
 
-    pub fn turn_wheel(&self, notches: f32) -> EditorCommand {
-        // Some wheels turn by less than a notch at a time, and each of those has to do something.
-        let steps = notches.abs().round().max(1.0);
-        self.changed(steps.copysign(notches))
+    /// Touchpads and fine wheels turn by less than a notch at a time. Only whole ones count.
+    pub fn turn_wheel(&mut self, notches: f32) -> Option<EditorCommand> {
+        if self.turned * notches < 0.0 {
+            self.turned = 0.0;
+        }
+        self.turned += notches;
+        // Tenths do not add up to exactly one.
+        let whole = (self.turned + 0.01_f32.copysign(self.turned)).trunc();
+        self.turned -= whole;
+        (whole != 0.0).then(|| self.changed(whole))
     }
 
     // The cells
@@ -557,6 +566,12 @@ mod tests {
         // Beside the track there is nothing to hold.
         assert_eq!(menu.press(DipPoint { x: 110.0, y: 200.0 }), None);
         let thinner = EditorCommand::Width(LineWidth::THICKEST.changed(-1.0));
-        assert_eq!(menu.turn_wheel(-0.2), thinner);
+        // A touchpad turns by small parts, and back again at once.
+        assert_eq!(menu.turn_wheel(0.8), None);
+        let all: Vec<_> = (0..10).map(|_| menu.turn_wheel(-0.2)).collect();
+        let changes: Vec<_> = all.iter().flatten().collect();
+        assert_eq!(changes, [&thinner; 2]);
+        assert_eq!(all[4], Some(thinner));
+        assert_eq!(menu.turn_wheel(-1.0), Some(thinner));
     }
 }

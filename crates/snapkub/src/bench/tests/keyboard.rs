@@ -135,7 +135,87 @@ fn what_people_copied_elsewhere_stays_when_they_leave_the_editor() {
     rig.run(20);
     assert!(rig.editor().is_dirty());
     assert_eq!(rig.bench.pictures.copied(), Copied::No);
-    assert!(!is_covered(&rig.latest()));
+    // But the card and the tray no longer have the picture from before.
+    assert!(is_covered(&rig.latest()));
+}
+
+#[test]
+fn an_edit_that_was_only_on_the_clipboard_is_asked_about_once_the_next_capture_is_there() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture_and_edit();
+    rig.cover();
+    rig.stage.type_in(chat);
+    rig.run(20);
+    assert!(!rig.editor().is_dirty());
+    rig.capture();
+    rig.run(20);
+    assert!(rig.editor().is_dirty());
+    rig.bench.follow_card(CardCommand::Edit);
+    rig.run(20);
+    assert!(rig.is_editing() && rig.editor().is_asking());
+}
+
+#[test]
+fn the_app_does_not_end_without_a_question_once_an_edit_is_gone_from_the_clipboard() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture_and_edit();
+    rig.cover();
+    rig.stage.type_in(chat);
+    rig.run(20);
+    assert!(rig.bench.may_quit());
+    Stage::copy_elsewhere().unwrap();
+    rig.run(20);
+    // It can still be opened from the tray, but not after the end.
+    assert!(!rig.editor().is_dirty());
+    assert!(!rig.bench.may_quit());
+}
+
+#[test]
+fn a_click_somewhere_else_is_no_answer_to_the_question() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture_and_edit();
+    let editor = rig.actor();
+    rig.cover();
+    assert!(!rig.bench.may_quit());
+    rig.run(20);
+    rig.stage.type_in(chat);
+    rig.settle();
+    assert!(rig.is_editing() && rig.editor().is_asking() && rig.asks.is_empty());
+    // People who paste now get the cover all the same.
+    assert!(is_covered(&rig.latest()));
+    rig.stage.type_in(editor);
+    rig.actor().key(ENTER);
+    rig.settle();
+    assert_eq!(rig.asks, [Ask::Quit]);
+}
+
+#[test]
+fn the_keyboard_goes_back_if_the_next_picture_was_not_edited_after_all() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture_and_edit();
+    rig.cover();
+    rig.capture();
+    rig.bench.follow_card(CardCommand::Edit);
+    rig.run(20);
+    assert!(rig.editor().is_asking());
+    rig.actor().key(ESC);
+    rig.run(20);
+    rig.actor().ctrl(C);
+    rig.run(20);
+    // The first one lets go of what was drawn last.
+    rig.actor().key(ESC);
+    rig.actor().key(ESC);
+    rig.settle();
+    assert!(!rig.is_editing());
+    assert!(rig.stage.is_typing_in(chat));
 }
 
 #[test]

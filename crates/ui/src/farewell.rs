@@ -69,11 +69,6 @@ impl View for Farewell {
         p.text(label(c.command), c.place, style, Align::Centre, ink);
     }
 
-    /// Enter presses the orange button.
-    fn takes_free_keys(&self) -> bool {
-        true
-    }
-
     fn title(&self) -> Cow<'_, str> {
         words::TITLE.into()
     }

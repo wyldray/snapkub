@@ -30,7 +30,7 @@ use std::{
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
     path::{Component, Path, PathBuf, Prefix},
@@ -48,6 +48,7 @@ use windows::{
             ERROR_REPARSE_POINT_ENCOUNTERED, ERROR_SHARING_VIOLATION, HANDLE, HANDLE_FLAG_INHERIT,
             SetHandleInformation, WIN32_ERROR,
         },
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE, FILE_READ_ATTRIBUTES,
@@ -56,7 +57,10 @@ use windows::{
         },
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ},
-            Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, DETACHED_PROCESS},
+            Threading::{
+                CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, DETACHED_PROCESS, GetCurrentProcess,
+                OpenProcessToken,
+            },
         },
         UI::Shell::{
             FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_UserProgramFiles, IShellLinkW,
@@ -370,8 +374,14 @@ pub fn installed(places: &Places) -> Option<Installed> {
     Some(Installed {
         version,
         desktop_icon,
-        starts_with_windows: places.run_key_of(program).is_on(),
+        starts_with_windows: starts_with_windows(places),
     })
+}
+
+/// Whether Windows starts the app, from here or from an older place. People who had a copy that was never
+/// installed would otherwise go on with that one.
+pub fn starts_with_windows(places: &Places) -> bool {
+    places.run_key_of(places.program()).starts_a_copy()
 }
 
 /// Takes the installation away. When the caller is the installed program itself, this only starts
@@ -444,7 +454,33 @@ pub fn start(program: &Path) -> Result<(), PortError> {
     let Some(folder) = program.parent() else {
         return Err(refused("start the program", ERROR_BAD_PATHNAME));
     };
-    told("start the program", start_apart(program, &[], folder))
+    let started = if is_raised() {
+        // The app would keep the rights of an administrator. What the desktop starts has people's own.
+        let windows =
+            std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
+        let desktop = Path::new(&windows).join("explorer.exe");
+        start_apart(&desktop, &[program.as_os_str()], folder)
+    } else {
+        start_apart(program, &[], folder)
+    };
+    told("start the program", started)
+}
+
+/// Whether this process has more rights than people's other programs.
+fn is_raised() -> bool {
+    let (mut token, mut raised, mut written) = (HANDLE::default(), TOKEN_ELEVATION::default(), 0);
+    let size = size_of_val(&raised) as u32;
+    // SAFETY: the new handle has no other owner, and the answer has room for what is asked for.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let token = OwnedHandle::from_raw_handle(token.0);
+        let answer = Some((&raw mut raised).cast());
+        let asked = HANDLE(token.as_raw_handle());
+        GetTokenInformation(asked, TokenElevation, answer, size, &mut written).is_ok()
+            && raised.TokenIsElevated != 0
+    }
 }
 
 /// Whether this process runs from the installed place.
@@ -622,6 +658,8 @@ impl Job<'_> {
         write_entries(self.places, self.release.version, &program, size)?;
         if self.wishes.starts_with_windows {
             run.set(true)?;
+        } else if run.starts_a_copy() {
+            run.set(false)?;
         } else {
             run.remove_if_ours()?;
             // Switched on while the program ran from where it was downloaded.

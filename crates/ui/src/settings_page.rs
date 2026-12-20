@@ -47,20 +47,26 @@ pub struct SettingsPage {
     pub snipping_tool: bool,
     pub autostart: Switch,
     pub welcome: bool,
+    /// How high the page may be on its screen.
+    pub room: f32,
 }
 
 const WIDTH: f32 = 460.0;
 const SIDE: f32 = 18.0;
 const TOP: f32 = 16.0;
 const HEADER: f32 = 44.0;
+/// Around the capture key. It gives way on low screens, where every row still has to be in sight.
 const STAGE: DipRect = DipRect::new(SIDE, TOP + HEADER + 10.0, WIDTH - 2.0 * SIDE, 172.0);
+const LOW_STAGE: f32 = 76.0;
 const ROW: f32 = 62.0;
 /// A row with a second line that says more.
 const TALL_ROW: f32 = 80.0;
+/// One that has a button next to its name.
+const HIGH_ROW: f32 = TALL_ROW + 10.0;
 const HINT_STYLE: Type = Type::regular(14.0);
 const INDENT: f32 = 10.0;
 const KEY_SIZE: DipSize = DipSize { w: 260.0, h: 96.0 };
-const FIRST_ROW: f32 = STAGE.y + STAGE.h;
+const AROUND_KEY: f32 = 8.0;
 /// Numbers of the notes. A number is never used for another note.
 const NOTE_KEY: u32 = 1;
 const NOTE_SNIPPING_TOOL: u32 = 2;
@@ -102,32 +108,46 @@ impl SettingsPage {
         }
     }
 
-    fn key_place() -> DipRect {
-        let c = STAGE.centre();
-        DipRect::new(
-            c.x - KEY_SIZE.w / 2.0,
-            c.y - KEY_SIZE.h / 2.0,
-            KEY_SIZE.w,
-            KEY_SIZE.h,
-        )
-    }
-
-    fn key_row() -> DipRect {
-        DipRect::new(SIDE + INDENT, FIRST_ROW, WIDTH - 2.0 * SIDE - INDENT, ROW)
-    }
-
-    fn snipping_tool_row() -> DipRect {
+    fn stage(&self) -> DipRect {
+        let others = STAGE.y + self.below_stage();
         DipRect {
-            h: TALL_ROW + 10.0,
-            ..Self::key_row().offset(0.0, ROW)
+            h: (self.room - others).clamp(LOW_STAGE, STAGE.h),
+            ..STAGE
+        }
+    }
+
+    /// Everything from the first row to the lower edge of the page.
+    fn below_stage(&self) -> f32 {
+        let snipping_tool = if self.snipping_tool { HIGH_ROW } else { 0.0 };
+        // The button to capture, and on the welcome the way back to this page.
+        let more = if self.welcome { 96.0 } else { 62.0 };
+        ROW + snipping_tool + TALL_ROW + SIDE + more
+    }
+
+    fn key_place(&self) -> DipRect {
+        let stage = self.stage();
+        let c = stage.centre();
+        let h = KEY_SIZE.h.min(stage.h - 2.0 * AROUND_KEY);
+        DipRect::new(c.x - KEY_SIZE.w / 2.0, c.y - h / 2.0, KEY_SIZE.w, h)
+    }
+
+    fn key_row(&self) -> DipRect {
+        let top = self.stage().bottom();
+        DipRect::new(SIDE + INDENT, top, WIDTH - 2.0 * SIDE - INDENT, ROW)
+    }
+
+    fn snipping_tool_row(&self) -> DipRect {
+        DipRect {
+            h: HIGH_ROW,
+            ..self.key_row().offset(0.0, ROW)
         }
     }
 
     fn autostart_row(&self) -> DipRect {
         let above = if self.snipping_tool {
-            Self::snipping_tool_row()
+            self.snipping_tool_row()
         } else {
-            Self::key_row()
+            self.key_row()
         };
         DipRect {
             h: TALL_ROW,
@@ -176,19 +196,17 @@ impl View for SettingsPage {
     type Command = SettingsCommand;
 
     fn size(&self) -> DipSize {
-        // The button to capture, and on the welcome the way back to this page.
-        let more = if self.welcome { 96.0 } else { 62.0 };
         DipSize {
             w: WIDTH,
-            h: self.autostart_row().bottom() + SIDE + more,
+            h: self.stage().bottom() + self.below_stage(),
         }
     }
 
     fn controls(&self) -> Vec<Control<SettingsCommand>> {
         use SettingsCommand as C;
-        let mut all = vec![Control::plain(C::ChangeKey, Self::key_place())];
+        let mut all = vec![Control::plain(C::ChangeKey, self.key_place())];
         if self.snipping_tool {
-            let [r, _] = Self::lines_of(Self::snipping_tool_row());
+            let [r, _] = Self::lines_of(self.snipping_tool_row());
             all.push(Control::plain(
                 C::OpenWindowsSettings,
                 DipRect::new(r.right() - 178.0, r.centre().y - 22.0, 178.0, 44.0),
@@ -218,17 +236,18 @@ impl View for SettingsPage {
     }
 
     fn dress(&self, stage: &mut Stage) {
+        let snap = self.stage();
         // A stage that fails to draw leaves plain glass, which still works.
         let _ = stage.paint(|p| {
-            p.fill(STAGE, corner::BUTTON, SNAP);
-            p.inside(STAGE, corner::BUTTON, || {
-                let square = DipRect::new(STAGE.x, STAGE.y, STAGE.w, STAGE.w);
+            p.fill(snap, corner::BUTTON, SNAP);
+            p.inside(snap, corner::BUTTON, || {
+                let square = DipRect::new(snap.x, snap.y, snap.w, snap.w);
                 for wave in WAVES {
-                    p.icon(wave, STAGE.w, square, 22.0, WHITE.alpha(0.3));
+                    p.icon(wave, snap.w, square, 22.0, WHITE.alpha(0.3));
                 }
             });
         });
-        stage.glass(Self::key_place(), Glass::STRIP, KEY_SKIN, STAGE);
+        stage.glass(self.key_place(), Glass::STRIP, KEY_SKIN, snap);
     }
 
     fn paint(&self, p: &Painter, theme: &Theme) {
@@ -240,7 +259,7 @@ impl View for SettingsPage {
         let header = DipRect::new(SIDE + INDENT, TOP, 340.0, HEADER);
         p.text(title, header, Type::medium(22.0), Align::Left, theme.ink);
 
-        let key = Self::key_row();
+        let key = self.key_row();
         let right = DipRect::new(key.x, key.y, key.w - INDENT, key.h);
         p.text(words::KEY, key, Type::medium(17.0), Align::Left, theme.ink);
         let (hint, loud) = self.hint();
@@ -255,7 +274,7 @@ impl View for SettingsPage {
             );
         };
         if self.snipping_tool {
-            let r = Self::snipping_tool_row();
+            let r = self.snipping_tool_row();
             line(r);
             let [name, more] = Self::lines_of(r);
             let style = Type::regular(15.0);
@@ -334,11 +353,11 @@ impl View for SettingsPage {
             let header = DipRect::new(SIDE + INDENT, TOP, 340.0, HEADER);
             notes.push(Note::new(NOTE_WELCOME, words::FIRST_TITLE, header));
         }
-        let key = Self::key_row();
+        let key = self.key_row();
         let right = DipRect::new(key.x, key.y, key.w - INDENT, key.h);
         notes.push(Note::new(NOTE_KEY, self.hint().0, right));
         if self.snipping_tool {
-            let [name, more] = Self::lines_of(Self::snipping_tool_row());
+            let [name, more] = Self::lines_of(self.snipping_tool_row());
             notes.push(Note::new(NOTE_SNIPPING_TOOL, words::SNIPPING_TOOL, name));
             let hint = words::SNIPPING_TOOL_HINT;
             notes.push(Note::new(NOTE_SNIPPING_TOOL_HINT, hint, more));
@@ -389,6 +408,7 @@ mod tests {
             snipping_tool: true,
             autostart: Switch::new(false),
             welcome: false,
+            room: f32::INFINITY,
         }
     }
 
@@ -410,6 +430,20 @@ mod tests {
         assert_eq!(p.size().h, 464.0);
         p.welcome = true;
         assert_eq!(p.size().h, 498.0);
+    }
+
+    #[test]
+    fn a_low_screen_still_shows_every_row() {
+        let mut p = page();
+        p.welcome = true;
+        assert_eq!(p.size().h, 588.0);
+        p.room = 530.0;
+        assert_eq!(p.size().h, 530.0);
+        // A screen of 1080 rows at 200 %, less its taskbar.
+        p.room = 480.0;
+        assert_eq!(p.size().h, 492.0);
+        let key = p.key_place();
+        assert!(key.h >= 60.0 && key.bottom() < p.key_row().y);
     }
 
     #[test]
@@ -470,6 +504,7 @@ mod tests {
                     snipping_tool,
                     autostart: Switch::new(is_on),
                     welcome,
+                    room: 480.0,
                 };
                 let state = format!("{key_state:?} {welcome} {snipping_tool} {is_on}");
                 let scene = assert_named(&page, &state);

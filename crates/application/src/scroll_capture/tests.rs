@@ -25,6 +25,8 @@ struct Page {
     late: (i32, i32),
     /// The fourth turn goes so many rows too far.
     slip: i32,
+    /// So many rows go away a moment after the end has come into view.
+    shrinks: i32,
 }
 
 const PAGE: Page = Page {
@@ -36,6 +38,7 @@ const PAGE: Page = Page {
     bar: 0,
     late: (0, 0),
     slip: 0,
+    shrinks: 0,
 };
 
 /// Where the page is, where it glides to, and what else goes on.
@@ -48,7 +51,11 @@ struct State {
     time: i32,
     /// For how many looks the late rows have been in view.
     shown: i32,
+    /// For how many looks the end has been in view.
+    ended: i32,
     pointer: PxPoint,
+    /// Which one lies under the pointer.
+    window: usize,
     turns: Vec<i32>,
 }
 
@@ -159,6 +166,11 @@ impl ScreenSource for Desk {
             let left = state.to - state.at;
             state.at += if left.abs() < 4 { left } else { left / 3 };
             state.time += 1;
+            state.ended += i32::from(state.at == page.end());
+            if page.shrinks > 0 && state.ended > 8 {
+                state.at = state.at.min(page.end() - page.shrinks);
+                state.to = state.at;
+            }
             let is_in_view = late < late_end && state.at + place.h > late;
             state.shown += i32::from(is_in_view);
             (state.at, state.time, state.shown > 3)
@@ -185,6 +197,10 @@ impl Wheel for Desk {
 
     fn put_pointer(&self, at: PxPoint) {
         self.state().pointer = at;
+    }
+
+    fn window_under(&self) -> usize {
+        self.state().window
     }
 
     fn turn(&self, by: i32) -> bool {
@@ -284,6 +300,45 @@ fn it_waits_while_the_pointer_is_somewhere_else() {
     assert_eq!(this.run(50), None);
     assert_eq!(this.desk.state().turns.len(), turns);
     this.desk.state().pointer = AREA.middle();
+    assert_eq!(this.run(400), Some(End::Bottom));
+    this.check(PAGE.length);
+}
+
+#[test]
+fn it_goes_back_only_where_it_scrolled() {
+    let page = Page {
+        length: 4000,
+        slip: 260,
+        ..PAGE
+    };
+    let away = |state: &mut State| state.pointer = PxPoint::new(700, 500);
+    let covered = |state: &mut State| state.window = 7;
+    for leave in [&away as &dyn Fn(&mut State), &covered] {
+        let mut this = Try::new(page);
+        while this.desk.state().turns.len() < 4 {
+            this.look();
+        }
+        leave(&mut this.desk.state());
+        assert_eq!(this.run(100), None);
+        assert_eq!(this.capture.mode(), Mode::Paused);
+        assert_eq!(this.desk.state().turns.len(), 4);
+        {
+            let mut state = this.desk.state();
+            state.pointer = AREA.middle();
+            state.window = 0;
+        }
+        assert_eq!(this.run(900), Some(End::Bottom));
+        this.check(page.length);
+    }
+}
+
+#[test]
+fn a_page_that_gets_shorter_at_its_end_still_ends() {
+    let page = Page {
+        shrinks: 40,
+        ..PAGE
+    };
+    let mut this = Try::new(page);
     assert_eq!(this.run(400), Some(End::Bottom));
     this.check(PAGE.length);
 }

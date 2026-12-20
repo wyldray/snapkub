@@ -11,7 +11,7 @@ use windows::Win32::{
             GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
             SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
         },
-        WindowsAndMessaging::{SetCursorPos, WindowFromPoint},
+        WindowsAndMessaging::{GA_ROOT, GetAncestor, SetCursorPos, WindowFromPoint},
     },
 };
 
@@ -32,6 +32,13 @@ impl Wheel for Mouse {
         unsafe {
             let _ = SetCursorPos(at.x, at.y);
         }
+    }
+
+    fn window_under(&self) -> usize {
+        let part = window_at(self.pointer());
+        // SAFETY: Windows checks the handle, and answers with none for a window that is gone.
+        let whole = unsafe { GetAncestor(part, GA_ROOT) };
+        whole.0.addr()
     }
 
     fn turn(&self, by: i32) -> bool {

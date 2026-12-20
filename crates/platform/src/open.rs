@@ -6,7 +6,9 @@
 
 use std::{
     ffi::OsStr,
+    fs::File,
     io::{self, Write},
+    os::windows::io::AsHandle,
     path::PathBuf,
     process::{Child, Command, ExitCode, Stdio},
     sync::{
@@ -14,13 +16,18 @@ use std::{
         mpsc::{Receiver, TryRecvError, channel},
     },
     thread,
+    time::Duration,
 };
 
 use application::ports::{PictureCodec, PortError};
 use domain::{geometry::PxSize, picture::Picture};
 use windows::{
     Win32::{
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        Foundation::HANDLE,
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            Console::{STD_OUTPUT_HANDLE, SetStdHandle},
+        },
         UI::{
             Shell::{
                 Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
@@ -50,6 +57,10 @@ pub const FLAG: &str = "--open";
 const CHOSEN: u8 = 0;
 const CANCELLED: u8 = 1;
 const FAILED: u8 = 2;
+
+/// Any picture that people took is read in a second or two. A file can also be made so that reading it
+/// takes hours.
+const LONGEST_READ: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -112,7 +123,7 @@ impl Opener {
         command
             .arg(FLAG)
             .args([room.w.to_string(), room.h.to_string()]);
-        let asking = start(command, self.waker);
+        let asking = start(command, room, self.waker);
         self.asking = Some(told("start the file dialog", asking)?);
         Ok(())
     }
@@ -134,7 +145,7 @@ impl Opener {
     }
 }
 
-fn start(mut command: Command, waker: Waker) -> io::Result<Asking> {
+fn start(mut command: Command, room: PxSize, waker: Waker) -> io::Result<Asking> {
     let mut child = command.stdout(Stdio::piped()).spawn()?;
     // SAFETY: passes on the right to come to the front, which people's click gave us.
     unsafe {
@@ -148,19 +159,34 @@ fn start(mut command: Command, waker: Waker) -> io::Result<Asking> {
     thread::Builder::new()
         .name("open".to_owned())
         .spawn(move || {
-            // The pipe closes when the dialog is over. Only then is it locked.
-            let png = pipe.and_then(|pipe| receive_png(pipe).ok());
-            let _ = send.send(answer_of(&waited, png));
+            // The pipe closes when the dialog is over, and only then is it locked for longer.
+            let answer = match pipe.map(receive_png) {
+                // What it says does not come from us, and it may still be open.
+                Some(Err(e)) if e.kind() == io::ErrorKind::InvalidData => {
+                    if let Ok(mut dialog) = waited.lock() {
+                        let _ = dialog.kill();
+                    }
+                    Answer::Failed
+                }
+                png => answer_of(&waited, png.and_then(Result::ok), room),
+            };
+            let _ = send.send(answer);
             waker.wake();
         })?;
     Ok(asking)
 }
 
-fn answer_of(dialog: &Mutex<Child>, png: Option<Vec<u8>>) -> Answer {
+fn answer_of(dialog: &Mutex<Child>, png: Option<Vec<u8>>, room: PxSize) -> Answer {
     let ended = dialog.lock().ok().and_then(|mut dialog| dialog.wait().ok());
     match (ended.and_then(|status| status.code()), png) {
         (Some(code), Some(png)) if code == i32::from(CHOSEN) => {
-            PngCodec.decode(&png).map_or(Answer::Failed, Answer::Chosen)
+            let picture = PngCodec.decode(&png).ok();
+            picture
+                .filter(|picture| {
+                    let size = picture.size();
+                    size.w <= room.w && size.h <= room.h
+                })
+                .map_or(Answer::Failed, Answer::Chosen)
         }
         (Some(code), _) if code == i32::from(CANCELLED) => Answer::Cancelled,
         _ => Answer::Failed,
@@ -199,24 +225,58 @@ fn room_in(mut given: impl Iterator<Item = impl AsRef<OsStr>>) -> Option<PxSize>
 }
 
 fn dialog(words: Words, room: PxSize) -> Result<bool, PortError> {
+    let mut out = own_output()?;
     let _com = Com::start()?;
     let dialog = made(words)?;
     let picture = loop {
         let Some(path) = file_dialog::ask(&dialog)? else {
             return Ok(false);
         };
-        match photo::read(&path, room) {
-            Ok(picture) => break picture,
-            Err(Refused::TooLarge) => shell::alert(words.app, words.too_large),
-            Err(Refused::Unreadable) => shell::alert(words.app, words.cannot_read),
+        match read_in_time(path, room) {
+            Some(Ok(picture)) => break picture,
+            Some(Err(Refused::TooLarge)) => shell::alert(words.app, words.too_large),
+            Some(Err(Refused::Unreadable)) => shell::alert(words.app, words.cannot_read),
+            None => {
+                // Nothing can stop the decoder but the end of this process.
+                shell::alert(words.app, words.cannot_read);
+                return Ok(false);
+            }
         }
     };
     let png = PngCodec.encode(&picture)?;
     drop(picture);
-    let mut out = io::stdout().lock();
     let sent = send_png(&mut out, &png).and_then(|()| out.flush());
     told("hand over the picture", sent)?;
     Ok(true)
+}
+
+/// The way to the app. What other programs add to the file dialog cannot find it, or something that they
+/// print would end up in the picture.
+fn own_output() -> Result<File, PortError> {
+    let out = told(
+        "find the way to the app",
+        io::stdout().as_handle().try_clone_to_owned(),
+    )?;
+    // SAFETY: only says that there is no standard output any more. Nothing is closed.
+    unsafe { SetStdHandle(STD_OUTPUT_HANDLE, HANDLE::default()) }
+        .step("keep the way to the app for us")?;
+    Ok(out.into())
+}
+
+/// Nothing if it takes too long.
+fn read_in_time(path: PathBuf, room: PxSize) -> Option<Result<Picture, Refused>> {
+    let (send, picture) = channel();
+    thread::Builder::new()
+        .name("photo".to_owned())
+        .spawn(move || {
+            let read = || {
+                let _com = Com::start().map_err(|_| Refused::Unreadable)?;
+                photo::read(&path, room)
+            };
+            let _ = send.send(read());
+        })
+        .ok()?;
+    picture.recv_timeout(LONGEST_READ).ok()
 }
 
 fn made(words: Words) -> Result<IFileOpenDialog, PortError> {
@@ -250,13 +310,15 @@ mod tests {
     use super::*;
     use crate::host::Host;
 
+    const ROOM: PxSize = PxSize::new(3, 2);
+
     /// A program of Windows in place of the dialog.
     fn opener_that(does: &[&str]) -> (Opener, Host) {
         let host = Host::new().unwrap();
         let mut command = Command::new("cmd.exe");
         command.args(["/d", "/c"]).args(does);
         let mut opener = Opener::new(host.waker());
-        opener.asking = Some(start(command, host.waker()).unwrap());
+        opener.asking = Some(start(command, ROOM, host.waker()).unwrap());
         (opener, host)
     }
 
@@ -301,7 +363,22 @@ mod tests {
             let (mut opener, _host) = opener_that(does);
             assert_eq!(answer_that_comes(&mut opener), wanted, "{does:?}");
         }
+
+        // Larger than there was room for.
+        let wide = Picture::new(PxSize::new(4, 1), vec![0xFF12_3456; 4]).unwrap();
+        let mut sent = Vec::new();
+        send_png(&mut sent, &PngCodec.encode(&wide).unwrap()).unwrap();
+        fs::write(&file, &sent).unwrap();
+        let (mut opener, _host) = opener_that(&["type", path]);
+        assert_eq!(answer_that_comes(&mut opener), Answer::Failed);
         fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_dialog_that_says_something_else_is_not_waited_for() {
+        let (mut opener, _host) =
+            opener_that(&["echo something else & for /l %i in (0,0,1) do @rem"]);
+        assert_eq!(answer_that_comes(&mut opener), Answer::Failed);
     }
 
     #[test]

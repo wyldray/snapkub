@@ -78,6 +78,11 @@ impl LongWindow {
         let _ = self.panel.set_preferences(preferences);
     }
 
+    /// Other windows of ours have their own use for Enter and Esc while people work in them.
+    pub fn leave_keys_to_others(&mut self, on: bool) {
+        self.panel.borrow_keys(!on);
+    }
+
     /// Says when it is over, and else when it wants to run again.
     pub fn turn(
         &mut self,

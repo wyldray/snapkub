@@ -82,8 +82,8 @@ impl EditorWindow {
     }
 
     /// Another editor comes up in the place of this one, and takes the keyboard over.
-    pub fn hand_on(&mut self) {
-        self.panel.hand_on();
+    pub fn hand_on(&mut self, to_next: bool) {
+        self.panel.hand_on(to_next);
     }
 
     /// What people chose last for marks that can look one way or another.
@@ -138,13 +138,13 @@ impl EditorWindow {
     }
 
     /// Puts a picture from a file on this one. Answers what did not work.
-    pub fn place(&mut self, picture: Picture) -> Option<Want> {
-        let studio = self.kit.studio().ok()?;
+    pub fn place(&mut self, picture: Picture) -> Result<Option<Want>, PortError> {
+        let studio = self.kit.studio()?;
         let was_asking = self.is_asking();
         let want = self.panel.view.place(picture, &studio);
         self.show(was_asking);
         self.raise();
-        want
+        Ok(want)
     }
 
     pub fn close(&mut self) {
@@ -223,6 +223,11 @@ impl EditorWindow {
         self.show(was_asking);
     }
 
+    /// The picture as it was at `revision` is no longer anywhere else.
+    pub fn show_lost(&mut self, revision: u64) {
+        self.panel.view.show_lost(revision);
+    }
+
     /// Whether there is work that would be lost, but for words that people are still typing.
     pub fn has_unsaved_marks(&self) -> bool {
         self.panel.view.has_unsaved_marks()
@@ -262,18 +267,24 @@ impl EditorWindow {
 
     /// Handles what people did. Answers what the editor cannot do itself.
     pub fn events(&mut self) -> Vec<Want> {
+        // What draws is only made again when something happened.
+        let Some(first) = self.panel.next_event() else {
+            return Vec::new();
+        };
         let Ok(studio) = self.kit.studio() else {
             // Nothing can be drawn either, so nobody sees what their clicks would do.
             self.panel.events().clear();
             return Vec::new();
         };
+        let mut next = Some(first);
         let was_asking = self.is_asking();
         let mut change = Change::Nothing;
         let mut wants = Vec::new();
-        while let Some(event) = self.panel.next_event() {
+        while let Some(event) = next {
             let (more, want) = self.follow(event, &studio);
             change = change.and(more);
             wants.extend(want.and_then(|want| self.help(want, &studio)));
+            next = self.panel.next_event();
         }
         match change {
             Change::Nothing => {}

@@ -125,7 +125,7 @@ impl Bench {
 
     /// Whether the app can end now. If not, `Ask::Quit` follows once people have answered.
     pub fn may_quit(&mut self) -> bool {
-        self.easel.may_quit()
+        self.easel.may_quit(&self.pictures)
     }
 
     /// How many pinned pictures would be gone with the app.
@@ -274,7 +274,7 @@ impl Bench {
 
     /// Says what did not work on the card, where people are looking. Without one it is said next to
     /// the clock.
-    fn warn(&mut self, words: Notice) {
+    pub fn warn(&mut self, words: Notice) {
         let kit = &self.kit;
         if !self.card.as_mut().is_some_and(|c| c.warn(words, kit)) {
             self.tell(words);

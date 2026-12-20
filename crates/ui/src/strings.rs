@@ -91,7 +91,8 @@ pub mod setup {
 
     pub const STILL_OPEN: &str = "SnapKub ยังเปิดอยู่";
     /// The app asks about work that is not kept. This goes on by itself after that.
-    pub const ANSWER_FIRST: &str = "ถ้า SnapKub ถามเรื่องภาพที่ยังไม่ได้เก็บ ตอบก่อน\nแล้วหน้านี้จะทำต่อให้เอง";
+    pub const ANSWER_FIRST: &str =
+        "ถ้า SnapKub ถามเรื่องภาพที่จะหาย ตอบก่อน\nพอ SnapKub ปิดแล้ว หน้านี้จะทำต่อให้เอง";
     pub const CLOSE_APP: &str = "ปิด SnapKub";
     pub const IN_USE: &str = "แอปอื่นใช้ไฟล์ของ SnapKub อยู่ ปิดแอปนั้นแล้วลองอีกครั้ง";
     pub const TRY_AGAIN: &str = "ลองอีกครั้ง";
@@ -262,7 +263,7 @@ pub mod editor {
     pub const FIGURE: [&str; 3] = [
         "รูปทรง (R)",
         "ลากเพื่อวาด กด Shift ค้างให้เท่ากัน",
-        "คลิกรูปเดิมเพื่อย้ายหรือเปลี่ยน",
+        "คลิกรูปทรงเดิมเพื่อย้ายหรือเปลี่ยน",
     ];
     pub const ICON: [&str; 3] = [
         "ไอคอน (E)",
@@ -293,7 +294,7 @@ pub mod editor {
     pub const CROP: [&str; 3] = [
         "ครอป (C)",
         "ลากคลุมส่วนที่อยากเก็บไว้",
-        "ครอปแล้ว กด Ctrl+Z ถ้าอยากลากใหม่",
+        "ครอปแล้ว ถ้าเปลี่ยนใจ กดเลิกทำ",
     ];
     pub const BACKDROP: [&str; 3] = ["พื้นหลัง (G)", "กดซ้ำเพื่อเอาออก", "กดซ้ำเพื่อเอาออก"];
     /// Until people have scrolled a long picture once.
@@ -493,13 +494,14 @@ pub mod long {
 pub mod notice {
     pub const LONG_FULL: &str = "ภาพยาวเท่าที่ทำได้แล้ว ส่วนที่เหลือแคปต่อเป็นอีกภาพได้เลย";
     pub const CAPTURE_FAILED: &str = "แคปจอไม่ได้ ลองกดอีกครั้ง";
-    pub const SET_FULL: &str = "ชุดนี้ครบ 30 ภาพแล้ว ภาพนี้คัดลอกแยกให้ จบชุดนี้แล้วเริ่มชุดใหม่ได้เลย";
-    pub const NOT_KEPT: &str = "เก็บภาพนี้เข้าชุดไม่ได้ จึงคัดลอกแยกให้ ดูว่าที่ว่างในเครื่องเหลือพอไหม";
+    pub const SET_FULL: &str = "ชุดนี้ครบ 30 ภาพแล้ว ภาพนี้จึงอยู่นอกชุด จบชุดนี้แล้วเริ่มชุดใหม่ได้เลย";
+    pub const NOT_KEPT: &str = "เก็บภาพนี้เข้าชุดไม่ได้ ภาพนี้จึงอยู่นอกชุด ดูว่าที่ว่างในเครื่องเหลือพอไหม";
     pub const SAVE_FAILED: &str = "เปิดหน้าเซฟไม่ได้ ลองกดเซฟอีกครั้ง";
-    pub const SAVE_OPEN: &str = "หน้าเซฟของภาพก่อนยังเปิดอยู่ เซฟหรือปิดหน้านั้นก่อน";
+    pub const SAVE_OPEN: &str = "หน้าเซฟยังเปิดอยู่ เซฟหรือปิดหน้านั้นก่อน";
     pub const PLACE_FAILED: &str = "เซฟไว้ที่นี่ไม่ได้ ลองเลือกที่อื่น";
 
     pub const COPY_FAILED: &str = "คัดลอกไม่ได้ เพราะแอปอื่นใช้คลิปบอร์ดอยู่ ลองกดอีกครั้ง";
+    pub const FINISH_FAILED: &str = "คัดลอกภาพที่แก้แล้วไม่ได้ ลองปิดแอปที่ไม่ได้ใช้ แล้วคัดลอกอีกครั้ง";
     pub const PASTE_FAILED: &str = "วางภาพไม่ได้ ลองปิดแอปที่ไม่ได้ใช้ แล้ววางอีกครั้ง";
     pub const BRING_BACK_FULL: &str =
         "ชุดครบ 30 ภาพแล้ว เอาภาพที่เอาออกกลับมาไม่ได้ แคปภาพนั้นใหม่ในชุดใหม่ได้เลย";
@@ -509,6 +511,7 @@ pub mod notice {
     pub const TOO_MANY_PICTURES: &str = "ใส่รูปเพิ่มไม่ได้ เพราะรูปที่ใส่ไว้รวมกันใหญ่เกินไป ลบบางรูปออกก่อน";
     pub const BROWSE_OPEN: &str = "หน้าเลือกรูปยังเปิดอยู่ เลือกหรือปิดหน้านั้นก่อน";
     pub const BROWSE_FAILED: &str = "เปิดหน้าเลือกรูปไม่ได้ ลองกดอีกครั้ง";
+    pub const PLACE_PICTURE_FAILED: &str = "ใส่รูปไม่ได้ ลองปิดแอปที่ไม่ได้ใช้ แล้วใส่อีกครั้ง";
     pub const PICTURE_UNREADABLE: &str = "เปิดรูปนี้ไม่ได้ ไฟล์อาจเสียหรือไม่ใช่รูปภาพ ลองเลือกรูปอื่น";
     pub const PICTURE_TOO_LARGE: &str = "รูปนี้ใหญ่เกินไป เลือกรูปที่เล็กกว่านี้";
     pub const KEEP_FAILED: &str = "เก็บภาพที่แก้แล้วไม่ได้ ดูว่าที่ว่างในเครื่องเหลือพอไหม";

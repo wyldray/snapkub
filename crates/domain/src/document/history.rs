@@ -77,6 +77,11 @@ impl History {
         self.saved = Some(revision);
     }
 
+    /// What was written as `revision` is gone again, such as from the clipboard.
+    pub fn forget_saved(&mut self, revision: u64) {
+        self.saved.take_if(|saved| *saved == revision);
+    }
+
     /// A number that only this very state of the picture has.
     pub fn revision(&self) -> u64 {
         self.present.revision
@@ -97,20 +102,33 @@ impl History {
     }
 
     /// Makes `next` the current document as a part of the last step, for changes that people try one
-    /// after the other. Not for use during a drag.
-    pub fn amend(&mut self, next: Document) {
-        match self.past.back() {
-            None => return self.commit(next),
+    /// after the other. Not for use during a drag. Answers whether there still is such a step.
+    pub fn amend(&mut self, next: Document) -> bool {
+        let is_step = match self.past.back() {
+            None => {
+                self.commit(next);
+                return true;
+            }
             // Back where they began: that is no step.
             Some(before) if before.document.looks_like(&next) => {
                 if let Some(before) = self.past.pop_back() {
                     self.present = before;
                 }
+                false
             }
-            Some(_) if next.looks_like(self.current()) => return,
-            Some(_) => self.present = self.numbered(next),
-        }
+            Some(_) if next.looks_like(self.current()) => return true,
+            Some(_) => {
+                self.present = self.numbered(next);
+                true
+            }
+        };
         self.future.clear();
+        is_step
+    }
+
+    /// What the picture was like before the last step.
+    pub fn before_last(&self) -> Option<&Document> {
+        self.past.back().map(|entry| &entry.document)
     }
 
     fn numbered(&mut self, document: Document) -> Entry {

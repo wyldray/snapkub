@@ -1,7 +1,7 @@
 //! Starting with Windows. The registry is the only place this is kept, so it can never disagree
 //! with a copy of ours.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use application::ports::{Autostart, PortError};
 use windows::Win32::System::Registry::RRF_RT_REG_BINARY;
@@ -69,6 +69,19 @@ impl RunKey {
             (Some(stored), Some(ours)) => stored.eq_ignore_ascii_case(&ours),
             _ => false,
         }
+    }
+
+    /// Windows will start the app from some place, such as an older one that was never installed.
+    pub(crate) fn starts_a_copy(&self) -> bool {
+        let stored = registry::read_text(&self.run, NAME, LONGEST_COMMAND);
+        let names_us = stored.is_some_and(|stored| {
+            let path = Path::new(stored.trim().trim_matches('"'));
+            match (path.file_name(), self.program.file_name()) {
+                (Some(there), Some(ours)) => there.eq_ignore_ascii_case(ours),
+                _ => false,
+            }
+        });
+        names_us && !self.is_held_back()
     }
 
     /// Takes our value away when it starts this file, and what people switched off along with it.
@@ -200,6 +213,20 @@ mod tests {
         assert!(key.is_on());
         key.remove_if_ours().unwrap();
         assert_eq!(value(&key), None);
+    }
+
+    #[test]
+    fn an_older_copy_counts_until_people_switch_it_off() {
+        let keys = Keys::new();
+        let key = keys.for_program(PROGRAM);
+        assert!(!key.starts_a_copy());
+        let older = keys.for_program(r"C:\Older\snapkub.exe");
+        older.set(true).unwrap();
+        assert!(key.starts_a_copy() && !key.is_on());
+        registry::write(&key.approved, NAME, REG_BINARY, &[3, 0]).unwrap();
+        assert!(!key.starts_a_copy());
+        keys.for_program(r"C:\Older\Other.exe").set(true).unwrap();
+        assert!(!key.starts_a_copy());
     }
 
     #[test]
