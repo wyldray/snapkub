@@ -10,8 +10,8 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
-            GetWindowLongPtrW, RegisterClassExW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE,
-            WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
+            GetWindowLongPtrW, HICON, LoadIconW, RegisterClassExW, SetWindowLongPtrW,
+            WINDOW_EX_STYLE, WINDOW_STYLE, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
         },
     },
     core::{PCWSTR, w},
@@ -98,6 +98,7 @@ fn register() -> Result<HINSTANCE, PortError> {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(receive),
             hInstance: instance.into(),
+            hIcon: own_icon(instance.into()),
             lpszClassName: CLASS,
             ..Default::default()
         };
@@ -105,6 +106,15 @@ fn register() -> Result<HINSTANCE, PortError> {
         unsafe { RegisterClassExW(&class) };
     }
     Ok(instance.into())
+}
+
+/// The icon of the program file, for the taskbar and Alt+Tab. Tests and examples have none, and
+/// Windows shows its own then.
+fn own_icon(program: HINSTANCE) -> HICON {
+    const FIRST: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
+    // SAFETY: the small number is the name of a resource and is never read as a pointer. Windows
+    // keeps the icon for as long as the program runs.
+    unsafe { LoadIconW(Some(program), FIRST) }.unwrap_or_default()
 }
 
 extern "system" fn receive(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
