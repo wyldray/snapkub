@@ -1,6 +1,8 @@
 //! The card that comes up after a capture: what was taken, that it is ready to paste, and what
 //! else can be done with it.
 
+use std::borrow::Cow;
+
 pub use application::pictures::Copied;
 use application::ports::PortError;
 use domain::{
@@ -16,6 +18,7 @@ use crate::{
     panel::{Control, Kind, View},
     strings::card as words,
     theme::{Colour, SHADOW, SNAP, Theme, WHITE, corner},
+    voice::{Note, Spoken},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +38,8 @@ pub struct Card {
     thumb: Picture,
     /// Which picture of the set this is.
     number: Option<usize>,
+    /// How wide its step number is.
+    number_width: f32,
     alone_width: f32,
     pub copied: Copied,
     /// How much of the card's time is left, 1 to 0.
@@ -67,6 +72,9 @@ const ALONE: DipSize = DipSize { w: 256.0, h: 112.0 };
 const IN_SET: DipSize = DipSize { w: 236.0, h: 96.0 };
 /// A picture in a set lies a little lower, to make room for the sheets behind it.
 const SET_DROP: f32 = 5.0;
+/// Numbers of the notes. A number is never used for another note.
+const NOTE_NUMBER: u32 = 1;
+const NOTE_STATUS: u32 = 2;
 const CHIP_HEIGHT: f32 = 28.0;
 const CHIP_PAD: f32 = 10.0;
 const CHIP_GAP: f32 = 8.0;
@@ -97,6 +105,7 @@ impl Card {
         Ok(Self {
             thumb: scaling::scaled(picture, size)?,
             number,
+            number_width: number.map_or(0.0, |n| studio.measure(&words::number(n), NUMBER_STYLE)),
             alone_width: studio.measure(words::ALONE, CHIP_STYLE) + 2.0 * (CHIP_PAD + CHIP_GAP),
             copied,
             left: 1.0,
@@ -141,11 +150,18 @@ impl Card {
         number_chip(p.measure(&words::number(n), NUMBER_STYLE))
     }
 
+    /// What the status line says, if it says anything.
+    fn status(&self) -> Option<String> {
+        match self.copied {
+            Copied::Set(n) if n > 1 => Some(words::set_copied(n)),
+            Copied::Picture | Copied::Set(_) => Some(words::COPIED.to_owned()),
+            Copied::No => None,
+        }
+    }
+
     fn paint_status(&self, p: &Painter, theme: &Theme) {
-        let text = match self.copied {
-            Copied::Set(n) if n > 1 => words::set_copied(n),
-            Copied::Picture | Copied::Set(_) => words::COPIED.to_owned(),
-            Copied::No => return,
+        let Some(text) = self.status() else {
+            return;
         };
         let tick = icons::leading(STATUS, 8.0, 20.0);
         p.icon(
@@ -288,6 +304,43 @@ impl View for Card {
             }
             _ => self.paint_button(c, p, theme),
         }
+    }
+
+    fn title(&self) -> Cow<'_, str> {
+        words::TITLE.into()
+    }
+
+    fn spoken(&self, c: &Control<CardCommand>) -> Spoken {
+        match c.command {
+            CardCommand::Edit => Spoken::new(words::EDIT),
+            CardCommand::Pin => Spoken::new(words::PIN),
+            CardCommand::Save if self.saved.is_some() => Spoken::new(words::SAVED),
+            CardCommand::Save => Spoken::new(words::SAVE),
+            CardCommand::Read => Spoken::new(words::READ),
+            CardCommand::More => Spoken::new(words::MORE),
+            CardCommand::Alone => Spoken::new(words::ALONE).hint(words::ALONE_TIP),
+            CardCommand::CopyAgain => Spoken::new(words::COPY_AGAIN),
+        }
+    }
+
+    /// The step number and the status line. Without a copy, the status line is a button.
+    fn notes(&self) -> Vec<Note> {
+        let mut notes = Vec::new();
+        if let Some(n) = self.number {
+            let place = number_chip(self.number_width);
+            notes.push(Note::new(NOTE_NUMBER, words::number(n), place));
+        }
+        if let Some(status) = self.status() {
+            notes.push(Note::new(NOTE_STATUS, status, STATUS));
+        }
+        notes
+    }
+
+    fn news(&self) -> Vec<String> {
+        vec![
+            self.status()
+                .unwrap_or_else(|| words::COPY_AGAIN.to_owned()),
+        ]
     }
 }
 

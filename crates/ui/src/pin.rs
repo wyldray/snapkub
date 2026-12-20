@@ -1,7 +1,7 @@
 //! A picture that stays on the screen, held in a frame of clear glass, and the strip of buttons that
 //! comes up when people point at it.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, rc::Rc};
 
 use application::{ports::PortError, shelf::Shelf};
 use domain::{
@@ -16,8 +16,9 @@ use crate::{
     icons,
     painter::{Align, Painter, Type},
     panel::{Control, Kind, View},
-    strings::pin as words,
+    strings::{keys, pin as words},
     theme::{KEY_SKIN, Skin, Theme, corner},
+    voice::{Note, Spoken},
 };
 
 /// The glass around the picture.
@@ -130,6 +131,10 @@ impl View for Pinned {
     fn skin(&self, theme: &Theme) -> Skin {
         if theme.solid { theme.panel } else { KEY_SKIN }
     }
+
+    fn title(&self) -> Cow<'_, str> {
+        words::TITLE.into()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +158,8 @@ pub const STRIP: DipSize = DipSize { w: 314.0, h: 54.0 };
 const PAD: f32 = 5.0;
 const KEY: f32 = 44.0;
 const PERCENT_WIDTH: f32 = 52.0;
+/// The number of the only note. A number is never used for another note.
+const NOTE_PERCENT: u32 = 1;
 const LINE_ROOM: f32 = 15.0;
 const ICON: f32 = 22.0;
 /// How far above the pin's lower edge the strip floats.
@@ -163,6 +170,14 @@ const BESIDE: f32 = 6.0;
 const ROOMY: DipSize = DipSize { w: 330.0, h: 150.0 };
 
 impl Strip {
+    fn percent_place() -> DipRect {
+        DipRect::new(PAD + KEY, 0.0, PERCENT_WIDTH, STRIP.h)
+    }
+
+    fn percent_words(&self) -> String {
+        format!("{}%", self.percent)
+    }
+
     /// Where the strip goes for a pin at `pin`: on it, or next to it if the pin is small. `free` is
     /// the part of the screen it has to stay in.
     pub fn place(pin: PxRect, scale: Scale, free: PxRect) -> PxRect {
@@ -214,16 +229,15 @@ impl View for Strip {
     }
 
     fn paint(&self, p: &Painter, theme: &Theme) {
-        let percent = DipRect::new(PAD + KEY, 0.0, PERCENT_WIDTH, STRIP.h);
         p.text(
-            &format!("{}%", self.percent),
-            percent,
+            &self.percent_words(),
+            Self::percent_place(),
             Type::medium(16.0),
             Align::Centre,
             theme.ink,
         );
         let line = DipRect::new(
-            percent.right() + KEY + LINE_ROOM,
+            Self::percent_place().right() + KEY + LINE_ROOM,
             (STRIP.h - 24.0) / 2.0,
             1.0,
             24.0,
@@ -247,6 +261,35 @@ impl View for Strip {
         };
         let square = c.place.inset((KEY - ICON) / 2.0);
         p.icon(icon, icons::VIEW, square, icons::STROKE, colour);
+    }
+
+    fn title(&self) -> Cow<'_, str> {
+        words::STRIP_TITLE.into()
+    }
+
+    /// The keys are those of the pin itself, which has the keyboard when people have any.
+    fn spoken(&self, c: &Control<PinCommand>) -> Spoken {
+        match c.command {
+            PinCommand::Shrink => Spoken::new(words::SHRINK).key(keys::MINUS),
+            PinCommand::Grow => Spoken::new(words::GROW).key(keys::PLUS),
+            PinCommand::Edit => Spoken::new(words::EDIT).key(keys::ENTER),
+            PinCommand::Copy if self.copied => Spoken::new(words::COPIED).key(keys::COPY),
+            PinCommand::Copy => Spoken::new(words::COPY).key(keys::COPY),
+            PinCommand::Unpin => Spoken::new(words::UNPIN).key(keys::ESC),
+        }
+    }
+
+    fn notes(&self) -> Vec<Note> {
+        let place = Self::percent_place();
+        vec![Note::new(NOTE_PERCENT, self.percent_words(), place)]
+    }
+
+    fn news(&self) -> Vec<String> {
+        if self.copied {
+            vec![words::COPIED.to_owned()]
+        } else {
+            Vec::new()
+        }
     }
 }
 

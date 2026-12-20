@@ -1,5 +1,7 @@
 //! The settings window, which is also the welcome the first time the app runs.
 
+use std::borrow::Cow;
+
 use domain::{
     geometry::{DipPoint, DipRect, DipSize},
     hotkey::{Hotkey, HotkeyError, Modifiers},
@@ -15,6 +17,7 @@ use crate::{
     strings::settings as words,
     switch::Switch,
     theme::{DARK_INK, KEY_SKIN, SNAP, Theme, WHITE, corner},
+    voice::{Note, Role, Spoken},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +58,11 @@ const ROW: f32 = 62.0;
 const INDENT: f32 = 10.0;
 const KEY_SIZE: DipSize = DipSize { w: 260.0, h: 96.0 };
 const FIRST_ROW: f32 = STAGE.y + STAGE.h;
+/// Numbers of the notes. A number is never used for another note.
+const NOTE_KEY: u32 = 1;
+const NOTE_SNIPPING_TOOL: u32 = 2;
+const NOTE_WHERE: u32 = 3;
+const NOTE_WELCOME: u32 = 4;
 const WAVES: [&str; 3] = [
     "M-20 150C70 60 150 190 240 110S380 20 450 70",
     "M-20 90C70 0 150 130 240 50S380 -40 450 10",
@@ -110,6 +118,12 @@ impl SettingsPage {
 
     fn autostart_row(&self) -> DipRect {
         Self::row(1 + usize::from(self.snipping_tool))
+    }
+
+    /// Where the words about the way back are, on the welcome.
+    fn where_place(&self) -> DipRect {
+        let r = self.autostart_row();
+        DipRect::new(SIDE, r.bottom() + 62.0, WIDTH - 2.0 * SIDE, 46.0)
     }
 
     fn hint(&self) -> (&'static str, bool) {
@@ -220,9 +234,14 @@ impl View for SettingsPage {
         let style = Type::medium(17.0);
         p.text(words::AUTOSTART, r, style, Align::Left, theme.ink);
         if self.welcome {
-            let r = DipRect::new(SIDE, r.bottom() + 62.0, WIDTH - 2.0 * SIDE, 46.0);
             let style = Type::regular(14.0);
-            p.text(words::WHERE, r, style, Align::Centre, theme.muted);
+            p.text(
+                words::WHERE,
+                self.where_place(),
+                style,
+                Align::Centre,
+                theme.muted,
+            );
         }
     }
 
@@ -258,6 +277,43 @@ impl View for SettingsPage {
                 );
             }
         }
+    }
+
+    fn title(&self) -> Cow<'_, str> {
+        words::TITLE.into()
+    }
+
+    fn spoken(&self, c: &Control<SettingsCommand>) -> Spoken {
+        match c.command {
+            SettingsCommand::Close => Spoken::new(words::CLOSE),
+            SettingsCommand::ChangeKey if self.is_listening() => Spoken::new(words::KEY_LISTEN),
+            SettingsCommand::ChangeKey => Spoken::new(&words::change_key(&self.hotkey.to_string())),
+            SettingsCommand::OpenWindowsSettings => Spoken::new(words::OPEN_WINDOWS),
+            SettingsCommand::ToggleAutostart => {
+                Spoken::new(words::AUTOSTART).role(Role::Switch(self.autostart.is_on()))
+            }
+            SettingsCommand::TryNow => Spoken::new(words::TRY),
+        }
+    }
+
+    /// The line next to the key says why a key was refused. The first time, the page also greets.
+    fn notes(&self) -> Vec<Note> {
+        let mut notes = Vec::new();
+        if self.welcome {
+            let header = DipRect::new(SIDE + INDENT, TOP, 340.0, HEADER);
+            notes.push(Note::new(NOTE_WELCOME, words::FIRST_TITLE, header));
+        }
+        let key = Self::row(0);
+        let right = DipRect::new(key.x, key.y, key.w - INDENT, key.h);
+        notes.push(Note::new(NOTE_KEY, self.hint().0, right));
+        if self.snipping_tool {
+            let place = Self::row(1);
+            notes.push(Note::new(NOTE_SNIPPING_TOOL, words::SNIPPING_TOOL, place));
+        }
+        if self.welcome {
+            notes.push(Note::new(NOTE_WHERE, words::WHERE, self.where_place()));
+        }
+        notes
     }
 }
 

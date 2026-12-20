@@ -8,6 +8,7 @@ use crate::{
     panel::{Control, Kind, View},
     strings::menu as words,
     theme::{DARK_INK, Theme, WHITE, corner},
+    voice::Spoken,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +80,15 @@ impl View for Menu {
         p.icon(icon, icons::VIEW, square, icons::STROKE, colour);
         let text = rest_of(c.place, square.right() + GAP);
         p.text(label, text, Type::regular(16.0), Align::Left, colour);
+    }
+
+    fn spoken(&self, c: &Control<MenuCommand>) -> Spoken {
+        match c.command {
+            MenuCommand::Capture => Spoken::new(words::CAPTURE).key(&self.hotkey),
+            MenuCommand::Latest => Spoken::new(words::LATEST),
+            MenuCommand::Settings => Spoken::new(words::SETTINGS),
+            MenuCommand::Quit => Spoken::new(words::QUIT),
+        }
     }
 }
 
