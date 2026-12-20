@@ -12,6 +12,9 @@ pub struct Settings {
     pub tips_left: u8,
     /// Whether the first-run page has been seen.
     pub welcomed: bool,
+    /// The app switched Snipping Tool off Print Screen, and gives the key back when it no longer
+    /// uses it.
+    pub took_print_screen: bool,
     /// How marks looked last.
     pub choices: Choices,
 }
@@ -22,6 +25,7 @@ impl Default for Settings {
             hotkey: Hotkey::default(),
             tips_left: TIPS_AT_FIRST,
             welcomed: false,
+            took_print_screen: false,
             choices: Choices::default(),
         }
     }

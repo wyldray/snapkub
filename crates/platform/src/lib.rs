@@ -27,6 +27,7 @@ pub mod session_end;
 pub mod set_store;
 pub mod settings_store;
 pub mod shell;
+pub mod snipping_tool;
 #[cfg(feature = "stage")]
 pub mod stage;
 pub mod tray;

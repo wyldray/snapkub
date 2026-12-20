@@ -187,6 +187,11 @@ impl Places {
         self.app_folder.join(PROGRAM)
     }
 
+    /// Where the app keeps what people chose.
+    pub fn settings_file(&self) -> PathBuf {
+        self.settings.join(settings_store::FILE_NAMES[0])
+    }
+
     fn licences(&self) -> PathBuf {
         self.app_folder.join(LICENCES)
     }

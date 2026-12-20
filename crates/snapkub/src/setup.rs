@@ -15,14 +15,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use application::ports::{PortError, ScreenSource};
+use application::{
+    change_settings::give_print_screen_back,
+    ports::{PortError, ScreenSource, SettingsStore, SnippingToolSwitch},
+};
 use platform::{
     event_loop::{self, Next},
     host,
     install::{self, Places, Problem, Release, Removal, Wishes},
     instance::OnlyOne,
     preferences::Preferences,
+    settings_store::JsonFile,
     shell,
+    snipping_tool::PrintScreenSwitch,
 };
 use ui::{
     painter::Workshop,
@@ -290,11 +295,7 @@ impl SetupWindow {
         let act = move || {
             let _ = send.send(match errand {
                 Errand::Install => put_in(&places, wishes),
-                Errand::Uninstall => match install::uninstall(&places, forgets) {
-                    Ok(Removal::Done) => Outcome::Removed,
-                    Ok(Removal::AfterExit) => Outcome::HandedOver,
-                    Err(problem) => Outcome::Failed(problem),
-                },
+                Errand::Uninstall => take_away(&places, forgets, &PrintScreenSwitch::of_windows()),
                 Errand::Finish { forgets } => install::finish_uninstall(&places, forgets)
                     .map_or_else(Outcome::Failed, |()| Outcome::Removed),
             });
@@ -400,6 +401,28 @@ fn put_in(places: &Places, wishes: Wishes) -> Outcome {
     };
     install::install(places, &from, &release, wishes)
         .map_or_else(Outcome::Failed, Outcome::Installed)
+}
+
+/// Takes the app away. If it had taken Print Screen from Snipping Tool, that goes back too.
+fn take_away(places: &Places, forgets: bool, snipping_tool: &dyn SnippingToolSwitch) -> Outcome {
+    let kept = JsonFile::new(places.settings_file());
+    // Read first, because the settings may go along.
+    let mut settings = kept.load();
+    let removal = match install::uninstall(places, forgets) {
+        Ok(removal) => removal,
+        Err(problem) => return Outcome::Failed(problem),
+    };
+    if settings.took_print_screen {
+        give_print_screen_back(&mut settings, snipping_tool);
+        if !forgets {
+            // Without this the next installation only offers to take the key again.
+            let _ = kept.save(&settings);
+        }
+    }
+    match removal {
+        Removal::Done => Outcome::Removed,
+        Removal::AfterExit => Outcome::HandedOver,
+    }
 }
 
 /// How the version that is installed compares with this one.

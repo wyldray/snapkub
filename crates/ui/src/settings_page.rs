@@ -24,7 +24,8 @@ use crate::{
 pub enum SettingsCommand {
     Close,
     ChangeKey,
-    OpenWindowsSettings,
+    /// The key of Snipping Tool starts a capture here from now on.
+    TakeKey,
     ToggleAutostart,
     Capture,
 }
@@ -38,12 +39,16 @@ pub enum KeyState {
     Refused(HotkeyError),
     /// Another program holds this key.
     Taken(Hotkey),
+    /// Windows is letting go of the key.
+    Coming,
+    /// Windows has let go, and the key works.
+    Came,
 }
 
 pub struct SettingsPage {
     pub hotkey: Hotkey,
     pub key_state: KeyState,
-    /// Windows gives the key to Snipping Tool.
+    /// Windows gives the key that people want to Snipping Tool.
     pub snipping_tool: bool,
     pub autostart: Switch,
     pub welcome: bool,
@@ -180,7 +185,12 @@ impl SettingsPage {
 
     fn hint(&self) -> (Cow<'static, str>, bool) {
         let (words, loud) = match self.key_state {
+            KeyState::Taken(key) if self.snipping_tool => {
+                return (words::key_not_yet(&key.to_string()).into(), true);
+            }
             KeyState::Taken(key) => return (words::key_taken(&key.to_string()).into(), true),
+            KeyState::Coming => (words::KEY_COMES, false),
+            KeyState::Came => (words::KEY_CAME, false),
             KeyState::Resting => (words::KEY_HINT, false),
             KeyState::Listening | KeyState::Refused(HotkeyError::UnknownKey) => {
                 (words::KEY_CANCEL, false)
@@ -208,7 +218,7 @@ impl View for SettingsPage {
         if self.snipping_tool {
             let [r, _] = Self::lines_of(self.snipping_tool_row());
             all.push(Control::plain(
-                C::OpenWindowsSettings,
+                C::TakeKey,
                 DipRect::new(r.right() - 178.0, r.centre().y - 22.0, 178.0, 44.0),
             ));
         }
@@ -307,16 +317,10 @@ impl View for SettingsPage {
                 p.icon(icons::CLOSE, icons::VIEW, icon, icons::STROKE, theme.ink);
             }
             SettingsCommand::ChangeKey => self.paint_key(c.place, p),
-            SettingsCommand::OpenWindowsSettings => {
+            SettingsCommand::TakeKey => {
                 p.outline(c.place.inset(0.75), c.radius - 0.75, 1.5, theme.ink);
-                let style = Type::regular(15.0);
-                p.text(
-                    words::OPEN_WINDOWS,
-                    c.place,
-                    style,
-                    Align::Centre,
-                    theme.ink,
-                );
+                let style = Type::medium(15.0);
+                p.text(words::TAKE_KEY, c.place, style, Align::Centre, theme.ink);
             }
             SettingsCommand::ToggleAutostart => {
                 let track = DipRect::new(c.place.x + 6.0, c.place.y + 6.0, 64.0, 32.0);
@@ -338,7 +342,7 @@ impl View for SettingsPage {
             SettingsCommand::Close => Spoken::new(words::CLOSE),
             SettingsCommand::ChangeKey if self.is_listening() => Spoken::new(words::KEY_LISTEN),
             SettingsCommand::ChangeKey => Spoken::new(&words::change_key(&self.hotkey.to_string())),
-            SettingsCommand::OpenWindowsSettings => Spoken::new(words::OPEN_WINDOWS),
+            SettingsCommand::TakeKey => Spoken::new(words::TAKE_KEY),
             SettingsCommand::ToggleAutostart => {
                 Spoken::new(words::AUTOSTART).role(Role::Switch(self.autostart.is_on()))
             }
@@ -370,10 +374,12 @@ impl View for SettingsPage {
         notes
     }
 
-    /// People who pressed a key that cannot be used have to hear that.
+    /// People who pressed a key that cannot be used have to hear that, and also when a key they
+    /// waited for has come.
     fn news(&self) -> Vec<String> {
         let (words, is_problem) = self.hint();
-        is_problem.then(|| words.into_owned()).into_iter().collect()
+        let is_news = is_problem || self.key_state == KeyState::Came;
+        is_news.then(|| words.into_owned()).into_iter().collect()
     }
 }
 
@@ -461,8 +467,15 @@ mod tests {
         assert!(wide(words::WHERE, HINT_STYLE) <= row);
         let switch = left(SettingsCommand::ToggleAutostart);
         assert!(wide(words::AUTOSTART_HINT, HINT_STYLE) <= switch);
-        let button = left(SettingsCommand::OpenWindowsSettings);
+        let button = left(SettingsCommand::TakeKey);
         assert!(wide(words::SNIPPING_TOOL, Type::regular(15.0)) <= button);
+        assert!(wide(words::TAKE_KEY, Type::medium(15.0)) <= 178.0 - 20.0);
+        let name = wide(words::KEY, Type::medium(17.0));
+        let longest = words::key_taken("Ctrl + Alt + Shift + PrtScn");
+        for hint in [&longest, &words::key_not_yet("PrtScn")] {
+            let both = name + 12.0 + wide(hint, Type::regular(15.0));
+            assert!(both <= row - 2.0 * INDENT, "{hint}");
+        }
     }
 
     #[test]
@@ -490,6 +503,8 @@ mod tests {
             KeyState::Refused(HotkeyError::NeedsModifier),
             KeyState::Refused(HotkeyError::UsedEverywhere),
             KeyState::Taken(Hotkey::PRINT_SCREEN),
+            KeyState::Coming,
+            KeyState::Came,
         ];
         for key_state in states {
             for (welcome, snipping_tool, is_on) in [
@@ -519,20 +534,16 @@ mod tests {
                 assert!(said.contains(&key.as_str()), "{state}");
                 let (hint, is_problem) = page.hint();
                 assert!(said.contains(&&*hint), "{state}");
-                // A key that cannot be used is told at once.
+                // A key that cannot be used is told at once, and so is one that came at last.
                 assert_eq!(
                     page.news().contains(&hint.into_owned()),
-                    is_problem,
+                    is_problem || key_state == KeyState::Came,
                     "{state}"
                 );
                 assert_eq!(said.contains(&words::FIRST_TITLE), welcome, "{state}");
                 assert_eq!(said.contains(&words::TRY), welcome, "{state}");
                 assert_eq!(said.contains(&words::CAPTURE), !welcome, "{state}");
-                assert_eq!(
-                    said.contains(&words::OPEN_WINDOWS),
-                    snipping_tool,
-                    "{state}"
-                );
+                assert_eq!(said.contains(&words::TAKE_KEY), snipping_tool, "{state}");
                 assert_eq!(
                     said.contains(&words::SNIPPING_TOOL),
                     snipping_tool,

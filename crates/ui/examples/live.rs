@@ -368,7 +368,7 @@ fn panels(kit: &Kit, screens: &[Screen], dir: &Path) {
         };
         let page = SettingsPage {
             hotkey: Default::default(),
-            key_state: KeyState::Resting,
+            key_state: KeyState::Taken(Default::default()),
             snipping_tool: true,
             autostart: ui::switch::Switch::new(true),
             welcome: false,

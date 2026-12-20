@@ -511,7 +511,11 @@ fn main() {
     };
     let page = |snipping_tool, welcome| SettingsPage {
         hotkey: Hotkey::PRINT_SCREEN,
-        key_state: KeyState::Resting,
+        key_state: if snipping_tool {
+            KeyState::Taken(Hotkey::PRINT_SCREEN)
+        } else {
+            KeyState::Resting
+        },
         snipping_tool,
         autostart: Switch::new(welcome),
         welcome,
@@ -564,6 +568,9 @@ fn main() {
     let mut taken = page(false, false);
     taken.key_state = KeyState::Taken("Ctrl + Alt + Shift + ScrLk".parse().unwrap());
     shot(&studio, dir, "settings-taken", &taken, false, 144, rest);
+    let mut came = page(false, false);
+    came.key_state = KeyState::Came;
+    shot(&studio, dir, "settings-came", &came, false, 144, rest);
     shot(&studio, dir, "menu-touched", &menu, false, 144, busy);
     shot(&studio, dir, "welcome", &page(true, true), false, 120, rest);
     let low = SettingsPage {

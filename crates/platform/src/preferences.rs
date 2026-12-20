@@ -53,14 +53,6 @@ impl Preferences {
     }
 }
 
-/// Whether Windows keeps the Print Screen key for Snipping Tool. Missing means it does.
-pub fn print_screen_opens_snipping_tool() -> bool {
-    dword(
-        w!(r"Control Panel\Keyboard"),
-        w!("PrintScreenKeyForSnippingEnabled"),
-    ) != Some(0)
-}
-
 fn windows_are_dark() -> bool {
     // SAFETY: takes a number and gives one back.
     let colour = unsafe { GetSysColor(COLOR_WINDOW) };

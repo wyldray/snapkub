@@ -255,8 +255,15 @@ pub trait Autostart {
     fn set(&self, on: bool) -> Result<(), PortError>;
 }
 
+/// Whether Windows opens Snipping Tool with the Print Screen key.
+pub trait SnippingToolSwitch {
+    fn is_on(&self) -> bool;
+    fn set(&self, on: bool) -> Result<(), PortError>;
+}
+
 pub trait HotkeyRegistrar {
-    /// Replaces the key in use. On an error the old one is gone as well.
+    /// Replaces the key in use. On an error the old one is gone as well. A key that Windows goes on
+    /// giving to another program is an error too.
     fn register(&self, hotkey: Hotkey) -> Result<(), PortError>;
 }
 

@@ -45,8 +45,10 @@ pub mod settings {
     pub const KEY_TAKEN: &str = "แอปอื่นใช้ปุ่มนี้อยู่ ลองปุ่มอื่น";
     pub const KEY_NEEDS_MORE: &str = "ปุ่มนี้ต้องกดคู่กับ Ctrl หรือ Alt";
     pub const SNIPPING_TOOL: &str = "Snipping Tool ใช้ปุ่มนี้อยู่";
-    pub const OPEN_WINDOWS: &str = "เปิดตั้งค่า Windows";
-    pub const SNIPPING_TOOL_HINT: &str = "กดแล้วปิดสวิตช์ที่มีคำว่า Print Screen ในหน้าที่เปิดขึ้นมา";
+    pub const TAKE_KEY: &str = "ให้ SnapKub ใช้แทน";
+    pub const SNIPPING_TOOL_HINT: &str = "Win + Shift + S ยังเปิด Snipping Tool ได้เหมือนเดิม";
+    pub const KEY_COMES: &str = "กำลังเปลี่ยนปุ่ม";
+    pub const KEY_CAME: &str = "แคปด้วยปุ่มนี้ได้แล้ว";
     pub const AUTOSTART: &str = "เปิดเองเมื่อเปิดเครื่อง";
     pub const AUTOSTART_HINT: &str = "ถ้าปิดไว้ ครั้งหน้าต้องเปิด SnapKub เองก่อนแคป";
     pub const CAPTURE: &str = "แคปจอ";
@@ -61,6 +63,11 @@ pub mod settings {
 
     pub fn key_taken(key: &str) -> String {
         format!("แอปอื่นใช้ {key} อยู่ ลองปุ่มอื่น")
+    }
+
+    /// The row below says who has the key and offers to change that.
+    pub fn key_not_yet(key: &str) -> String {
+        format!("ยังแคปด้วย {key} ไม่ได้")
     }
 }
 
@@ -519,6 +526,7 @@ pub mod notice {
     pub const PIN_FAILED: &str = "ปักภาพไม่ได้ ลองอีกครั้ง";
     pub const READ_FAILED: &str = "ดึงข้อความไม่ได้ ลองกดอีกครั้ง";
     pub const AUTOSTART_FAILED: &str = "ตั้งค่า \"เปิดเองเมื่อเปิดเครื่อง\" ไม่ได้ ลองอีกครั้ง";
+    pub const KEY_STAYS: &str = "เปลี่ยนให้ไม่ได้ ปิดสวิตช์ที่มีคำว่า Print Screen ในหน้าที่เปิดขึ้นมาแทน";
 
     pub fn left_out(steps: &[usize]) -> String {
         let steps: Vec<_> = steps.iter().map(usize::to_string).collect();

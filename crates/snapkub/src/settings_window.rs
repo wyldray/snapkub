@@ -3,12 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use application::ports::PortError;
+use application::ports::{PortError, SnippingToolSwitch};
 use domain::hotkey::Hotkey;
-use platform::{
-    event_loop::Next,
-    preferences::{Preferences, print_screen_opens_snipping_tool},
-};
+use platform::{event_loop::Next, preferences::Preferences, snipping_tool::PrintScreenSwitch};
 use ui::{
     panel::{Kit, Panel, PanelEvent, Stand, View},
     settings_page::{KeyState, SettingsCommand, SettingsPage},
@@ -17,14 +14,15 @@ use ui::{
 
 use crate::placing;
 
-/// How often to look whether Snipping Tool has let go of the key. Windows does not tell.
+/// How often to look whether Snipping Tool still wants the key. Windows does not tell.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wish {
     UseKey(Hotkey),
     StartWithWindows(bool),
-    OpenWindowsSettings,
+    /// Print Screen instead of Snipping Tool.
+    TakePrintScreen,
     CaptureNow,
 }
 
@@ -33,6 +31,7 @@ pub struct SettingsWindow {
     calm: bool,
     /// `false` while another program holds the key that is set.
     key_works: bool,
+    snipping_tool: PrintScreenSwitch,
     looked: Instant,
 }
 
@@ -48,10 +47,12 @@ pub struct Opening {
 impl SettingsWindow {
     pub fn open(kit: Kit, with: Opening) -> Result<Self, PortError> {
         let calm = kit.preferences.calm;
+        let snipping_tool = PrintScreenSwitch::of_windows();
+        let key_state = state_of(with.hotkey, with.key_works);
         let page = SettingsPage {
             hotkey: with.hotkey,
-            key_state: state_of(with.hotkey, with.key_works),
-            snipping_tool: snipping_tool_has(with.hotkey),
+            key_state,
+            snipping_tool: is_in_the_way(&snipping_tool, key_state),
             autostart: Switch::new(with.autostart),
             welcome: with.welcome,
             room: placing::height_room(None).unwrap_or(f32::INFINITY),
@@ -64,6 +65,7 @@ impl SettingsWindow {
             panel: Panel::open(page, kit, stand)?,
             calm,
             key_works: with.key_works,
+            snipping_tool,
             looked: Instant::now(),
         })
     }
@@ -96,16 +98,23 @@ impl SettingsWindow {
 
     pub fn show_key(&mut self, hotkey: Hotkey, works: bool) {
         self.key_works = works;
-        let page = &mut self.panel.view;
-        page.hotkey = hotkey;
-        page.snipping_tool = snipping_tool_has(hotkey);
+        self.panel.view.hotkey = hotkey;
         self.rest();
     }
 
     /// People tried `key`, and another program has it. The one that is set stays.
     pub fn show_taken(&mut self, key: Hotkey) {
-        self.panel.view.key_state = KeyState::Taken(key);
-        self.redraw();
+        self.show_state(KeyState::Taken(key));
+    }
+
+    /// Windows has been told to let go of the key.
+    pub fn show_coming(&mut self) {
+        self.show_state(KeyState::Coming);
+    }
+
+    /// Windows let go, and the key starts a capture now.
+    pub fn show_came(&mut self) {
+        self.show_state(KeyState::Came);
     }
 
     /// The other program let go of the key that is set.
@@ -141,9 +150,7 @@ impl SettingsWindow {
                 page.key_state = KeyState::Listening;
                 self.redraw();
             }
-            PanelEvent::Chosen(SettingsCommand::OpenWindowsSettings) => {
-                return Some(Wish::OpenWindowsSettings);
-            }
+            PanelEvent::Chosen(SettingsCommand::TakeKey) => return Some(Wish::TakePrintScreen),
             PanelEvent::Chosen(SettingsCommand::ToggleAutostart) => {
                 return Some(Wish::StartWithWindows(!page.autostart.is_on()));
             }
@@ -156,9 +163,13 @@ impl SettingsWindow {
 
     /// No longer listens.
     fn rest(&mut self) {
-        let page = &mut self.panel.view;
-        page.key_state = state_of(page.hotkey, self.key_works);
+        self.show_state(state_of(self.panel.view.hotkey, self.key_works));
+    }
+
+    fn show_state(&mut self, state: KeyState) {
+        self.panel.view.key_state = state;
         self.redraw();
+        self.look_at_snipping_tool();
     }
 
     /// A failed redraw leaves the last picture standing, and the panel tries again by itself.
@@ -167,7 +178,10 @@ impl SettingsWindow {
     }
 
     pub fn tick(&mut self, now: Instant) -> Next {
-        self.look_at_snipping_tool(now);
+        if now.saturating_duration_since(self.looked) >= LOOK_AGAIN {
+            self.looked = now;
+            self.look_at_snipping_tool();
+        }
         let mut next = Next::WaitFor(LOOK_AGAIN);
         if self.panel.view.autostart.step(now, self.calm) {
             next = Next::Frame;
@@ -176,12 +190,12 @@ impl SettingsWindow {
         next.sooner(self.panel.tick(now))
     }
 
-    fn look_at_snipping_tool(&mut self, now: Instant) {
-        if now.saturating_duration_since(self.looked) < LOOK_AGAIN {
+    fn look_at_snipping_tool(&mut self) {
+        // While listening the page stays as it is, so that nothing moves under the pointer.
+        if self.panel.view.is_listening() {
             return;
         }
-        self.looked = now;
-        let has = snipping_tool_has(self.panel.view.hotkey);
+        let has = is_in_the_way(&self.snipping_tool, self.panel.view.key_state);
         if has != self.panel.view.snipping_tool {
             self.panel.view.snipping_tool = has;
             self.redraw();
@@ -199,6 +213,8 @@ fn state_of(hotkey: Hotkey, works: bool) -> KeyState {
     }
 }
 
-fn snipping_tool_has(hotkey: Hotkey) -> bool {
-    hotkey == Hotkey::PRINT_SCREEN && print_screen_opens_snipping_tool()
+/// Snipping Tool has the key that people want here. Its switch alone does not say so: a key that
+/// was free once stays with us.
+fn is_in_the_way(switch: &dyn SnippingToolSwitch, state: KeyState) -> bool {
+    state == KeyState::Taken(Hotkey::PRINT_SCREEN) && switch.is_on()
 }

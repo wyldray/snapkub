@@ -108,6 +108,7 @@ fn parse(v: &Value) -> Settings {
             .filter(|n| *n <= TIPS_AT_FIRST)
             .unwrap_or(usual.tips_left),
         welcomed: flag("welcomed", usual.welcomed),
+        took_print_screen: flag("tookPrintScreen", usual.took_print_screen),
         choices: Choices {
             colour: word("colour")
                 .and_then(Swatch::from_key)
@@ -152,6 +153,7 @@ fn to_json(s: &Settings) -> Value {
         "hotkey": s.hotkey.to_string(),
         "tipsLeft": s.tips_left,
         "welcomed": s.welcomed,
+        "tookPrintScreen": s.took_print_screen,
         "colour": s.choices.colour.key(),
         "highlight": s.choices.highlight.key(),
         "textFont": s.choices.letters.font.as_ref().map(FontName::as_str),
@@ -181,6 +183,7 @@ mod tests {
             hotkey: "Ctrl + Shift + F9".parse().unwrap(),
             tips_left: 3,
             welcomed: true,
+            took_print_screen: true,
             choices: Choices {
                 colour: Swatch::Blue,
                 highlight: Swatch::Green,

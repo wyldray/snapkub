@@ -7,12 +7,13 @@ use std::{
 };
 
 use application::{
-    change_settings::{KeyChange, change_hotkey},
+    change_settings::{KeyChange, change_hotkey, take_print_screen},
     pictures::{Pictures, Tools},
     ports::{Autostart, HotkeyRegistrar, PortError, ScreenSource, SettingsStore},
 };
 use domain::{
     geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
+    hotkey::Hotkey,
     motion,
     settings::Settings,
 };
@@ -33,6 +34,7 @@ use platform::{
     set_store::SetFolder,
     settings_store::JsonFile,
     shell,
+    snipping_tool::PrintScreenSwitch,
     tray::TrayIcon,
     wheel::Mouse,
     windows_finder::Desktop,
@@ -65,6 +67,10 @@ const TRAY_ICON_SIZE: f32 = 16.0;
 /// How often to ask for the capture key while another program has it. Windows does not tell when it
 /// is free.
 const TRY_KEY_AGAIN: Duration = Duration::from_secs(2);
+/// The same for Print Screen, right after Windows was told to let go of it.
+const TRY_PRINT_SCREEN_AGAIN: Duration = Duration::from_millis(100);
+/// Windows needs a fraction of this to let go.
+const PRINT_SCREEN_COMES_IN: Duration = Duration::from_secs(4);
 /// Right after signing in Explorer may be too busy to take the icon.
 const TRY_TRAY_AGAIN: Duration = Duration::from_secs(2);
 /// After this many tries Explorer is not running. It sends word when it starts.
@@ -104,6 +110,8 @@ pub struct App {
     key_works: bool,
     /// When another program last kept us from the key.
     key_tried: Instant,
+    /// Windows lets go of Print Screen, and it is waited for until then.
+    print_screen_comes_by: Option<Instant>,
     preferences: Preferences,
 
     source: Arc<dyn ScreenSource>,
@@ -161,6 +169,7 @@ impl App {
             owes_saving: false,
             key_works,
             key_tried: Instant::now(),
+            print_screen_comes_by: None,
             preferences,
             source,
             store,
@@ -478,6 +487,9 @@ impl App {
 
     /// Without a capture key the app is of little use, and the program that has it may let go.
     fn run_key(&mut self, now: Instant) -> Next {
+        if let Some(until) = self.print_screen_comes_by {
+            return self.wait_for_print_screen(now, until);
+        }
         if self.key_works {
             return Next::Wait;
         }
@@ -496,20 +508,74 @@ impl App {
         Next::Wait
     }
 
+    /// Uses `hotkey` from now on. Says whether that worked.
+    fn change_key(&mut self, hotkey: Hotkey) -> bool {
+        let snipping_tool = PrintScreenSwitch::of_windows();
+        let change = change_hotkey(
+            &mut self.settings,
+            hotkey,
+            &self.keys,
+            &snipping_tool,
+            &self.store,
+        );
+        self.key_works = change.key_works();
+        !matches!(change, KeyChange::Taken { .. })
+    }
+
+    fn show_key(&mut self) {
+        self.bench.show_key(self.settings.hotkey.to_string());
+        if let Some(page) = &mut self.page {
+            page.show_key(self.settings.hotkey, self.key_works);
+        }
+    }
+
+    fn take_print_screen(&mut self) {
+        let snipping_tool = PrintScreenSwitch::of_windows();
+        if take_print_screen(&mut self.settings, &snipping_tool, &self.store).is_err() {
+            shell::open_keyboard_settings();
+            self.tray.tell(notice::KEY_STAYS);
+            return;
+        }
+        self.print_screen_comes_by = Some(Instant::now() + PRINT_SCREEN_COMES_IN);
+        if let Some(page) = &mut self.page {
+            page.show_coming();
+        }
+    }
+
+    fn wait_for_print_screen(&mut self, now: Instant, until: Instant) -> Next {
+        let tried = now.saturating_duration_since(self.key_tried);
+        let wait = TRY_PRINT_SCREEN_AGAIN.saturating_sub(tried);
+        if !wait.is_zero() {
+            return Next::WaitFor(wait);
+        }
+        self.key_tried = now;
+        let came = self.change_key(Hotkey::PRINT_SCREEN);
+        if !came && now < until {
+            return Next::WaitFor(TRY_PRINT_SCREEN_AGAIN);
+        }
+        self.print_screen_comes_by = None;
+        self.show_key();
+        if let Some(page) = &mut self.page {
+            if came {
+                page.show_came();
+            } else {
+                page.show_taken(Hotkey::PRINT_SCREEN);
+            }
+        }
+        Next::WaitFor(TRY_KEY_AGAIN)
+    }
+
     fn grant(&mut self, wish: Wish) {
         match wish {
             Wish::UseKey(hotkey) => {
-                let change = change_hotkey(&mut self.settings, hotkey, &self.keys, &self.store);
-                self.key_works = change.key_works();
-                let is_taken = matches!(change, KeyChange::Taken { .. });
-                self.bench.show_key(self.settings.hotkey.to_string());
-                if let Some(page) = &mut self.page {
-                    page.show_key(self.settings.hotkey, self.key_works);
-                    if is_taken {
-                        page.show_taken(hotkey);
-                    }
+                self.print_screen_comes_by = None;
+                let works = self.change_key(hotkey);
+                self.show_key();
+                if let Some(page) = self.page.as_mut().filter(|_| !works) {
+                    page.show_taken(hotkey);
                 }
             }
+            Wish::TakePrintScreen => self.take_print_screen(),
             Wish::StartWithWindows(on) => {
                 let _ = self.autostart.set(on);
                 let is_on = self.autostart.is_on();
@@ -520,7 +586,6 @@ impl App {
                     self.tray.tell(notice::AUTOSTART_FAILED);
                 }
             }
-            Wish::OpenWindowsSettings => shell::open_keyboard_settings(),
             Wish::CaptureNow => self.capture(Start::Button),
         }
     }

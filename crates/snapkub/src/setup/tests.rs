@@ -1,7 +1,7 @@
 //! Whole installations, in a folder and a registry key of their own, on a stage where nobody sees the
 //! window.
 
-use std::{fs, os::windows::fs::OpenOptionsExt, process::id};
+use std::{cell::Cell, fs, os::windows::fs::OpenOptionsExt, process::id};
 
 use application::ports::Screen;
 use domain::{
@@ -27,6 +27,19 @@ impl ScreenSource for Grey {
     fn grab(&self, place: PxRect) -> Result<Picture, PortError> {
         let count = (place.w * place.h) as usize;
         Ok(Picture::new(place.size(), vec![0xffe0_e0e0; count])?)
+    }
+}
+
+struct Moved(Cell<Option<bool>>);
+
+impl SnippingToolSwitch for Moved {
+    fn is_on(&self) -> bool {
+        self.0.get().unwrap_or_default()
+    }
+
+    fn set(&self, on: bool) -> Result<(), PortError> {
+        self.0.set(Some(on));
+        Ok(())
     }
 }
 
@@ -203,6 +216,30 @@ fn a_file_that_is_held_is_tried_again_for_a_while_and_then_people_hear_of_it() {
     drop(held);
     rig.press(SetupCommand::Go);
     rig.until(|w| w.panel.view.step == Step::Done);
+}
+
+#[test]
+fn print_screen_opens_snipping_tool_again_when_the_app_had_stopped_that() {
+    let rig = Rig::new("key");
+    let file = JsonFile::new(rig.places.settings_file());
+    let mut settings = file.load();
+    let switch = Moved(Cell::new(None));
+    file.save(&settings).unwrap();
+    assert!(matches!(
+        take_away(&rig.places, false, &switch),
+        Outcome::Removed
+    ));
+    assert_eq!(switch.0.get(), None);
+
+    for forgets in [false, true] {
+        settings.took_print_screen = true;
+        file.save(&settings).unwrap();
+        switch.0.set(None);
+        take_away(&rig.places, forgets, &switch);
+        assert_eq!(switch.0.get(), Some(true));
+        assert!(!file.load().took_print_screen);
+        assert_eq!(rig.places.settings_file().exists(), !forgets);
+    }
 }
 
 #[test]
