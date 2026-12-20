@@ -146,7 +146,7 @@ impl SettingsWindow {
             PanelEvent::Chosen(SettingsCommand::ToggleAutostart) => {
                 return Some(Wish::StartWithWindows(!page.autostart.is_on()));
             }
-            PanelEvent::Chosen(SettingsCommand::TryNow) => return Some(Wish::CaptureNow),
+            PanelEvent::Chosen(SettingsCommand::Capture) => return Some(Wish::CaptureNow),
             PanelEvent::Left if page.is_listening() => self.rest(),
             _ => {}
         }

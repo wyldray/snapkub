@@ -25,6 +25,7 @@ use domain::{
 use platform::{codec::PngCodec, dib::Dib};
 use ui::{
     card::{Card, Contents, Copied},
+    farewell::Farewell,
     long_panel::LongPanel,
     menu::Menu,
     overlay::{Take, still},
@@ -548,6 +549,9 @@ fn main() {
             rest,
         );
     }
+    let farewell = Farewell { pins: 3 };
+    shot(&studio, dir, "farewell", &farewell, false, 144, rest);
+    shot(&studio, dir, "farewell-dark", &farewell, true, 144, rest);
     setups(&studio, dir);
     overlay_shots(&studio, dir);
     cards(&studio, dir);

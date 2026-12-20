@@ -50,6 +50,7 @@ use ui::{
 use crate::{
     asks::Ask,
     bench::{Bench, Cut},
+    farewell_window::{Answer, FarewellWindow},
     long_window::{Ended, LongWindow, Part},
     placing,
     settings_window::{Opening, SettingsWindow, Wish},
@@ -84,6 +85,7 @@ pub struct App {
     menu: Option<Panel<Menu>>,
     menu_left: Option<Instant>,
     page: Option<SettingsWindow>,
+    farewell: Option<FarewellWindow>,
     bench: Bench,
     /// Last of the windows: what comes after the cut already lies on top of it.
     session: Option<Session>,
@@ -142,6 +144,7 @@ impl App {
             menu: None,
             menu_left: None,
             page: None,
+            farewell: None,
             bench: Bench::new(
                 pictures,
                 Saver::new(host.waker()),
@@ -201,6 +204,7 @@ impl App {
             .run_menu(now)
             .sooner(self.run_key(now))
             .sooner(self.run_settings(now))
+            .sooner(self.run_farewell(now))
             .sooner(self.run_bench(now))
             .sooner(self.run_capture(now))
             .sooner(self.run_long(now))
@@ -229,11 +233,12 @@ impl App {
                 self.renew_tray_icon();
                 self.menu = None;
                 self.page = None;
+                self.farewell = None;
                 self.bench.screens_changed();
             }
             HostEvent::PreferencesChanged => self.follow_windows(),
             HostEvent::OpenedAgain => self.open_settings(),
-            HostEvent::AskedToClose => self.is_quitting |= self.bench.may_quit(),
+            HostEvent::AskedToClose => self.quit(),
             HostEvent::SessionEnds => self.is_quitting = true,
             HostEvent::ClipboardTaken => self.bench.clipboard_taken(),
             HostEvent::Pasted { worked } => {
@@ -258,6 +263,11 @@ impl App {
             && page.set_preferences(now).is_err()
         {
             self.page = None;
+        }
+        if let Some(farewell) = &mut self.farewell
+            && farewell.set_preferences(now).is_err()
+        {
+            self.farewell = None;
         }
         if let Some(long) = &mut self.long {
             long.set_preferences(now);
@@ -354,7 +364,12 @@ impl App {
                 self.open_settings();
                 self.menu = None;
             }
-            MenuCommand::Quit => self.is_quitting |= self.bench.may_quit(),
+            MenuCommand::Quit => {
+                self.quit();
+                if let Some(menu) = &mut self.menu {
+                    menu.close();
+                }
+            }
             MenuCommand::Latest => {
                 let stands = self.bench.text_place();
                 let stand = placing::in_the_corner(card::SIZE, stands).map(|stand| Stand {
@@ -368,6 +383,37 @@ impl App {
                 }
             }
         }
+    }
+
+    // The end
+
+    /// Ends the app, unless people would lose something. Then they are asked first.
+    fn quit(&mut self) {
+        if !self.bench.may_quit() {
+            return;
+        }
+        let pins = self.bench.pins();
+        if let Some(farewell) = &self.farewell {
+            farewell.raise();
+        } else if pins > 0 {
+            self.farewell = FarewellWindow::open(self.kit(), pins).ok();
+        }
+        // If nobody can be asked, the app does what it was told.
+        self.is_quitting |= self.farewell.is_none();
+    }
+
+    fn run_farewell(&mut self, now: Instant) -> Next {
+        let Some(farewell) = &mut self.farewell else {
+            return Next::Wait;
+        };
+        let (answer, next) = farewell.turn(now);
+        match answer {
+            None => return next,
+            Some(Answer::Stay) => {}
+            Some(Answer::Quit) => self.is_quitting |= self.bench.may_quit(),
+        }
+        self.farewell = None;
+        Next::Frame
     }
 
     // Settings
@@ -494,6 +540,7 @@ impl App {
         // Our own windows never show up in a picture, but they would lie above the frozen screen.
         self.menu = None;
         self.page = None;
+        self.farewell = None;
         self.bench.make_room();
         let eager_hints = self.settings.tips_left > 0;
         let waker = self.host.waker();
@@ -650,7 +697,7 @@ impl App {
                     self.owes_saving = true;
                 }
                 Ask::Tell(words) => self.tray.tell(&words),
-                Ask::Quit => self.is_quitting = true,
+                Ask::Quit => self.quit(),
             }
         }
         next
@@ -663,6 +710,7 @@ impl App {
     fn tidy(&mut self, now: Instant) -> Next {
         let looking = self.menu.is_some()
             || self.page.is_some()
+            || self.farewell.is_some()
             || self.session.is_some()
             || self.long.is_some();
         if looking || !self.bench.is_resting() {

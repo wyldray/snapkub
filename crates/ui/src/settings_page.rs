@@ -26,7 +26,7 @@ pub enum SettingsCommand {
     ChangeKey,
     OpenWindowsSettings,
     ToggleAutostart,
-    TryNow,
+    Capture,
 }
 
 /// What the line next to the key says.
@@ -55,6 +55,9 @@ const TOP: f32 = 16.0;
 const HEADER: f32 = 44.0;
 const STAGE: DipRect = DipRect::new(SIDE, TOP + HEADER + 10.0, WIDTH - 2.0 * SIDE, 172.0);
 const ROW: f32 = 62.0;
+/// A row with a second line that says more.
+const TALL_ROW: f32 = 80.0;
+const HINT_STYLE: Type = Type::regular(14.0);
 const INDENT: f32 = 10.0;
 const KEY_SIZE: DipSize = DipSize { w: 260.0, h: 96.0 };
 const FIRST_ROW: f32 = STAGE.y + STAGE.h;
@@ -63,6 +66,8 @@ const NOTE_KEY: u32 = 1;
 const NOTE_SNIPPING_TOOL: u32 = 2;
 const NOTE_WHERE: u32 = 3;
 const NOTE_WELCOME: u32 = 4;
+const NOTE_SNIPPING_TOOL_HINT: u32 = 5;
+const NOTE_AUTOSTART: u32 = 6;
 const WAVES: [&str; 3] = [
     "M-20 150C70 60 150 190 240 110S380 20 450 70",
     "M-20 90C70 0 150 130 240 50S380 -40 450 10",
@@ -107,23 +112,50 @@ impl SettingsPage {
         )
     }
 
-    fn row(i: usize) -> DipRect {
-        DipRect::new(
-            SIDE + INDENT,
-            FIRST_ROW + i as f32 * ROW,
-            WIDTH - 2.0 * SIDE - INDENT,
-            ROW,
-        )
+    fn key_row() -> DipRect {
+        DipRect::new(SIDE + INDENT, FIRST_ROW, WIDTH - 2.0 * SIDE - INDENT, ROW)
+    }
+
+    fn snipping_tool_row() -> DipRect {
+        DipRect {
+            h: TALL_ROW + 10.0,
+            ..Self::key_row().offset(0.0, ROW)
+        }
     }
 
     fn autostart_row(&self) -> DipRect {
-        Self::row(1 + usize::from(self.snipping_tool))
+        let above = if self.snipping_tool {
+            Self::snipping_tool_row()
+        } else {
+            Self::key_row()
+        };
+        DipRect {
+            h: TALL_ROW,
+            ..above.offset(0.0, above.h)
+        }
+    }
+
+    /// The two lines of a tall row, one for what it is about and one that says more.
+    fn lines_of(row: DipRect) -> [DipRect; 2] {
+        // A row with a button next to its name is higher, so that the button keeps off the line.
+        let top = row.y + 4.0 + 0.6 * (row.h - TALL_ROW);
+        let name = DipRect::new(row.x, top, row.w, 44.0);
+        let more = DipRect::new(row.x, row.bottom() - 34.0, row.w, 22.0);
+        [name, more]
     }
 
     /// Where the words about the way back are, on the welcome.
     fn where_place(&self) -> DipRect {
         let r = self.autostart_row();
         DipRect::new(SIDE, r.bottom() + 62.0, WIDTH - 2.0 * SIDE, 46.0)
+    }
+
+    fn capture_words(&self) -> &'static str {
+        if self.welcome {
+            words::TRY
+        } else {
+            words::CAPTURE
+        }
     }
 
     fn hint(&self) -> (Cow<'static, str>, bool) {
@@ -144,10 +176,11 @@ impl View for SettingsPage {
     type Command = SettingsCommand;
 
     fn size(&self) -> DipSize {
-        let welcome = if self.welcome { 96.0 } else { 0.0 };
+        // The button to capture, and on the welcome the way back to this page.
+        let more = if self.welcome { 96.0 } else { 62.0 };
         DipSize {
             w: WIDTH,
-            h: self.autostart_row().bottom() + SIDE + welcome,
+            h: self.autostart_row().bottom() + SIDE + more,
         }
     }
 
@@ -155,7 +188,7 @@ impl View for SettingsPage {
         use SettingsCommand as C;
         let mut all = vec![Control::plain(C::ChangeKey, Self::key_place())];
         if self.snipping_tool {
-            let r = Self::row(1);
+            let [r, _] = Self::lines_of(Self::snipping_tool_row());
             all.push(Control::plain(
                 C::OpenWindowsSettings,
                 DipRect::new(r.right() - 178.0, r.centre().y - 22.0, 178.0, 44.0),
@@ -169,12 +202,10 @@ impl View for SettingsPage {
                 DipRect::new(r.right() - 76.0, r.centre().y - 22.0, 76.0, 44.0),
             )
         });
-        if self.welcome {
-            all.push(Control::main(
-                C::TryNow,
-                DipRect::new(SIDE, r.bottom() + 10.0, WIDTH - 2.0 * SIDE, 52.0),
-            ));
-        }
+        all.push(Control::main(
+            C::Capture,
+            DipRect::new(SIDE, r.bottom() + 10.0, WIDTH - 2.0 * SIDE, 52.0),
+        ));
         all.push(Control::plain(
             C::Close,
             DipRect::new(WIDTH - SIDE - 44.0, TOP, 44.0, HEADER),
@@ -209,7 +240,7 @@ impl View for SettingsPage {
         let header = DipRect::new(SIDE + INDENT, TOP, 340.0, HEADER);
         p.text(title, header, Type::medium(22.0), Align::Left, theme.ink);
 
-        let key = Self::row(0);
+        let key = Self::key_row();
         let right = DipRect::new(key.x, key.y, key.w - INDENT, key.h);
         p.text(words::KEY, key, Type::medium(17.0), Align::Left, theme.ink);
         let (hint, loud) = self.hint();
@@ -224,21 +255,26 @@ impl View for SettingsPage {
             );
         };
         if self.snipping_tool {
-            let r = Self::row(1);
+            let r = Self::snipping_tool_row();
             line(r);
+            let [name, more] = Self::lines_of(r);
             let style = Type::regular(15.0);
-            p.text(words::SNIPPING_TOOL, r, style, Align::Left, theme.ink);
+            p.text(words::SNIPPING_TOOL, name, style, Align::Left, theme.ink);
+            let hint = words::SNIPPING_TOOL_HINT;
+            p.text(hint, more, HINT_STYLE, Align::Left, theme.muted);
         }
         let r = self.autostart_row();
         line(r);
+        let [name, more] = Self::lines_of(r);
         let style = Type::medium(17.0);
-        p.text(words::AUTOSTART, r, style, Align::Left, theme.ink);
+        p.text(words::AUTOSTART, name, style, Align::Left, theme.ink);
+        let hint = words::AUTOSTART_HINT;
+        p.text(hint, more, HINT_STYLE, Align::Left, theme.muted);
         if self.welcome {
-            let style = Type::regular(14.0);
             p.text(
                 words::WHERE,
                 self.where_place(),
-                style,
+                HINT_STYLE,
                 Align::Centre,
                 theme.muted,
             );
@@ -267,14 +303,9 @@ impl View for SettingsPage {
                 let track = DipRect::new(c.place.x + 6.0, c.place.y + 6.0, 64.0, 32.0);
                 self.autostart.paint(track, p, theme);
             }
-            SettingsCommand::TryNow => {
-                p.text(
-                    words::TRY,
-                    c.place,
-                    Type::medium(18.0),
-                    Align::Centre,
-                    WHITE,
-                );
+            SettingsCommand::Capture => {
+                let style = Type::medium(18.0);
+                p.text(self.capture_words(), c.place, style, Align::Centre, WHITE);
             }
         }
     }
@@ -292,7 +323,7 @@ impl View for SettingsPage {
             SettingsCommand::ToggleAutostart => {
                 Spoken::new(words::AUTOSTART).role(Role::Switch(self.autostart.is_on()))
             }
-            SettingsCommand::TryNow => Spoken::new(words::TRY),
+            SettingsCommand::Capture => Spoken::new(self.capture_words()),
         }
     }
 
@@ -303,13 +334,17 @@ impl View for SettingsPage {
             let header = DipRect::new(SIDE + INDENT, TOP, 340.0, HEADER);
             notes.push(Note::new(NOTE_WELCOME, words::FIRST_TITLE, header));
         }
-        let key = Self::row(0);
+        let key = Self::key_row();
         let right = DipRect::new(key.x, key.y, key.w - INDENT, key.h);
         notes.push(Note::new(NOTE_KEY, self.hint().0, right));
         if self.snipping_tool {
-            let place = Self::row(1);
-            notes.push(Note::new(NOTE_SNIPPING_TOOL, words::SNIPPING_TOOL, place));
+            let [name, more] = Self::lines_of(Self::snipping_tool_row());
+            notes.push(Note::new(NOTE_SNIPPING_TOOL, words::SNIPPING_TOOL, name));
+            let hint = words::SNIPPING_TOOL_HINT;
+            notes.push(Note::new(NOTE_SNIPPING_TOOL_HINT, hint, more));
         }
+        let [_, more] = Self::lines_of(self.autostart_row());
+        notes.push(Note::new(NOTE_AUTOSTART, words::AUTOSTART_HINT, more));
         if self.welcome {
             notes.push(Note::new(NOTE_WHERE, words::WHERE, self.where_place()));
         }
@@ -342,7 +377,10 @@ impl SettingsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heard::{assert_named, named, names};
+    use crate::{
+        heard::{assert_named, named, names},
+        painter::Studio,
+    };
 
     fn page() -> SettingsPage {
         SettingsPage {
@@ -367,11 +405,30 @@ mod tests {
     #[test]
     fn heights_match_the_design() {
         let mut p = page();
-        assert_eq!(p.size().h, 446.0);
+        assert_eq!(p.size().h, 554.0);
         p.snipping_tool = false;
-        assert_eq!(p.size().h, 384.0);
+        assert_eq!(p.size().h, 464.0);
         p.welcome = true;
-        assert_eq!(p.size().h, 480.0);
+        assert_eq!(p.size().h, 498.0);
+    }
+
+    #[test]
+    fn what_the_rows_say_has_room_next_to_the_buttons() {
+        let studio = Studio::new().unwrap();
+        let page = page();
+        let wide = |words, style| studio.measure(words, style);
+        let left = |command| {
+            let controls = page.controls();
+            let button = controls.iter().find(|c| c.command == command);
+            button.unwrap().place.x - SIDE - INDENT - 8.0
+        };
+        let row = WIDTH - 2.0 * SIDE;
+        assert!(wide(words::SNIPPING_TOOL_HINT, HINT_STYLE) <= row - INDENT);
+        assert!(wide(words::WHERE, HINT_STYLE) <= row);
+        let switch = left(SettingsCommand::ToggleAutostart);
+        assert!(wide(words::AUTOSTART_HINT, HINT_STYLE) <= switch);
+        let button = left(SettingsCommand::OpenWindowsSettings);
+        assert!(wide(words::SNIPPING_TOOL, Type::regular(15.0)) <= button);
     }
 
     #[test]
@@ -435,6 +492,7 @@ mod tests {
                 );
                 assert_eq!(said.contains(&words::FIRST_TITLE), welcome, "{state}");
                 assert_eq!(said.contains(&words::TRY), welcome, "{state}");
+                assert_eq!(said.contains(&words::CAPTURE), !welcome, "{state}");
                 assert_eq!(
                     said.contains(&words::OPEN_WINDOWS),
                     snipping_tool,

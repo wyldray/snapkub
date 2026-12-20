@@ -108,7 +108,6 @@ impl Pins {
     }
 
     /// How many are on the screen.
-    #[cfg(test)]
     pub fn count(&self) -> usize {
         self.list.len()
     }

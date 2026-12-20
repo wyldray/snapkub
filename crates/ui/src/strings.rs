@@ -24,6 +24,17 @@ pub mod menu {
     pub const QUIT: &str = "ปิด SnapKub";
 }
 
+/// The question before the app ends while pictures are pinned.
+pub mod farewell {
+    pub const TITLE: &str = "ปิด SnapKub";
+    pub const QUIT: &str = "ปิดเลย";
+    pub const STAY: &str = "ยังไม่ปิด";
+
+    pub fn question(pins: usize) -> String {
+        format!("ถ้าปิดตอนนี้ ภาพที่ปักไว้ {pins} ภาพจะหาย")
+    }
+}
+
 pub mod settings {
     pub const TITLE: &str = "ตั้งค่า";
     pub const FIRST_TITLE: &str = "กดปุ่มนี้เพื่อแคปจอ";
@@ -35,9 +46,12 @@ pub mod settings {
     pub const KEY_NEEDS_MORE: &str = "ปุ่มนี้ต้องกดคู่กับ Ctrl หรือ Alt";
     pub const SNIPPING_TOOL: &str = "Snipping Tool ใช้ปุ่มนี้อยู่";
     pub const OPEN_WINDOWS: &str = "เปิดตั้งค่า Windows";
+    pub const SNIPPING_TOOL_HINT: &str = "กดแล้วปิดสวิตช์ที่มีคำว่า Print Screen ในหน้าที่เปิดขึ้นมา";
     pub const AUTOSTART: &str = "เปิดเองเมื่อเปิดเครื่อง";
+    pub const AUTOSTART_HINT: &str = "ถ้าปิดไว้ ครั้งหน้าต้องเปิด SnapKub เองก่อนแคป";
+    pub const CAPTURE: &str = "แคปจอ";
     pub const TRY: &str = "ลองแคปเลย";
-    pub const WHERE: &str = "เปิดหน้านี้ได้อีกจากกรรไกรข้างนาฬิกา";
+    pub const WHERE: &str = "เปิดหน้านี้ได้อีกจากกรรไกรข้างนาฬิกา ถ้าไม่เห็นให้กด ^ ก่อน";
     pub const CLOSE: &str = "ปิด (Esc)";
 
     /// The button that starts listening, with the key that is used now.

@@ -128,6 +128,11 @@ impl Bench {
         self.easel.may_quit()
     }
 
+    /// How many pinned pictures would be gone with the app.
+    pub fn pins(&self) -> usize {
+        self.pins.count()
+    }
+
     /// Where the text of a picture is shown. The next card goes next to it.
     pub fn text_place(&self) -> Option<PxRect> {
         self.texts.place()
