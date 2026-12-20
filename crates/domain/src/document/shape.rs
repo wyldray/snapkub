@@ -3,8 +3,8 @@
 
 use super::geom::{Circle, PicPoint, PicRect, distance_to_outline, distance_to_segment};
 use super::mark::{
-    ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_RADIUS, FRAME_WIDTH, HIGHLIGHTER_WIDTH,
-    PEN_WIDTH, Shape, Swatch, TEXT_SIZE, Text,
+    ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_RADIUS, FRAME_WIDTH, PEN_WIDTH, Shape,
+    Swatch, TEXT_SIZE, Text,
 };
 use super::stroke::Stroke;
 use crate::typing::hangs_on;
@@ -115,9 +115,11 @@ impl Shape {
     /// Where the defining points reach, without the width of the line. Moves are kept inside the picture by this.
     pub fn extent(&self) -> PicRect {
         match self {
-            Self::Pen { stroke, .. } | Self::Highlighter { stroke, .. } => stroke.extent(),
+            Self::Pen { stroke, .. } => stroke.extent(),
             Self::Arrow { from, to, .. } => PicRect::between(*from, *to),
-            Self::Frame { rect, .. } | Self::Cover { rect } => *rect,
+            Self::Frame { rect, .. } | Self::Highlighter { rect, .. } | Self::Cover { rect } => {
+                *rect
+            }
             Self::Text { at, .. } | Self::Step { at, .. } => PicRect::between(*at, *at),
         }
     }
@@ -138,8 +140,8 @@ impl Shape {
                 let c = badge_circle(*at, density);
                 PicRect::between(*at, *at).grow(c.radius + margin)
             }
-            Self::Cover { rect } => rect.grow(margin),
-            Self::Pen { .. } | Self::Highlighter { .. } | Self::Frame { .. } => {
+            Self::Highlighter { rect, .. } | Self::Cover { rect } => rect.grow(margin),
+            Self::Pen { .. } | Self::Frame { .. } => {
                 self.extent().grow(self.half_width(density) + margin)
             }
         }
@@ -154,13 +156,10 @@ impl Shape {
         if self.colour() != before.colour() {
             return whole;
         }
-        let (old, new) = match (before, self) {
-            (Self::Pen { stroke: old, .. }, Self::Pen { stroke: new, .. })
-            | (Self::Highlighter { stroke: old, .. }, Self::Highlighter { stroke: new, .. }) => {
-                (old.points(), new.points())
-            }
-            _ => return whole,
+        let (Self::Pen { stroke: old, .. }, Self::Pen { stroke: new, .. }) = (before, self) else {
+            return whole;
         };
+        let (old, new) = (old.points(), new.points());
         let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
         // Where the lines part, the last point they share changes from an end to a corner.
         let parting = same.saturating_sub(1);
@@ -175,9 +174,7 @@ impl Shape {
     /// Whether a point, give or take `tolerance`, is on the mark. Open spaces inside frames are not.
     pub fn is_under(&self, p: PicPoint, tolerance: f32, density: f32) -> bool {
         match self {
-            Self::Pen { stroke, .. } | Self::Highlighter { stroke, .. } => {
-                near_line(stroke, p, self.half_width(density) + tolerance)
-            }
+            Self::Pen { stroke, .. } => near_line(stroke, p, self.half_width(density) + tolerance),
             Self::Arrow { from, to, .. } => {
                 let [a, b] = arrow_head(*from, *to, density);
                 let reach = self.half_width(density) + tolerance;
@@ -188,7 +185,9 @@ impl Shape {
             Self::Frame { rect, .. } => {
                 distance_to_outline(p, *rect) <= self.half_width(density) + tolerance
             }
-            Self::Cover { rect } => rect.grow(tolerance).contains(p),
+            Self::Highlighter { rect, .. } | Self::Cover { rect } => {
+                rect.grow(tolerance).contains(p)
+            }
             Self::Step { at, .. } => p.distance(*at) <= BADGE_RADIUS * density + tolerance,
             Self::Text { at, text, .. } => text_box(*at, text, &SNUG_FIT, density)
                 .grow(tolerance)
@@ -200,14 +199,14 @@ impl Shape {
     pub(super) fn translated(&self, dx: f32, dy: f32) -> Self {
         let mut shape = self.clone();
         match &mut shape {
-            Self::Pen { stroke, .. } | Self::Highlighter { stroke, .. } => {
+            Self::Pen { stroke, .. } => {
                 *stroke = stroke.mapped(|p| p.offset(dx, dy));
             }
             Self::Arrow { from, to, .. } => {
                 *from = from.offset(dx, dy);
                 *to = to.offset(dx, dy);
             }
-            Self::Frame { rect, .. } | Self::Cover { rect } => {
+            Self::Frame { rect, .. } | Self::Highlighter { rect, .. } | Self::Cover { rect } => {
                 *rect = PicRect::new(
                     rect.left + dx,
                     rect.top + dy,
@@ -224,10 +223,12 @@ impl Shape {
     fn half_width(&self, density: f32) -> f32 {
         let width = match self {
             Self::Pen { .. } => PEN_WIDTH,
-            Self::Highlighter { .. } => HIGHLIGHTER_WIDTH,
             Self::Arrow { .. } => ARROW_WIDTH,
             Self::Frame { .. } => FRAME_WIDTH,
-            Self::Text { .. } | Self::Step { .. } | Self::Cover { .. } => 0.0,
+            Self::Highlighter { .. }
+            | Self::Text { .. }
+            | Self::Step { .. }
+            | Self::Cover { .. } => 0.0,
         };
         width * density / 2.0
     }
@@ -310,11 +311,10 @@ mod tests {
         };
         assert_eq!(frame.outer_bounds(1.0), PicRect::new(7.0, 7.0, 23.0, 23.0));
         let marker = Shape::Highlighter {
-            stroke: Stroke::new(&[pt(0.0, 0.0), pt(100.0, 0.0)]).unwrap(),
+            rect: PicRect::new(10.0, 10.0, 60.0, 30.0),
             colour: Swatch::Yellow,
         };
-        assert_eq!(marker.outer_bounds(1.0).top, -13.0);
-        assert_eq!(marker.outer_bounds(1.0).bottom, 13.0);
+        assert_eq!(marker.outer_bounds(2.0), PicRect::new(9.0, 9.0, 61.0, 31.0));
     }
 
     #[test]
@@ -403,12 +403,13 @@ mod tests {
         assert!(step.is_under(pt(110.0, 110.0), 0.0, 1.0));
         assert!(!step.is_under(pt(120.0, 120.0), 0.0, 1.0));
         let marker = Shape::Highlighter {
-            stroke: Stroke::new(&[pt(0.0, 0.0), pt(100.0, 0.0)]).unwrap(),
+            rect: PicRect::new(0.0, 0.0, 100.0, 24.0),
             colour: Swatch::Yellow,
         };
-        assert!(marker.is_under(pt(50.0, 11.0), 0.0, 1.0));
-        assert!(!marker.is_under(pt(50.0, 14.0), 0.0, 1.0));
-        assert!(marker.is_under(pt(50.0, 14.0), 3.0, 1.0));
+        // All of it, not only its edge.
+        assert!(marker.is_under(pt(50.0, 12.0), 0.0, 1.0));
+        assert!(!marker.is_under(pt(50.0, 26.0), 0.0, 1.0));
+        assert!(marker.is_under(pt(50.0, 26.0), 3.0, 1.0));
     }
 
     #[test]

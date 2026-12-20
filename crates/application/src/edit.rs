@@ -6,7 +6,7 @@
 
 use domain::{
     document::{
-        Document, DocumentError, Handle, History, Mark, MarkId, PicPoint, PicRect, Shape, Stroke,
+        Document, DocumentError, Handle, History, Mark, MarkId, PicPoint, PicRect, Shape,
         StrokeBuilder, Swatch, Text,
     },
     picture::Picture,
@@ -67,8 +67,8 @@ enum Grip {
         before: Document,
         /// Where the press was.
         from: PicPoint,
-        /// What the pen and the highlighter have drawn. Every other tool only needs `from` and where the
-        /// pointer is now, so it collects nothing.
+        /// What the pen has drawn. Every other tool only needs `from` and where the pointer is now, so it
+        /// collects nothing.
         line: Option<StrokeBuilder>,
     },
     Holding {
@@ -235,7 +235,8 @@ impl Editing {
     fn holds(&self, shape: &Shape) -> bool {
         matches!(
             (self.tool, shape),
-            (Tool::Arrow, Shape::Arrow { .. })
+            (Tool::Highlighter, Shape::Highlighter { .. })
+                | (Tool::Arrow, Shape::Arrow { .. })
                 | (Tool::Frame, Shape::Frame { .. })
                 | (Tool::Text, Shape::Text { .. })
                 | (Tool::Step, Shape::Step { .. })
@@ -280,8 +281,7 @@ impl Editing {
             Tool::Pen | Tool::Highlighter | Tool::Arrow | Tool::Frame | Tool::Cover => {
                 self.history.begin_drag();
                 let before = self.document().clone();
-                let by_hand = matches!(self.tool, Tool::Pen | Tool::Highlighter);
-                let line = by_hand.then(|| {
+                let line = (self.tool == Tool::Pen).then(|| {
                     let mut line = before.stroke_builder();
                     line.push(at);
                     line
@@ -297,7 +297,7 @@ impl Editing {
     }
 
     /// The pointer moved with the button down. `constrain` is Shift: arrows turn in steps of 45
-    /// degrees and frames are square.
+    /// degrees and boxes are square.
     pub fn drag(&mut self, at: PicPoint, constrain: bool) {
         let (tool, colour) = (self.tool, self.colour);
         let next = match &mut self.grip {
@@ -492,8 +492,8 @@ impl Editing {
     }
 }
 
-/// The mark that a drag makes, or `None` while there is nothing to see. `line` is what the pen and the
-/// highlighter have drawn so far; the other tools only look at where the drag began and where it is.
+/// The mark that a drag makes, or `None` while there is nothing to see. `line` is what the pen has drawn so
+/// far; the other tools only look at where the drag began and where it is.
 fn drawn(
     document: &Document,
     tool: Tool,
@@ -509,16 +509,14 @@ fn drawn(
             colour,
         },
         Tool::Highlighter => Shape::Highlighter {
-            // With Shift the highlighter draws a level line, as along a line of text.
-            stroke: if constrain {
-                Stroke::new(&[from, PicPoint::new(to.x, from.y)])?
-            } else {
-                line?.stroke()?
-            },
+            rect: document.box_from_drag(from, to, constrain),
             colour,
         },
         Tool::Arrow => document.arrow_from_drag(from, to, colour, constrain),
-        Tool::Frame => document.frame_from_drag(from, to, colour, constrain),
+        Tool::Frame => Shape::Frame {
+            rect: document.box_from_drag(from, to, constrain),
+            colour,
+        },
         Tool::Cover => Shape::Cover {
             rect: PicRect::between(from, to),
         },
@@ -865,25 +863,46 @@ mod tests {
     }
 
     #[test]
-    fn shift_levels_the_highlighter() {
+    fn a_highlight_is_a_box_that_can_be_carried_pulled_and_taken_back() {
         let mut e = editing();
         e.take(Tool::Highlighter);
+        let highlight = |e: &Editing| match shapes(e)[..] {
+            [Shape::Highlighter { rect, .. }] => rect,
+            _ => PicRect::default(),
+        };
+        drag(&mut e, pt(100.0, 70.0), pt(10.0, 50.0));
+        assert_eq!(highlight(&e), PicRect::new(10.0, 50.0, 100.0, 70.0));
+        // By its middle, then by a corner.
+        drag(&mut e, pt(55.0, 60.0), pt(65.0, 80.0));
+        assert_eq!(highlight(&e), PicRect::new(20.0, 70.0, 110.0, 90.0));
+        drag(&mut e, pt(110.0, 90.0), pt(150.0, 120.0));
+        assert_eq!(highlight(&e), PicRect::new(20.0, 70.0, 150.0, 120.0));
+        assert!(e.undo() && e.undo());
+        assert_eq!(highlight(&e), PicRect::new(10.0, 50.0, 100.0, 70.0));
+        // Other tools draw over it.
+        e.take(Tool::Frame);
+        assert_eq!(e.under(pt(55.0, 60.0), REACH), Under::Ground);
+    }
+
+    #[test]
+    fn a_highlight_without_height_is_nothing_and_shift_makes_it_square() {
+        let mut e = editing();
+        e.take(Tool::Highlighter);
+        drag(&mut e, pt(10.0, 50.0), pt(200.0, 50.0));
+        assert!(shapes(&e).is_empty() && !e.can_undo());
         e.press(pt(10.0, 50.0), REACH);
-        e.drag(pt(100.0, 70.0), true);
+        e.drag(pt(60.0, 70.0), true);
         e.release();
-        let level = [pt(10.0, 50.0), pt(100.0, 50.0)];
         assert!(matches!(
-            &shapes(&e)[0],
-            Shape::Highlighter { stroke, .. } if stroke.points() == level
+            shapes(&e)[..],
+            [Shape::Highlighter { rect, .. }] if rect == PicRect::new(10.0, 50.0, 60.0, 100.0)
         ));
     }
 
     /// The points of the pen line that was drawn last.
     fn pen_points(e: &Editing) -> Vec<PicPoint> {
         match shapes(e).last() {
-            Some(Shape::Pen { stroke, .. } | Shape::Highlighter { stroke, .. }) => {
-                stroke.points().to_vec()
-            }
+            Some(Shape::Pen { stroke, .. }) => stroke.points().to_vec(),
             _ => Vec::new(),
         }
     }
@@ -951,10 +970,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_pen_and_the_highlighter_collect_the_points_of_a_drag() {
+    fn only_the_pen_collects_the_points_of_a_drag() {
         for (tool, collects) in [
             (Tool::Pen, true),
-            (Tool::Highlighter, true),
+            (Tool::Highlighter, false),
             (Tool::Arrow, false),
             (Tool::Frame, false),
             (Tool::Cover, false),
@@ -972,20 +991,5 @@ mod tests {
             e.release();
             assert_eq!(e.document().marks().len(), 1, "{tool:?}");
         }
-    }
-
-    #[test]
-    fn shift_can_come_and_go_in_the_middle_of_a_highlighter_line() {
-        let mut e = editing();
-        e.take(Tool::Highlighter);
-        e.press(pt(10.0, 50.0), REACH);
-        e.drag(pt(50.0, 60.0), false);
-        e.drag(pt(100.0, 70.0), true);
-        assert_eq!(pen_points(&e), [pt(10.0, 50.0), pt(100.0, 50.0)]);
-        e.drag(pt(120.0, 80.0), false);
-        e.release();
-        let line = pen_points(&e);
-        assert!(line.len() >= 3, "{line:?}");
-        assert_eq!(line.last(), Some(&pt(120.0, 80.0)));
     }
 }

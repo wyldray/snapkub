@@ -5,8 +5,8 @@ use application::ports::PortError;
 use domain::{
     document::{
         ARROW_WIDTH, BACKGROUND_CORNER, BADGE_FONT_SIZE, Document, FRAME_WIDTH, HIGHLIGHTER_ALPHA,
-        HIGHLIGHTER_WIDTH, Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch,
-        TEXT_LINE_HEIGHT, TEXT_SIZE, Text, arrow_head, badge_circle,
+        Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch, TEXT_LINE_HEIGHT,
+        TEXT_SIZE, Text, arrow_head, badge_circle,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, checked_area},
@@ -14,7 +14,7 @@ use domain::{
 use platform::dib::Dib;
 
 use crate::{
-    painter::{Align, Ends, Painter, Studio, Type},
+    painter::{Align, Painter, Studio, Type},
     surface::{Surface, over},
     theme::Colour,
 };
@@ -46,19 +46,11 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
     let density = document.density();
     match &mark.shape {
         Shape::Pen { stroke, colour: c } => {
-            p.line(
-                &points(stroke),
-                PEN_WIDTH * density,
-                Ends::Round,
-                colour(*c),
-            );
+            p.line(&points(stroke), PEN_WIDTH * density, colour(*c));
         }
-        Shape::Highlighter { stroke, colour: c } => p.line(
-            &points(stroke),
-            HIGHLIGHTER_WIDTH * density,
-            Ends::Flat,
-            colour(*c).alpha(HIGHLIGHTER_ALPHA),
-        ),
+        Shape::Highlighter { rect, colour: c } => {
+            p.fill(dip_rect(*rect), 0.0, colour(*c).alpha(HIGHLIGHTER_ALPHA));
+        }
         Shape::Arrow {
             from,
             to,
@@ -66,8 +58,8 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
         } => {
             let [a, b] = arrow_head(*from, *to, density);
             let width = ARROW_WIDTH * density;
-            p.line(&[dip(*from), dip(*to)], width, Ends::Round, colour(*c));
-            p.line(&[dip(a), dip(*to), dip(b)], width, Ends::Round, colour(*c));
+            p.line(&[dip(*from), dip(*to)], width, colour(*c));
+            p.line(&[dip(a), dip(*to), dip(b)], width, colour(*c));
         }
         Shape::Frame { rect, colour: c } => {
             p.outline(dip_rect(*rect), 0.0, FRAME_WIDTH * density, colour(*c));
@@ -339,14 +331,13 @@ mod tests {
     fn nothing_under_a_cover_leaves_the_editor() {
         let studio = Studio::new().unwrap();
         let picture = noise(1300, 60);
-        // Across the border of two pieces, off the pixel grid, with a see-through line on top.
+        // Across the border of two pieces, off the pixel grid, with a see-through box on top.
         let rect = PicRect::new(1000.4, 10.6, 1050.2, 40.1);
         let mut document = with(&Document::new(picture.clone()), Shape::Cover { rect });
-        let stroke = Stroke::new(&[pt(900.0, 25.0), pt(1200.0, 25.0)]).unwrap();
         document = with(
             &document,
             Shape::Highlighter {
-                stroke,
+                rect: PicRect::new(900.0, 13.0, 1200.0, 37.0),
                 colour: Swatch::White,
             },
         );
@@ -397,11 +388,10 @@ mod tests {
         let studio = Studio::new().unwrap();
         let size = PxSize::new(2100, 1060);
         let grey = Picture::new(size, vec![0xFF80_8080; 2100 * 1060]).unwrap();
-        let stroke = Stroke::new(&[pt(900.0, 1024.0), pt(1200.0, 1024.0)]).unwrap();
         let document = with(
             &Document::new(grey),
             Shape::Highlighter {
-                stroke,
+                rect: PicRect::new(900.0, 1012.0, 1200.0, 1036.0),
                 colour: Swatch::Yellow,
             },
         );

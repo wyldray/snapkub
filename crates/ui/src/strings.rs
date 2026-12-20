@@ -153,7 +153,7 @@ pub mod editor {
 
     /// Name with its key, and what to do with it.
     pub const PEN: [&str; 2] = ["ปากกา (P)", "ลากเพื่อวาด"];
-    pub const HIGHLIGHTER: [&str; 2] = ["ไฮไลต์ (H)", "ลากทับส่วนที่อยากเน้น"];
+    pub const HIGHLIGHTER: [&str; 2] = ["ไฮไลต์ (H)", "ลากคลุมส่วนที่อยากเน้น"];
     pub const ARROW: [&str; 2] = ["ลูกศร (A)", "ลากไปหาจุดที่อยากชี้"];
     pub const FRAME: [&str; 2] = ["กรอบ (R)", "ลากล้อมส่วนที่อยากให้มอง"];
     pub const TEXT: [&str; 2] = ["ข้อความ (T)", "คลิกบนภาพแล้วพิมพ์ได้เลย"];

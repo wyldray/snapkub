@@ -97,7 +97,6 @@ pub struct Studio {
     factory: ID2D1Factory,
     target: ID2D1DCRenderTarget,
     round: ID2D1StrokeStyle,
-    flat: ID2D1StrokeStyle,
     write: IDWriteFactory5,
     fonts: IDWriteFontCollection1,
     formats: RefCell<Vec<(Type, IDWriteTextFormat)>>,
@@ -125,13 +124,6 @@ impl Workshop {
     pub fn close(&self) {
         self.0.take();
     }
-}
-
-/// How a line ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ends {
-    Round,
-    Flat,
 }
 
 /// Draws in design units on one bitmap.
@@ -166,11 +158,6 @@ impl Studio {
             lineJoin: D2D1_LINE_JOIN_ROUND,
             ..Default::default()
         };
-        let flat = D2D1_STROKE_STYLE_PROPERTIES {
-            startCap: D2D1_CAP_STYLE_FLAT,
-            endCap: D2D1_CAP_STYLE_FLAT,
-            ..round
-        };
         // SAFETY: ordinary COM calls on live objects. The font data is part of the program, so it
         // is valid for as long as anything can read it; DirectWrite also takes its own copy.
         unsafe {
@@ -192,7 +179,6 @@ impl Studio {
             Ok(Self {
                 target: factory.CreateDCRenderTarget(&properties)?,
                 round: factory.CreateStrokeStyle(&round, None)?,
-                flat: factory.CreateStrokeStyle(&flat, None)?,
                 factory,
                 write,
                 fonts,
@@ -511,7 +497,7 @@ impl Painter<'_> {
     }
 
     /// A line through all of `points`. Where it crosses itself it is no darker.
-    pub fn line(&self, points: &[DipPoint], width: f32, ends: Ends, colour: Colour) {
+    pub fn line(&self, points: &[DipPoint], width: f32, colour: Colour) {
         let steps: Vec<Step> = points
             .iter()
             .enumerate()
@@ -520,10 +506,7 @@ impl Painter<'_> {
                 _ => Step::Line(p.x, p.y),
             })
             .collect();
-        let style = match ends {
-            Ends::Round => &self.studio.round,
-            Ends::Flat => &self.studio.flat,
-        };
+        let style = &self.studio.round;
         if let (Some(b), Ok(path)) = (self.brush(colour), self.studio.path(&steps)) {
             // SAFETY: as in `fill`.
             unsafe { self.studio.target.DrawGeometry(&path, &b, width, style) };

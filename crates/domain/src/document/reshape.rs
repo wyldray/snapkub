@@ -111,9 +111,11 @@ impl Shape {
                 Handle::End => *tip = end_for(*from, to, constrain, area),
                 _ => return None,
             },
-            Self::Frame { rect, .. } => *rect = dragged_box(*rect, handle, to, constrain, area)?,
+            Self::Frame { rect, .. } | Self::Highlighter { rect, .. } => {
+                *rect = dragged_box(*rect, handle, to, constrain, area)?;
+            }
             Self::Cover { rect } => *rect = dragged_box(*rect, handle, to, false, area)?,
-            Self::Pen { stroke, .. } | Self::Highlighter { stroke, .. } => {
+            Self::Pen { stroke, .. } => {
                 let old = stroke.extent();
                 let new = dragged_box(old, handle, to, false, area)?;
                 *stroke = stroke.mapped(|p| {

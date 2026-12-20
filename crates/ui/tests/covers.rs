@@ -46,7 +46,7 @@ impl Dice {
                 colour,
             },
             1 => Shape::Highlighter {
-                stroke: stroke()?,
+                rect: PicRect::between(from, to),
                 colour,
             },
             2 => Shape::Text {

@@ -9,8 +9,7 @@ use crate::typing::{is_unseen, is_unwanted};
 
 /// The pen, 4 px wide as the design draws it.
 pub const PEN_WIDTH: f32 = 4.0;
-/// The highlighter is a wide flat stroke, 24 px, that lets the picture show through at this strength.
-pub const HIGHLIGHTER_WIDTH: f32 = 24.0;
+/// The highlighter lets the picture show through its box at this strength.
 pub const HIGHLIGHTER_ALPHA: f32 = 0.38;
 pub const ARROW_WIDTH: f32 = 4.5;
 pub const FRAME_WIDTH: f32 = 4.0;
@@ -52,7 +51,7 @@ pub enum Shape {
         colour: Swatch,
     },
     Highlighter {
-        stroke: Stroke,
+        rect: PicRect,
         colour: Swatch,
     },
     Arrow {

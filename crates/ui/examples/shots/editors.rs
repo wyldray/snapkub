@@ -73,8 +73,8 @@ impl<'a> Desk<'a> {
             })
             .collect();
         self.drag(Tool::Pen, Swatch::Orange, &ring);
-        let line = [(40.0, 60.0), (300.0, 62.0)];
-        self.drag(Tool::Highlighter, Swatch::Yellow, &line);
+        let heading = [(26.0, 26.0), (218.0, 64.0)];
+        self.drag(Tool::Highlighter, Swatch::Yellow, &heading);
         self.drag(
             Tool::Arrow,
             Swatch::Orange,

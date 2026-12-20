@@ -22,8 +22,7 @@ pub use geom::{Circle, PicPoint, PicRect};
 pub use history::{History, MAX_UNDO_STEPS};
 pub use mark::{
     ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_FONT_SIZE, BADGE_RADIUS, FRAME_WIDTH,
-    HIGHLIGHTER_ALPHA, HIGHLIGHTER_WIDTH, MAX_TEXT_CHARS, Mark, MarkId, PEN_WIDTH, Shape, Swatch,
-    TEXT_SIZE, Text,
+    HIGHLIGHTER_ALPHA, MAX_TEXT_CHARS, Mark, MarkId, PEN_WIDTH, Shape, Swatch, TEXT_SIZE, Text,
 };
 pub use redact::COVER_ARGB;
 pub use reshape::Handle;
@@ -206,25 +205,19 @@ impl Document {
         Shape::Arrow { from, to, colour }
     }
 
-    /// A frame as dragged. With `square` (Shift) the sides are equal.
-    pub fn frame_from_drag(&self, a: PicPoint, b: PicPoint, colour: Swatch, square: bool) -> Shape {
+    /// The box of a frame or a highlight as dragged. With `square` (Shift) the sides are equal.
+    pub fn box_from_drag(&self, a: PicPoint, b: PicPoint, square: bool) -> PicRect {
         let area = self.area();
         if !a.is_finite() || !b.is_finite() {
             // Left as it is, so that adding it is refused instead of the bad number being quietly mended.
-            return Shape::Frame {
-                rect: PicRect::new(a.x, a.y, b.x, b.y),
-                colour,
-            };
+            return PicRect::new(a.x, a.y, b.x, b.y);
         }
         let b = if square {
             square_corner(area.clamp_point(a), area.clamp_point(b), area)
         } else {
             b
         };
-        Shape::Frame {
-            rect: PicRect::between(a, b),
-            colour,
-        }
+        PicRect::between(a, b)
     }
 
     /// The topmost mark under a point that is `wanted`. `tolerance` is how far off a click may be, in
@@ -423,16 +416,22 @@ impl Document {
         Ok(corners.clamp_within(self.area()))
     }
 
+    /// A box that does something to everything in it has to have an area. Without one, a cover would hide
+    /// nothing and look as if it did.
+    fn fitted_area(&self, r: PicRect) -> Result<PicRect, DocumentError> {
+        let rect = self.fitted_rect(r)?;
+        if rect.width().min(rect.height()) < MIN_DRAG {
+            return Err(DocumentError::TooSmall);
+        }
+        Ok(rect)
+    }
+
     /// The gate every mark passes on the way in: numbers are real, everything is on the picture, and
-    /// nothing is too small to be seen. A cover must have area, or it would hide nothing and say it did.
+    /// nothing is too small to be seen.
     fn fitted(&self, shape: Shape) -> Result<Shape, DocumentError> {
         let area = self.area();
         Ok(match shape {
             Shape::Pen { stroke, colour } => Shape::Pen {
-                stroke: stroke.clamped_to(area).ok_or(DocumentError::TooSmall)?,
-                colour,
-            },
-            Shape::Highlighter { stroke, colour } => Shape::Highlighter {
                 stroke: stroke.clamped_to(area).ok_or(DocumentError::TooSmall)?,
                 colour,
             },
@@ -450,13 +449,13 @@ impl Document {
                 }
                 Shape::Frame { rect, colour }
             }
-            Shape::Cover { rect } => {
-                let rect = self.fitted_rect(rect)?;
-                if rect.width().min(rect.height()) < MIN_DRAG {
-                    return Err(DocumentError::TooSmall);
-                }
-                Shape::Cover { rect }
-            }
+            Shape::Highlighter { rect, colour } => Shape::Highlighter {
+                rect: self.fitted_area(rect)?,
+                colour,
+            },
+            Shape::Cover { rect } => Shape::Cover {
+                rect: self.fitted_area(rect)?,
+            },
             Shape::Text { at, text, colour } => Shape::Text {
                 at: self.fitted_point(at)?,
                 text,
@@ -571,12 +570,10 @@ mod tests {
         Picture::new(size, pixels).unwrap()
     }
 
-    /// The points of a pen or highlighter mark; nothing for any other mark.
+    /// The points of a pen line; nothing for any other mark.
     fn stroke_points(d: &Document, id: MarkId) -> Vec<PicPoint> {
         match d.mark(id).map(|m| &m.shape) {
-            Some(Shape::Pen { stroke, .. } | Shape::Highlighter { stroke, .. }) => {
-                stroke.points().to_vec()
-            }
+            Some(Shape::Pen { stroke, .. }) => stroke.points().to_vec(),
             _ => Vec::new(),
         }
     }
@@ -646,7 +643,7 @@ mod tests {
         let shapes = [
             pen(&[pt(10.0, 10.0), pt(40.0, 30.0)]),
             Shape::Highlighter {
-                stroke: Stroke::new(&[pt(10.0, 10.0), pt(40.0, 30.0)]).unwrap(),
+                rect: PicRect::new(10.0, 10.0, 40.0, 30.0),
                 colour: Swatch::Yellow,
             },
             Shape::Arrow {
@@ -913,7 +910,10 @@ mod tests {
         );
         let arrow = d.arrow_from_drag(pt(nan, 0.0), pt(10.0, 10.0), Swatch::Blue, true);
         assert_eq!(d.with_mark(arrow).unwrap_err(), DocumentError::NotFinite);
-        let square = d.frame_from_drag(pt(0.0, 0.0), pt(nan, 10.0), Swatch::Blue, true);
+        let square = Shape::Frame {
+            rect: d.box_from_drag(pt(0.0, 0.0), pt(nan, 10.0), true),
+            colour: Swatch::Blue,
+        };
         assert_eq!(d.with_mark(square).unwrap_err(), DocumentError::NotFinite);
     }
 
@@ -945,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn shift_keeps_new_arrows_and_frames_true_even_at_the_edge() {
+    fn shift_keeps_new_arrows_and_boxes_true_even_at_the_edge() {
         let d = blank(400, 300);
         let (d, a) = add(
             &d,
@@ -953,14 +953,10 @@ mod tests {
         );
         let flat = d.mark(a).unwrap();
         assert!(matches!(flat.shape, Shape::Arrow { from, to, .. } if from.y == to.y));
-        let (d, f) = add(
-            &d,
-            d.frame_from_drag(pt(300.0, 250.0), pt(399.0, 290.0), Swatch::Orange, true),
-        );
-        let r = extent(&d, f);
-        assert_eq!(r.width(), r.height());
-        let free = d.frame_from_drag(pt(300.0, 250.0), pt(399.0, 290.0), Swatch::Orange, false);
-        assert!(matches!(free, Shape::Frame { rect, .. } if rect.width() != rect.height()));
+        let square = d.box_from_drag(pt(300.0, 250.0), pt(399.0, 290.0), true);
+        assert_eq!(square.width(), square.height());
+        let free = d.box_from_drag(pt(300.0, 250.0), pt(399.0, 290.0), false);
+        assert_ne!(free.width(), free.height());
     }
 
     #[test]
