@@ -6,6 +6,7 @@
 //! Dragging a mark: keep the document from when the drag began and ask it for the result of the whole drag
 //! each time, rather than adding up small moves.
 
+mod choices;
 mod fit;
 mod geom;
 mod history;
@@ -17,12 +18,14 @@ mod stroke;
 
 use std::sync::Arc;
 
+pub use choices::Choices;
 pub use fit::Fit;
 pub use geom::{Circle, PicPoint, PicRect};
 pub use history::{History, MAX_UNDO_STEPS};
 pub use mark::{
     ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_FONT_SIZE, BADGE_RADIUS, FRAME_WIDTH,
-    HIGHLIGHTER_ALPHA, MAX_TEXT_CHARS, Mark, MarkId, PEN_WIDTH, Shape, Swatch, TEXT_SIZE, Text,
+    FontName, HIGHLIGHTER_ALPHA, MAX_FONT_GROWTH, MAX_FONT_NAME_CHARS, MAX_TEXT_CHARS, Mark,
+    MarkId, PEN_WIDTH, Shape, Swatch, TEXT_SIZE, Text,
 };
 pub use redact::COVER_ARGB;
 pub use reshape::Handle;
@@ -333,15 +336,22 @@ impl Document {
     /// New words for a text mark. Empty text is refused: delete the mark instead.
     pub fn with_text(&self, id: MarkId, words: &str) -> Result<Self, DocumentError> {
         let (index, mark) = self.find(id)?;
-        let Shape::Text { at, colour, .. } = &mark.shape else {
+        let mut shape = mark.shape.clone();
+        let Shape::Text { text, .. } = &mut shape else {
             return Err(DocumentError::NotText);
         };
-        let text = Text::new(words).ok_or(DocumentError::EmptyText)?;
-        let shape = Shape::Text {
-            at: *at,
-            text,
-            colour: *colour,
+        *text = Text::new(words).ok_or(DocumentError::EmptyText)?;
+        self.replacing(index, shape)
+    }
+
+    /// Another font for a text mark. `None` is the app's own.
+    pub fn with_font(&self, id: MarkId, name: Option<FontName>) -> Result<Self, DocumentError> {
+        let (index, mark) = self.find(id)?;
+        let mut shape = mark.shape.clone();
+        let Shape::Text { font, .. } = &mut shape else {
+            return Err(DocumentError::NotText);
         };
+        *font = name;
         self.replacing(index, shape)
     }
 
@@ -456,10 +466,16 @@ impl Document {
             Shape::Cover { rect } => Shape::Cover {
                 rect: self.fitted_area(rect)?,
             },
-            Shape::Text { at, text, colour } => Shape::Text {
+            Shape::Text {
+                at,
+                text,
+                colour,
+                font,
+            } => Shape::Text {
                 at: self.fitted_point(at)?,
                 text,
                 colour,
+                font,
             },
             Shape::Step { at, colour } => Shape::Step {
                 at: self.fitted_point(at)?,
@@ -656,6 +672,7 @@ mod tests {
                 at: pt(10.0, 10.0),
                 text: Text::new("hi").unwrap(),
                 colour: Swatch::White,
+                font: None,
             },
             step(pt(10.0, 10.0)),
             cover(10.0, 10.0, 40.0, 30.0),
@@ -823,6 +840,7 @@ mod tests {
                 at: pt(10.0, 40.0),
                 text: Text::new("old").unwrap(),
                 colour: Swatch::Orange,
+                font: None,
             },
         );
         let d2 = d
@@ -859,6 +877,7 @@ mod tests {
                 at: pt(10.0, 40.0),
                 text: Text::new(&long).unwrap(),
                 colour: Swatch::Black,
+                font: None,
             },
         );
         assert_eq!(words(&d, t).chars().count(), MAX_TEXT_CHARS);
@@ -882,6 +901,7 @@ mod tests {
                 at: pt(nan, nan),
                 text: Text::new("x").unwrap(),
                 colour: Swatch::Blue,
+                font: None,
             },
         ] {
             assert_eq!(d.with_mark(shape).unwrap_err(), DocumentError::NotFinite);
@@ -1143,6 +1163,7 @@ mod tests {
                 at: pt(5.0, 20.0),
                 text: Text::new("account 12345").unwrap(),
                 colour: Swatch::Blue,
+                font: None,
             },
         );
         let shown = format!("{d:?}");

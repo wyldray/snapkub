@@ -4,9 +4,9 @@
 use application::ports::PortError;
 use domain::{
     document::{
-        ARROW_WIDTH, BACKGROUND_CORNER, BADGE_FONT_SIZE, Document, FRAME_WIDTH, HIGHLIGHTER_ALPHA,
-        Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch, TEXT_LINE_HEIGHT,
-        TEXT_SIZE, Text, arrow_head, badge_circle,
+        ARROW_WIDTH, BACKGROUND_CORNER, BADGE_FONT_SIZE, Document, FRAME_WIDTH, FontName,
+        HIGHLIGHTER_ALPHA, Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch,
+        TEXT_LINE_HEIGHT, TEXT_SIZE, Text, arrow_head, badge_circle,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, checked_area},
@@ -14,7 +14,8 @@ use domain::{
 use platform::dib::Dib;
 
 use crate::{
-    painter::{Align, Painter, Studio, Type},
+    fonts::Face,
+    painter::{Align, Painter, Studio, Type, Weight},
     surface::{Surface, over},
     theme::Colour,
 };
@@ -30,8 +31,19 @@ pub fn colour(swatch: Swatch) -> Colour {
     Colour::rgb(swatch.argb() & 0x00ff_ffff)
 }
 
-pub fn text_style(density: f32) -> Type {
-    Type::medium(TEXT_SIZE * density)
+/// How the words of a text look. `size` is that of our own font, which is a little stronger than
+/// usual. Others are as their makers meant them, but not smaller.
+pub fn text_style(face: Face, size: f32) -> Type {
+    let weight = if face == Face::OWN {
+        Weight::Medium
+    } else {
+        Weight::Regular
+    };
+    Type {
+        size: face.grown(size),
+        weight,
+        face,
+    }
 }
 
 /// Draws every mark, with one drawing unit for each pixel of the picture. `but` is left out, because
@@ -68,8 +80,9 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
             at,
             text,
             colour: c,
+            font,
         } => {
-            let style = text_style(density);
+            let style = text_style(p.face(font.as_ref()), TEXT_SIZE * density);
             // Whoever repaints a part of the picture counts on these bounds, so nothing may stick out.
             let bounds = dip_rect(mark.shape.outer_bounds(density));
             p.clipped(bounds, || {
@@ -128,8 +141,8 @@ const BELOW: f32 = 0.42;
 const TEXT_MARGIN: f32 = 4.0;
 
 /// Where the words of a text are, as people see them.
-pub fn words_place(p: &Painter, at: PicPoint, text: &Text, density: f32) -> PicRect {
-    let style = text_style(density);
+pub fn words_place(p: &Painter, at: PicPoint, text: &Text, face: Face, density: f32) -> PicRect {
+    let style = text_style(face, TEXT_SIZE * density);
     let lines = text.as_str().split('\n');
     let more = lines.clone().skip(1).count() as f32 * TEXT_LINE_HEIGHT * density;
     let widest = lines.map(|l| p.measure(l, style)).fold(0.0, f32::max);
@@ -143,9 +156,15 @@ pub fn words_place(p: &Painter, at: PicPoint, text: &Text, density: f32) -> PicR
 
 /// Where words that people typed at `at` go so that all of them can be seen: what is too long for the
 /// right edge moves to the left, and what is too long for the picture goes on below.
-pub fn seat(studio: &Studio, document: &Document, at: PicPoint, words: &str) -> (PicPoint, String) {
+pub fn seat(
+    studio: &Studio,
+    document: &Document,
+    at: PicPoint,
+    words: &str,
+    font: Option<&FontName>,
+) -> (PicPoint, String) {
     let density = document.density();
-    let style = text_style(density);
+    let style = text_style(studio.face(font), TEXT_SIZE * density);
     let margin = TEXT_MARGIN * density;
     let crop = document.crop();
     let room = (crop.w as f32 - 2.0 * margin).max(style.size);
@@ -425,7 +444,7 @@ mod tests {
     fn long_text_moves_and_wraps_until_all_of_it_is_seen() {
         let studio = Studio::new().unwrap();
         let document = Document::new(noise(400, 300));
-        let seat = |at, words| seat(&studio, &document, at, words);
+        let seat = |at, words| seat(&studio, &document, at, words, None);
         assert_eq!(
             seat(pt(20.0, 100.0), "สั้น"),
             (pt(20.0, 100.0), "สั้น".to_owned())
@@ -433,7 +452,7 @@ mod tests {
         // Too close to the right and the bottom.
         let (at, words) = seat(pt(390.0, 299.0), "กดปุ่มนี้");
         assert!(at.x < 350.0 && at.y < 295.0);
-        assert!(at.x + studio.measure(&words, text_style(1.0)) <= 396.5);
+        assert!(at.x + studio.measure(&words, text_style(Face::OWN, TEXT_SIZE)) <= 396.5);
         // Wider than the whole picture.
         let long = "กดปุ่มนี้แล้วรอจนกว่าหน้าจอจะเปลี่ยนเป็นสีเขียวทั้งหมดก่อนไปขั้นต่อไป";
         let (at, words) = seat(pt(200.0, 290.0), long);
@@ -456,6 +475,7 @@ mod tests {
                 at: pt(20.0, 60.0),
                 text: Text::new("กดปุ่มนี้\nแล้วรอ").unwrap(),
                 colour: Swatch::Black,
+                font: None,
             },
         );
         document = with(
@@ -490,6 +510,7 @@ mod tests {
             at,
             text: Text::new(words).unwrap(),
             colour: Swatch::Black,
+            font: None,
         }
     }
 
@@ -510,16 +531,23 @@ mod tests {
         let studio = Studio::new().unwrap();
         let density = 2.0;
         let size = PxSize::new(1200, 700);
-        for words in HARD_WORDS {
+        let fonts = [None, FontName::new("Arial"), FontName::new("Leelawadee UI")];
+        let cases = HARD_WORDS.map(|words| fonts.clone().map(|font| (words, font)));
+        for (words, font) in cases.into_iter().flatten() {
             let at = pt(200.0, 350.0);
-            let bounds = note(at, words).outer_bounds(density).pixels();
+            let style = text_style(studio.face(font.as_ref()), TEXT_SIZE * density);
+            let mut shape = note(at, words);
+            if let Shape::Text { font: slot, .. } = &mut shape {
+                *slot = font;
+            }
+            let bounds = shape.outer_bounds(density).pixels();
             let mut canvas = Dib::new(size).unwrap();
             studio
                 .paint(&mut canvas, Scale::ONE, PxPoint::default(), |p| {
                     for (line, row) in words.split('\n').zip(0u16..) {
                         let down = f32::from(row) * TEXT_LINE_HEIGHT * density;
                         let at = dip(at.offset(0.0, down));
-                        p.words(line, at, text_style(density), Align::Left, SHADOW);
+                        p.words(line, at, style, Align::Left, SHADOW);
                     }
                 })
                 .unwrap();

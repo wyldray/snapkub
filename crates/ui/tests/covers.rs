@@ -53,6 +53,7 @@ impl Dice {
                 at: from,
                 text: Text::new("ลับ secret 😀")?,
                 colour,
+                font: None,
             },
             3 => Shape::Step { at: from, colour },
             4 => Shape::Frame {

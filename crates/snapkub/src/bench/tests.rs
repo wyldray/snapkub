@@ -488,3 +488,22 @@ fn an_edit_is_copied_as_soon_as_the_other_program_lets_go_of_the_clipboard() {
     // Nobody has to hear about it.
     assert_eq!(rig.asks, [Ask::Capture]);
 }
+
+#[test]
+fn the_next_editor_begins_with_the_font_that_people_chose() {
+    let mut rig = Rig::new();
+    rig.capture_and_edit();
+    rig.choose(EditorCommand::Tool(Tool::Text));
+    rig.choose(EditorCommand::Fonts);
+    // The first one after ours.
+    rig.choose(EditorCommand::Font(2));
+    let choices = rig.editor().choices().clone();
+    assert!(choices.font.is_some());
+    assert_eq!(rig.asks, [Ask::Keep(choices.clone())]);
+    rig.actor().key(ESC);
+    rig.settle();
+    assert!(!rig.is_editing());
+    rig.capture_and_edit();
+    assert_eq!(*rig.editor().choices(), choices);
+    assert_eq!(rig.asks.len(), 1);
+}

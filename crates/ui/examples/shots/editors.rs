@@ -168,6 +168,11 @@ pub fn editors(studio: &Studio, dir: &Path) {
     shot(studio, dir, "editor-grips", &desk.editor, false, 144, rest);
     desk.write((60.0, 200.0), "", Swatch::Orange);
     shot(studio, dir, "editor-type", &desk.editor, false, 144, rest);
+    desk.editor.type_words("กดตรงนี้ก่อน", studio);
+    desk.choose(Command::Fonts);
+    for (name, dark) in [("editor-fonts", false), ("editor-fonts-dark", true)] {
+        shot(studio, dir, name, &desk.editor, dark, 144, rest);
+    }
     desk.editor.type_words("เลือกชื่อไฟล์ก่อนบันทึก", studio);
     desk.choose(Command::Colour(Swatch::White));
     shot(studio, dir, "editor-typed", &desk.editor, false, 144, rest);

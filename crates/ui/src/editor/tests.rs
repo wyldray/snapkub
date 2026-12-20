@@ -292,7 +292,10 @@ fn tools_have_keys_that_do_not_get_in_the_way() {
 fn bars_take_the_presses_that_fall_on_them() {
     let mut desk = Desk::with(Home::Clipboard, PxSize::new(2560, 1440));
     desk.tool(Tool::Pen);
-    let bar = desk.editor.scale.rect_px(desk.editor.plan.colours());
+    let bar = desk
+        .editor
+        .scale
+        .rect_px(desk.editor.plan.bar(Tray::Nothing));
     let sheet = desk.editor.sheet_place();
     let at = |x, y| (x - sheet.x, y - sheet.y);
     desk.drag(at(bar.x + 3, bar.y + 3), at(bar.x + 60, bar.y + 3));
@@ -304,6 +307,90 @@ fn bars_take_the_presses_that_fall_on_them() {
     desk.tool(Tool::Arrow);
     desk.drag((-10, 100), (100, 100));
     assert_eq!(desk.marks(), 1);
+}
+
+/// The row of the list in which this font is.
+fn row(desk: &Desk, name: &str) -> usize {
+    let list = desk.editor.fonts.as_ref().expect("the list is open");
+    let found = (0..).find(|row| match list.font(*row) {
+        Some(font) => font.is_some_and(|font| font.as_str() == name),
+        None => *row > 2_000,
+    });
+    found.unwrap_or_default()
+}
+
+fn fonts(desk: &Desk) -> Vec<Option<String>> {
+    let marks = desk.editor.document().marks().iter();
+    marks
+        .filter_map(|mark| match &mark.shape {
+            Shape::Text { font, .. } => Some(font.as_ref().map(|f| f.as_str().to_owned())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_font_is_for_the_words_being_typed_and_for_text_that_is_there() {
+    let mut desk = Desk::new(Home::Clipboard);
+    let commands = |desk: &Desk| -> Vec<_> {
+        let controls = desk.editor.controls();
+        controls.iter().map(|c| c.command).collect()
+    };
+    desk.tool(Tool::Arrow);
+    assert!(!commands(&desk).contains(&EditorCommand::Fonts));
+    desk.tool(Tool::Text);
+    assert!(commands(&desk).contains(&EditorCommand::Fonts));
+
+    desk.click((100, 100));
+    desk.write("สวัสดี");
+    desk.choose(EditorCommand::Fonts);
+    let arial = row(&desk, "Arial");
+    assert_eq!(desk.choose(EditorCommand::Font(arial)), None);
+    // The list has done its part, and people go on typing.
+    assert!(desk.editor.fonts.is_none() && desk.editor.is_writing());
+    desk.write("!");
+    desk.key(ENTER, false);
+    assert_eq!(desk.texts(), ["สวัสดี!"]);
+    assert_eq!(fonts(&desk), [Some("Arial".to_owned())]);
+
+    // Picked again, it changes in one step.
+    desk.drag((110, 95), (150, 130));
+    desk.choose(EditorCommand::Fonts);
+    desk.choose(EditorCommand::Font(1));
+    assert_eq!(fonts(&desk), [None]);
+    desk.choose(EditorCommand::Undo);
+    assert_eq!(fonts(&desk), [Some("Arial".to_owned())]);
+}
+
+#[test]
+fn the_list_of_fonts_has_the_keys_the_wheel_and_the_pointer_while_it_is_open() {
+    let mut desk = Desk::new(Home::Clipboard);
+    assert_eq!(desk.editor.turn_wheel(-1.0), Change::Nothing);
+    desk.tool(Tool::Text);
+    desk.choose(EditorCommand::Fonts);
+    assert!(desk.editor.is_typing());
+    assert_eq!(desk.editor.turn_wheel(-1.0), Change::Anything);
+    let later = Instant::now() + Duration::from_secs(1);
+    assert!(desk.editor.step(later, false, true).0);
+    assert_named(&desk.editor, "fonts");
+    // A letter is for the list: no tool is taken, and nothing is written.
+    desk.key(0x50, false);
+    desk.write("p");
+    assert_eq!(desk.editor.editing.tool(), Tool::Text);
+    assert_eq!(desk.key(ESCAPE, false), None);
+    assert!(desk.editor.fonts.is_none());
+
+    // A click beside it only closes it.
+    desk.choose(EditorCommand::Fonts);
+    desk.click((20, 20));
+    assert!(desk.editor.fonts.is_none() && !desk.editor.is_writing());
+    // So does its own button, and every other one.
+    desk.choose(EditorCommand::Fonts);
+    desk.choose(EditorCommand::Fonts);
+    assert!(desk.editor.fonts.is_none());
+    desk.choose(EditorCommand::Fonts);
+    desk.tool(Tool::Pen);
+    assert!(desk.editor.fonts.is_none());
 }
 
 #[test]

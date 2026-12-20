@@ -160,8 +160,9 @@ impl App {
             host,
         };
         app.show_tray(TRAY_TRIES);
-        app.bench.show_key(settings.hotkey.to_string());
-        if !settings.welcomed || !key_works {
+        app.bench.show_key(app.settings.hotkey.to_string());
+        app.bench.begin_with(app.settings.choices.clone());
+        if !app.settings.welcomed || !key_works {
             app.open_settings();
         }
         Ok(app)
@@ -559,6 +560,10 @@ impl App {
         for ask in asks {
             match ask {
                 Ask::Capture => self.capture(Start::Button),
+                Ask::Keep(choices) => {
+                    self.settings.choices = choices;
+                    self.owes_saving = true;
+                }
                 Ask::Tell(words) => self.tray.tell(&words),
                 Ask::Quit => self.is_quitting = true,
             }

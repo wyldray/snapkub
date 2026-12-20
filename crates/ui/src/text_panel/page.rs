@@ -13,7 +13,7 @@ use std::{
 use application::ports::{TextLine, TextReading};
 use domain::{
     geometry::{DipPoint, DipRect, PxRect},
-    motion::{self, mix},
+    motion,
     typing::{self, Line},
 };
 use platform::event_loop::Next;
@@ -21,8 +21,9 @@ use platform::event_loop::Next;
 use super::{TextCommand, Want};
 use crate::{
     inbox::KeyPress,
-    painter::{Align, Painter, Studio, Type},
+    painter::{Align, Painter, Studio, Type, shortened},
     panel::Hand,
+    scroll::Scroll,
     text_field::{Look, PAD, TextField, Wish},
     theme::{SNAP, Theme, corner},
     voice::Note,
@@ -40,8 +41,6 @@ pub const ROW: f32 = 38.0;
 /// From the top of a line down to where its letters stand.
 const BASELINE: f32 = 24.5;
 const STYLE: Type = Type::regular(16.0);
-/// No line shows more characters than this at once, so nobody has to measure the rest of it.
-const MOST_SHOWN: usize = 300;
 /// Lines for each notch of the wheel.
 const WHEEL: f32 = 3.0;
 
@@ -89,42 +88,6 @@ struct Caret {
     shows: bool,
     /// Where it was before it went up or down, so that a short line on the way does not move it.
     aim: Option<f32>,
-}
-
-/// How far down the list is scrolled.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Scroll {
-    from: f32,
-    to: f32,
-    at: f32,
-    since: Option<Instant>,
-}
-
-impl Scroll {
-    fn send(&mut self, to: f32) {
-        if to != self.to {
-            *self = Self {
-                from: self.at,
-                to,
-                at: self.at,
-                since: Some(Instant::now()),
-            };
-        }
-    }
-
-    /// Answers whether it moved. It has arrived when there is no `since` any more.
-    fn step(&mut self, now: Instant, calm: bool) -> bool {
-        let Some(since) = self.since else {
-            return false;
-        };
-        let elapsed = now.saturating_duration_since(since);
-        let t = motion::TILE_SLIDE.progress(elapsed, calm);
-        self.at = mix(self.from, self.to, t);
-        if motion::TILE_SLIDE.is_over(elapsed, calm) {
-            (self.at, self.since) = (self.to, None);
-        }
-        true
-    }
 }
 
 impl Page {
@@ -177,7 +140,7 @@ impl Page {
     pub fn set_list(&mut self, list: DipRect) {
         self.list = list;
         // What the list was scrolled to may lie behind the end of a taller one.
-        self.scroll_to(self.scroll.to);
+        self.scroll_to(self.scroll.to());
     }
 
     fn height(&self) -> f32 {
@@ -193,29 +156,29 @@ impl Page {
     }
 
     pub fn turn_wheel(&mut self, notches: f32) {
-        self.scroll_to(self.scroll.to - notches * WHEEL * ROW);
+        self.scroll_to(self.scroll.to() - notches * WHEEL * ROW);
     }
 
     /// Scrolls just far enough to show all of this line.
     fn reveal(&mut self, row: usize) {
         let top = row as f32 * ROW;
         let lowest = top + ROW - self.list.h;
-        self.scroll_to(self.scroll.to.clamp(lowest.min(top), top));
+        self.scroll_to(self.scroll.to().clamp(lowest.min(top), top));
     }
 
     fn row_place(&self, row: usize) -> DipRect {
-        let y = self.list.y + row as f32 * ROW - self.scroll.at;
+        let y = self.list.y + row as f32 * ROW - self.scroll.at();
         DipRect::new(self.list.x, y, self.list.w, ROW)
     }
 
     /// The lines of which people see at least a part.
     fn in_sight(&self) -> Range<usize> {
-        let end = ((self.scroll.at + self.list.h) / ROW).ceil() as usize;
-        (self.scroll.at / ROW) as usize..end.min(self.rows.len())
+        let end = ((self.scroll.at() + self.list.h) / ROW).ceil() as usize;
+        (self.scroll.at() / ROW) as usize..end.min(self.rows.len())
     }
 
     fn row_at(&self, at: DipPoint) -> Option<usize> {
-        let row = ((at.y - self.list.y + self.scroll.at) / ROW) as usize;
+        let row = ((at.y - self.list.y + self.scroll.at()) / ROW) as usize;
         (self.list.contains(at) && row < self.rows.len()).then_some(row)
     }
 
@@ -400,7 +363,7 @@ impl Page {
     /// Takes the caret that many lines down, or only the list while there is no caret.
     fn go_by(&mut self, by: isize, studio: &Studio) {
         let Some(caret) = &self.caret else {
-            return self.scroll_to(self.scroll.to + by as f32 * ROW);
+            return self.scroll_to(self.scroll.to() + by as f32 * ROW);
         };
         let last = self.rows.len().saturating_sub(1);
         let to = caret.row.saturating_add_signed(by).min(last);
@@ -469,7 +432,7 @@ impl Page {
     pub fn step(&mut self, now: Instant, calm: bool, is_active: bool) -> (bool, Next) {
         let mut next = Next::Wait;
         let mut changed = self.scroll.step(now, calm);
-        if self.scroll.since.is_some() {
+        if self.scroll.is_moving() {
             next = Next::Frame;
         }
         if let Some((since, _)) = self.arrival {
@@ -513,7 +476,7 @@ impl Page {
                 }
             }
         });
-        self.paint_scroll(p, theme);
+        self.scroll.paint_bar(self.list, self.height(), p, theme);
     }
 
     fn paint_row(&self, i: usize, row: &Row, p: &Painter, theme: &Theme) {
@@ -540,18 +503,6 @@ impl Page {
             p.words(&text, at, STYLE, Align::Left, theme.ink.alpha(t));
         });
     }
-
-    /// How far down the list is scrolled, right next to it.
-    fn paint_scroll(&self, p: &Painter, theme: &Theme) {
-        let (list, all) = (self.list, self.height());
-        if all <= list.h {
-            return;
-        }
-        let h = (list.h * list.h / all).max(24.0);
-        let y = list.y + (list.h - h) * self.scroll.at / self.scroll_most();
-        let bar = DipRect::new(list.right() + 6.0, y, 4.0, h);
-        p.fill(bar, 2.0, theme.ink.alpha(0.3));
-    }
 }
 
 impl Row {
@@ -563,35 +514,12 @@ impl Row {
     fn shown(&self, p: &Painter, width: f32) -> Cow<'_, str> {
         let text = self.line.text.as_str();
         let fits = self.fits.get().unwrap_or_else(|| {
-            let fits = fitting(p, text, width);
+            let fits = p.fitting(text, STYLE, width);
             self.fits.set(Some(fits));
             fits
         });
-        match text.get(..fits) {
-            Some(start) if fits < text.len() => Cow::Owned(cut_short(start)),
-            _ => Cow::Borrowed(text),
-        }
+        shortened(text, fits)
     }
-}
-
-fn cut_short(start: &str) -> String {
-    format!("{}…", start.trim_end())
-}
-
-/// How many bytes of `text` can be shown in `width`, always whole letters. Less than all of them
-/// means that "…" comes behind them.
-fn fitting(p: &Painter, text: &str, width: f32) -> usize {
-    let start = match text.char_indices().nth(MOST_SHOWN) {
-        Some((end, _)) => text.get(..end).unwrap_or_default(),
-        None if p.measure(text, STYLE) <= width => return text.len(),
-        None => text,
-    };
-    let places: Vec<usize> = typing::places(start).collect();
-    let fits = places.partition_point(|place| {
-        let start = start.get(..*place).unwrap_or_default();
-        p.measure(&cut_short(start), STYLE) <= width
-    });
-    places.get(fits.saturating_sub(1)).copied().unwrap_or(0)
 }
 
 /// The lines as if people had typed them: without signs that could fool them, and none longer than

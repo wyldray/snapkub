@@ -4,7 +4,7 @@
 use std::{rc::Rc, time::Instant};
 
 use application::{pictures::Pictures, ports::PortError, shelf::Shelf};
-use domain::{geometry::PxRect, picture_set::PictureId};
+use domain::{document::Choices, geometry::PxRect, picture_set::PictureId};
 use platform::{event_loop::Next, preferences::Preferences, save::Saver};
 use ui::{
     editor::{Done, Home, Want},
@@ -66,6 +66,8 @@ pub struct Easel {
     then: Option<Then>,
     /// The file dialog can outlive the editor it was opened from.
     saving: Option<Saving>,
+    /// How the marks in the next editor look at first.
+    choices: Choices,
 }
 
 struct Work {
@@ -91,7 +93,13 @@ impl Easel {
             work: None,
             then: None,
             saving: None,
+            choices: Choices::default(),
         }
+    }
+
+    /// Marks look like this from now on, until people choose something else.
+    pub fn begin_with(&mut self, choices: Choices) {
+        self.choices = choices;
     }
 
     pub fn is_still(&self) -> bool {
@@ -218,7 +226,8 @@ impl Easel {
         let density = pictures.dpi() as f32 / NORMAL_DPI;
         let home = order.subject.home(pictures);
         let picture = order.shelf.picture()?;
-        EditorWindow::open(self.kit.clone(), picture, density, home, Some(order.from))
+        let (kit, choices) = (self.kit.clone(), self.choices.clone());
+        EditorWindow::open(kit, picture, density, home, choices, Some(order.from))
     }
 
     /// While `is_choosing` the frozen screens lie on top, and no other editor may come up.
@@ -236,6 +245,10 @@ impl Easel {
         let Some(work) = &mut self.work else {
             return Next::Wait;
         };
+        if *work.window.choices() != self.choices {
+            self.choices = work.window.choices().clone();
+            around.asks.push(Ask::Keep(self.choices.clone()));
+        }
         if !work.window.is_asking() && !work.window.is_closing() {
             self.then = None;
         }

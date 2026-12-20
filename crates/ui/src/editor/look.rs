@@ -7,18 +7,22 @@ use application::{
     ports::PortError,
 };
 use domain::{
-    document::{BACKGROUND_CORNER, PicPoint, PicRect, Shape, Swatch},
+    document::{BACKGROUND_CORNER, FontName, PicPoint, PicRect, Shape, Swatch},
     geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
     picture::{Picture, cut},
     scaling::{magnified, scaled},
 };
 
-use super::{Bar, Done, Editor, EditorCommand, Home, plan};
+use super::{
+    Bar, Done, Editor, EditorCommand, Home, centred,
+    font_list::FontList,
+    plan::{self, Tray},
+};
 use crate::{
     face::{Drop, Stage},
     glass::Glass,
     icons,
-    painter::{Align, Painter, Type},
+    painter::{Align, OWN_FONT, Painter, Type},
     panel::{Control, Kind, View},
     sheet,
     strings::{self, editor as words, keys},
@@ -90,18 +94,27 @@ impl View for Editor {
         }));
         match self.bar() {
             Bar::Nothing => {}
-            Bar::Colours => {
+            Bar::Colours(tray) => {
                 let names = Swatch::ALL.into_iter().zip(words::COLOURS).enumerate();
                 all.extend(names.map(|(i, (colour, name))| {
                     let command = EditorCommand::Colour(colour);
-                    Control::plain(command, self.plan.colour(i)).tip(name)
+                    Control::plain(command, self.plan.colour(tray, i)).tip(name)
                 }));
+                match tray {
+                    Tray::Nothing => {}
+                    Tray::Font => {
+                        let place = self.plan.tray(tray);
+                        all.push(Control::plain(EditorCommand::Fonts, place).tip(words::FONT_TIP));
+                    }
+                }
             }
             Bar::Question => all.extend([
                 Control::plain(EditorCommand::Lose, self.plan.lose()),
                 Control::main(EditorCommand::Keep, self.plan.keep()),
             ]),
         }
+        // Last, because it lies on top.
+        all.extend(self.fonts.iter().flat_map(FontList::controls));
         all
     }
 
@@ -114,7 +127,7 @@ impl View for Editor {
     }
 
     fn is_typing(&self) -> bool {
-        self.is_writing()
+        self.is_writing() || self.fonts.is_some()
     }
 
     fn is_solid(&self) -> bool {
@@ -145,7 +158,7 @@ impl View for Editor {
         }
         let below = match self.bar() {
             Bar::Nothing => None,
-            Bar::Colours => Some(self.plan.colours()),
+            Bar::Colours(tray) => Some(self.plan.bar(tray)),
             Bar::Question => Some(self.plan.question()),
         };
         if let Some(below) = below {
@@ -163,9 +176,13 @@ impl View for Editor {
         self.paint_work(p, theme);
         self.paint_hint(p, theme);
         let style = Type::regular(15.0);
-        if self.shows_size() {
-            let place = self.plan.measure();
+        if let Some(place) = self.size_place() {
             p.text(&self.size_words(), place, style, Align::Right, theme.muted);
+        }
+        if let Bar::Colours(tray) = self.bar()
+            && tray != Tray::Nothing
+        {
+            p.fill(self.plan.tray_line(tray), 0.0, theme.line);
         }
         if self.is_asking {
             let bar = self.plan.question();
@@ -175,6 +192,9 @@ impl View for Editor {
             p.text(question, text, Type::regular(17.0), Align::Left, theme.ink);
         }
         self.paint_field(p);
+        if let Some(fonts) = &self.fonts {
+            fonts.paint(p, theme);
+        }
     }
 
     fn paint_control(&self, c: &Control<EditorCommand>, _: bool, p: &Painter, theme: &Theme) {
@@ -224,6 +244,12 @@ impl View for Editor {
             EditorCommand::Colour(colour) => {
                 self.paint_swatch(centred(c.place, SWATCH), colour, p, theme);
             }
+            EditorCommand::Fonts => self.paint_font_button(c.place, p, theme),
+            EditorCommand::Font(row) => {
+                if let Some(fonts) = &self.fonts {
+                    fonts.paint_row(row, self.choices().font.as_ref(), p, theme);
+                }
+            }
             EditorCommand::Lose => p.text(lose, c.place, save, Align::Centre, ink),
             EditorCommand::Keep => {
                 p.text(keep, c.place, Type::medium(17.0), Align::Centre, ink);
@@ -270,6 +296,14 @@ impl View for Editor {
                 let said = Spoken::new(name.copied().unwrap_or_default());
                 said.role(Role::Choice(self.editing.colour() == colour))
             }
+            EditorCommand::Fonts => {
+                Spoken::named(&words::font(self.font_name())).hint(words::FONT_TIP)
+            }
+            EditorCommand::Font(row) => {
+                let now = self.choices().font.as_ref();
+                let said = self.fonts.as_ref().map(|fonts| fonts.spoken(row, now));
+                said.unwrap_or_else(|| Spoken::named(""))
+            }
             EditorCommand::Lose => Spoken::new(lose),
             EditorCommand::Keep => Spoken::new(keep),
         }
@@ -287,12 +321,11 @@ impl View for Editor {
             // What the tool does is on the tool's button.
             let [_, hint] = self.hint();
             if hint == words::WRITING || hint == words::PICKED {
-                let [_, place] = self.plan.hint();
+                let [_, place] = self.plan.hint(self.tray());
                 notes.push(Note::new(NOTE_HINT, hint, place));
             }
         }
-        if self.shows_size() {
-            let place = self.plan.measure();
+        if let Some(place) = self.size_place() {
             notes.push(Note::new(NOTE_SIZE, self.size_words(), place));
         }
         notes
@@ -302,6 +335,9 @@ impl View for Editor {
         if self.is_asking {
             let [question, ..] = self.question();
             return vec![question.to_owned()];
+        }
+        if let Some(font) = self.fonts.as_ref().and_then(FontList::news) {
+            return vec![font.to_owned()];
         }
         match self.done {
             Some((Done::Copied, _)) => vec![words::COPIED.to_owned()],
@@ -397,9 +433,30 @@ impl Editor {
         words::size(size.w, size.h)
     }
 
-    /// In a narrow window the question needs the room.
-    fn shows_size(&self) -> bool {
-        !self.is_asking || self.plan.measure().x >= self.plan.question().right()
+    /// Where the size goes. In a narrow window the question needs the room.
+    fn size_place(&self) -> Option<DipRect> {
+        let place = self.plan.measure(self.tray())?;
+        let is_free = !self.is_asking || place.x >= self.plan.question().right();
+        is_free.then_some(place)
+    }
+
+    /// The font for the next words.
+    fn font_name(&self) -> &str {
+        let font = self.choices().font.as_ref();
+        font.map_or(OWN_FONT, FontName::as_str)
+    }
+
+    /// The name of the font, and a sign that a list opens.
+    fn paint_font_button(&self, r: DipRect, p: &Painter, theme: &Theme) {
+        const ARROW: f32 = 16.0;
+        let style = Type::regular(16.0);
+        let w = r.w - ARROW - 3.0 * 10.0;
+        let name = p.fitted(self.font_name(), style, w);
+        let place = DipRect::new(r.x + 10.0, r.y, w, r.h);
+        p.text(&name, place, style, Align::Left, theme.ink);
+        let arrow = DipRect::new(r.right() - 10.0 - ARROW, r.y, ARROW, r.h);
+        let arrow = centred(arrow, ARROW);
+        p.icon(icons::DOWN, icons::VIEW, arrow, 2.6, theme.muted);
     }
 
     /// How large the picture is now, or will be after the crop that people are drawing.
@@ -559,7 +616,9 @@ impl Editor {
         {
             let density = document.density();
             let around = match &mark.shape {
-                Shape::Text { at, text, .. } => sheet::words_place(p, *at, text, density),
+                Shape::Text { at, text, font, .. } => {
+                    sheet::words_place(p, *at, text, p.face(font.as_ref()), density)
+                }
                 other => other.outer_bounds(density),
             };
             let around = self.box_on_window(around).inset(-4.0);
@@ -602,7 +661,7 @@ impl Editor {
     }
 
     fn paint_hint(&self, p: &Painter, theme: &Theme) {
-        let [first, second] = self.plan.hint();
+        let [first, second] = self.plan.hint(self.tray());
         let [name, hint] = self.hint();
         if self.is_asking {
             return;
@@ -674,9 +733,19 @@ fn paper(p: &Painter, all: DipRect, theme: &Theme) {
     p.outline(edge, corner::WINDOW - 0.5, 1.0, theme.sheet_edge);
 }
 
-fn centred(r: DipRect, side: f32) -> DipRect {
-    let c = r.centre();
-    DipRect::new(c.x - side / 2.0, c.y - side / 2.0, side, side)
+/// The ground of what opens above the bar. The picture's marks are drawn after the glass, so this one
+/// is solid.
+pub(super) fn paint_popup(p: &Painter, r: DipRect, theme: &Theme) {
+    const SHADOW_REACH: u8 = 10;
+    for out in 1..=SHADOW_REACH {
+        let out = f32::from(out);
+        let r = r.inset(-out);
+        let r = DipRect::new(r.x, r.y + 3.0, r.w, r.h);
+        p.fill(r, corner::WINDOW + out, SHADOW.alpha(0.016));
+    }
+    p.fill(r, corner::WINDOW, theme.surface);
+    let edge = r.inset(0.5);
+    p.outline(edge, corner::WINDOW - 0.5, 1.0, theme.line);
 }
 
 /// An icon with its words, together in the middle of `r`.

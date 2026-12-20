@@ -3,6 +3,7 @@ pub mod card;
 pub mod editor;
 pub mod face;
 pub mod flight;
+pub mod fonts;
 pub mod glass;
 #[cfg(test)]
 mod heard;
@@ -16,6 +17,7 @@ pub mod overlay;
 pub mod painter;
 pub mod panel;
 pub mod pin;
+mod scroll;
 pub mod set_bar;
 pub mod set_board;
 pub mod settings_page;

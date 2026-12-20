@@ -1,10 +1,19 @@
 //! Crisp shapes, icons and Thai text on a bitmap. Wraps Direct2D's software renderer, so no
 //! graphics card and none of its memory is involved.
 
-use std::{cell::RefCell, mem::ManuallyDrop, rc::Rc};
+use std::{
+    borrow::Cow,
+    cell::{OnceCell, RefCell},
+    mem::ManuallyDrop,
+    rc::Rc,
+};
 
 use application::ports::PortError;
-use domain::geometry::{DipPoint, DipRect, PxPoint, PxRect, Scale};
+use domain::{
+    document::FontName,
+    geometry::{DipPoint, DipRect, PxPoint, PxRect, Scale},
+    typing,
+};
 use platform::dib::Dib;
 use windows::{
     Win32::{
@@ -39,11 +48,12 @@ use windows::{
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         },
     },
-    core::{Error, Interface, w},
+    core::{BOOL, Error, HSTRING, Interface, w},
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::{
+    fonts::{self, Face, Installed},
     letters::{self, Letters},
     svg_path::{Step, read},
     theme::Colour,
@@ -54,8 +64,15 @@ const FONT_FILES: [&[u8]; 2] = [
     include_bytes!("../../../assets/fonts/Prompt-Medium.ttf"),
 ];
 
+/// The family of these files.
+pub const OWN_FONT: &str = "Prompt";
+
+/// Formats that are kept at once. The list of fonts needs a new one for every line.
+const MOST_FORMATS: usize = 64;
 /// Wider than any line, yet small enough for exact arithmetic.
 const ENDLESS: f32 = 16_384.0;
+/// No line shows more characters than this at once, so nobody has to measure the rest of it.
+const MOST_SHOWN: usize = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
@@ -74,6 +91,7 @@ pub enum Align {
 pub struct Type {
     pub size: f32,
     pub weight: Weight,
+    pub face: Face,
 }
 
 impl Type {
@@ -81,6 +99,7 @@ impl Type {
         Self {
             size,
             weight: Weight::Regular,
+            face: Face::OWN,
         }
     }
 
@@ -88,6 +107,7 @@ impl Type {
         Self {
             size,
             weight: Weight::Medium,
+            face: Face::OWN,
         }
     }
 }
@@ -99,6 +119,8 @@ pub struct Studio {
     round: ID2D1StrokeStyle,
     write: IDWriteFactory5,
     fonts: IDWriteFontCollection1,
+    /// The fonts of this machine, once somebody needs one.
+    installed: OnceCell<Option<IDWriteFontCollection1>>,
     formats: RefCell<Vec<(Type, IDWriteTextFormat)>>,
 }
 
@@ -182,6 +204,7 @@ impl Studio {
                 factory,
                 write,
                 fonts,
+                installed: OnceCell::new(),
                 formats: RefCell::default(),
             })
         }
@@ -240,6 +263,47 @@ impl Studio {
         }
     }
 
+    fn installed(&self) -> Option<&IDWriteFontCollection1> {
+        let read = || {
+            let mut all: Option<IDWriteFontCollection1> = None;
+            // SAFETY: `all` outlives the call.
+            unsafe { self.write.GetSystemFontCollection(false, &mut all, false) }.ok()?;
+            all
+        };
+        self.installed.get_or_init(read).as_ref()
+    }
+
+    /// All fonts of this machine that people can choose, by name.
+    pub fn installed_fonts(&self) -> Vec<Installed> {
+        self.installed().map(fonts::installed).unwrap_or_default()
+    }
+
+    /// What to draw with when people chose this font. Our own takes the place of one that is gone.
+    pub fn face(&self, font: Option<&FontName>) -> Face {
+        let is_there = |font: &&FontName| {
+            let (mut index, mut exists) = (0, BOOL::default());
+            let name = HSTRING::from(font.as_str());
+            self.installed().is_some_and(|all| {
+                // SAFETY: everything pointed at outlives the call.
+                let found = unsafe { all.FindFamilyName(&name, &mut index, &mut exists) };
+                found.is_ok() && exists.as_bool()
+            })
+        };
+        let Some(font) = font.filter(is_there) else {
+            return Face::OWN;
+        };
+        Face::named(font, || self.growth(font.as_str()).unwrap_or(1.0))
+    }
+
+    /// By how much letters of this font have to grow to look as large as ours.
+    fn growth(&self, name: &str) -> Option<f32> {
+        let all = self.installed()?;
+        [true, false].into_iter().find_map(|thai| {
+            let ours = fonts::letter_height(&self.fonts, OWN_FONT, thai)?;
+            Some(ours / fonts::letter_height(all, name, thai)?)
+        })
+    }
+
     /// How wide a line of text is.
     pub fn measure(&self, text: &str, style: Type) -> f32 {
         let mut m = DWRITE_TEXT_METRICS::default();
@@ -291,12 +355,16 @@ impl Studio {
             Weight::Regular => DWRITE_FONT_WEIGHT_NORMAL,
             Weight::Medium => DWRITE_FONT_WEIGHT_MEDIUM,
         };
-        // SAFETY: ordinary COM calls with constant names. Signs missing from the font come from
+        let (name, all) = match (style.face.name(), self.installed()) {
+            (Some(name), Some(installed)) => (HSTRING::from(name), installed),
+            _ => (HSTRING::from(OWN_FONT), &self.fonts),
+        };
+        // SAFETY: ordinary COM calls; the name outlives them. Signs missing from the font come from
         // Windows' own Thai font.
         let format = unsafe {
             let format = self.write.CreateTextFormat(
-                w!("Prompt"),
-                &self.fonts,
+                &name,
+                all,
                 weight,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
@@ -307,7 +375,11 @@ impl Studio {
             format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             format
         };
-        self.formats.borrow_mut().push((style, format.clone()));
+        let mut formats = self.formats.borrow_mut();
+        if formats.len() >= MOST_FORMATS {
+            formats.remove(0);
+        }
+        formats.push((style, format.clone()));
         Ok(format)
     }
 
@@ -373,6 +445,18 @@ impl Studio {
             Ok(path)
         }
     }
+}
+
+/// The first `fits` bytes of `text`, and "…" if that is not all of it.
+pub fn shortened(text: &str, fits: usize) -> Cow<'_, str> {
+    match text.get(..fits) {
+        Some(start) if fits < text.len() => Cow::Owned(cut_short(start)),
+        _ => Cow::Borrowed(text),
+    }
+}
+
+fn cut_short(start: &str) -> String {
+    format!("{}…", start.trim_end())
 }
 
 fn area(r: DipRect) -> D2D_RECT_F {
@@ -611,6 +695,32 @@ impl Painter<'_> {
 
     pub fn measure(&self, text: &str, style: Type) -> f32 {
         self.studio.measure(text, style)
+    }
+
+    /// How many bytes of `text` can be shown in `width`, always whole letters. Less than all of them
+    /// means that "…" comes behind them.
+    pub fn fitting(&self, text: &str, style: Type, width: f32) -> usize {
+        let start = match text.char_indices().nth(MOST_SHOWN) {
+            Some((end, _)) => text.get(..end).unwrap_or_default(),
+            None if self.measure(text, style) <= width => return text.len(),
+            None => text,
+        };
+        let places: Vec<usize> = typing::places(start).collect();
+        let fits = places.partition_point(|place| {
+            let start = start.get(..*place).unwrap_or_default();
+            self.measure(&cut_short(start), style) <= width
+        });
+        places.get(fits.saturating_sub(1)).copied().unwrap_or(0)
+    }
+
+    /// As much of `text` as is `width` wide.
+    pub fn fitted<'a>(&self, text: &'a str, style: Type, width: f32) -> Cow<'a, str> {
+        shortened(text, self.fitting(text, style, width))
+    }
+
+    /// As `Studio::face`.
+    pub fn face(&self, font: Option<&FontName>) -> Face {
+        self.studio.face(font)
     }
 
     /// Strokes SVG path data that was drawn for a `view` sized square, scaled into `r`.

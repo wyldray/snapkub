@@ -6,8 +6,8 @@
 
 use domain::{
     document::{
-        Document, DocumentError, Handle, History, Mark, MarkId, PicPoint, PicRect, Shape,
-        StrokeBuilder, Swatch, Text,
+        Choices, Document, DocumentError, FontName, Handle, History, Mark, MarkId, PicPoint,
+        PicRect, Shape, StrokeBuilder, Swatch, Text,
     },
     picture::Picture,
 };
@@ -94,6 +94,7 @@ pub struct Editing {
     history: History,
     tool: Tool,
     colour: Swatch,
+    choices: Choices,
     picked: Picked,
     grip: Option<Grip>,
 }
@@ -105,9 +106,15 @@ impl Editing {
             history: History::new(Document::new(picture).at_density(density)),
             tool: Tool::Pen,
             colour: Swatch::default(),
+            choices: Choices::default(),
             picked: Picked::Nothing,
             grip: None,
         }
+    }
+
+    /// Begins with what people chose on the picture before.
+    pub fn with_choices(self, choices: Choices) -> Self {
+        Self { choices, ..self }
     }
 
     /// The picture as it is now, with what is being drawn.
@@ -121,6 +128,10 @@ impl Editing {
 
     pub fn colour(&self) -> Swatch {
         self.colour
+    }
+
+    pub fn choices(&self) -> &Choices {
+        &self.choices
     }
 
     pub fn picked(&self) -> Picked {
@@ -209,6 +220,39 @@ impl Editing {
         }
     }
 
+    /// What the picture looks like with this font in the text that was touched last. Nothing if that was
+    /// no text, or if it has this font already. Letters of another font need other room: `seat` answers
+    /// where words that stand at a spot have to go, and how their lines break there.
+    pub fn in_font(
+        &self,
+        font: Option<&FontName>,
+        seat: impl FnOnce(&Document, PicPoint, &str) -> (PicPoint, String),
+    ) -> Option<Document> {
+        let Picked::Mark(id) = self.picked else {
+            return None;
+        };
+        let now = self.document();
+        let Shape::Text { at, font: old, .. } = &now.mark(id)?.shape else {
+            return None;
+        };
+        if old.as_ref() == font {
+            return None;
+        }
+        let next = now.with_font(id, font.cloned()).ok()?;
+        let (at, words) = seat(&next, *at, self.words(id)?);
+        reworded(&next, id, at, &words).ok()
+    }
+
+    /// The font for what comes next, and for the text that was touched last. `next` is what `in_font`
+    /// made of the picture.
+    pub fn choose_font(&mut self, font: Option<FontName>, next: Option<Document>) {
+        self.let_go();
+        self.choices.font = font;
+        if let Some(next) = next {
+            self.history.commit(next);
+        }
+    }
+
     // The hand
 
     /// What is at a spot, as far as the tool in the hand can take hold of it. `reach` is how far off
@@ -254,7 +298,11 @@ impl Editing {
         };
         self.picked = Picked::Mark(mark);
         let shape = self.document().mark(mark).map(|m| &m.shape);
-        if let Some(colour) = shape.and_then(Shape::colour) {
+        let colour = shape.and_then(Shape::colour);
+        if let Some(Shape::Text { font, .. }) = shape {
+            self.choices.font = font.clone();
+        }
+        if let Some(colour) = colour {
             self.colour = colour;
         }
         self.history.begin_drag();
@@ -418,29 +466,24 @@ impl Editing {
             (Some(id), _) if self.words(id) == Some(words) && self.stands_at(id, spot.at) => {
                 return true;
             }
-            (Some(id), Some(_)) => now.with_text(id, words).and_then(|next| {
-                let at = self.place_of(id).unwrap_or(spot.at);
-                next.with_moved(id, spot.at.x - at.x, spot.at.y - at.y)
-            }),
+            (Some(id), Some(_)) => reworded(now, id, spot.at, words),
             (Some(id), None) => now.without_mark(id),
             (None, Some(text)) => {
-                let (at, colour) = (spot.at, self.colour);
-                return self.add(Shape::Text { at, text, colour });
+                let text = Shape::Text {
+                    at: spot.at,
+                    text,
+                    colour: self.colour,
+                    font: self.choices.font.clone(),
+                };
+                return self.add(text);
             }
             (None, None) => return true,
         };
         self.accept(next)
     }
 
-    fn place_of(&self, id: MarkId) -> Option<PicPoint> {
-        match &self.document().mark(id)?.shape {
-            Shape::Text { at, .. } => Some(*at),
-            _ => None,
-        }
-    }
-
     fn stands_at(&self, id: MarkId, at: PicPoint) -> bool {
-        self.place_of(id) == Some(at)
+        place_of(self.document(), id) == Some(at)
     }
 
     // Changes
@@ -490,6 +533,25 @@ impl Editing {
         self.picked = Picked::Nothing;
         to(&mut self.history)
     }
+}
+
+fn place_of(document: &Document, id: MarkId) -> Option<PicPoint> {
+    match &document.mark(id)?.shape {
+        Shape::Text { at, .. } => Some(*at),
+        _ => None,
+    }
+}
+
+/// The text mark with other words, which stand at `at`.
+fn reworded(
+    document: &Document,
+    id: MarkId,
+    at: PicPoint,
+    words: &str,
+) -> Result<Document, DocumentError> {
+    let next = document.with_text(id, words)?;
+    let old = place_of(&next, id).unwrap_or(at);
+    next.with_moved(id, at.x - old.x, at.y - old.y)
 }
 
 /// The mark that a drag makes, or `None` while there is nothing to see. `line` is what the pen has drawn so
@@ -967,6 +1029,58 @@ mod tests {
         // across the picture to the corner.
         assert!(line[1..].iter().all(|p| p.x == 400.0), "{line:?}");
         assert!(line[1].y > 150.0, "{line:?}");
+    }
+
+    fn font(name: &str) -> FontName {
+        FontName::new(name).unwrap()
+    }
+
+    /// The font, the place and the words of every text.
+    fn texts(e: &Editing) -> Vec<(Option<FontName>, PicPoint, String)> {
+        let texts = shapes(e).into_iter().filter_map(|shape| match shape {
+            Shape::Text { at, text, font, .. } => Some((font, at, text.as_str().to_owned())),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    #[test]
+    fn a_font_goes_to_the_next_text_and_to_the_one_touched_last_in_one_step() {
+        let mut e = editing().with_choices(Choices {
+            font: Some(font("Tahoma")),
+        });
+        e.take(Tool::Text);
+        let spot = e.press(pt(50.0, 60.0), REACH).unwrap();
+        assert!(e.write(&spot, "สวัสดี"));
+        assert_eq!(
+            texts(&e),
+            [(Some(font("Tahoma")), pt(50.0, 60.0), "สวัสดี".into())]
+        );
+        // With nothing picked, only what comes next gets it.
+        let seat = |_: &Document, at: PicPoint, words: &str| (at, words.to_owned());
+        assert!(e.in_font(None, seat).is_none());
+        e.choose_font(None, None);
+        assert_eq!(texts(&e)[0].0, Some(font("Tahoma")));
+
+        drag(&mut e, pt(55.0, 55.0), pt(75.0, 55.0));
+        assert_eq!(e.choices().font, Some(font("Tahoma")));
+        assert!(e.in_font(Some(&font("Tahoma")), seat).is_none());
+        let wide = |document: &Document, at: PicPoint, words: &str| {
+            // The place is worked out with the new letters.
+            assert!(matches!(
+                &document.marks()[0].shape,
+                Shape::Text { font: None, .. }
+            ));
+            (pt(at.x - 30.0, at.y), format!("{words}!"))
+        };
+        let next = e.in_font(None, wide);
+        e.choose_font(None, next);
+        assert_eq!(texts(&e), [(None, pt(40.0, 60.0), "สวัสดี!".into())]);
+        assert!(e.undo());
+        assert_eq!(
+            texts(&e),
+            [(Some(font("Tahoma")), pt(70.0, 60.0), "สวัสดี".into())]
+        );
     }
 
     #[test]

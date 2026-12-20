@@ -71,7 +71,7 @@ mod tests {
         }
 
         fn save(&self, s: &Settings) -> Result<(), PortError> {
-            *self.saved.borrow_mut() = Some(*s);
+            *self.saved.borrow_mut() = Some(s.clone());
             Ok(())
         }
     }
@@ -90,12 +90,10 @@ mod tests {
             KeyChange::Taken { old_works: true }
         );
         assert_eq!(*fake.active.borrow(), Some(Hotkey::PRINT_SCREEN));
-        assert_eq!(
-            (s.hotkey, *fake.saved.borrow()),
-            (Hotkey::PRINT_SCREEN, None)
-        );
+        assert_eq!(s.hotkey, Hotkey::PRINT_SCREEN);
+        assert_eq!(*fake.saved.borrow(), None);
         assert_eq!(change_hotkey(&mut s, f9, &fake, &fake), KeyChange::Done);
-        assert_eq!(fake.saved.borrow().unwrap().hotkey, f9);
+        assert_eq!(fake.saved.borrow().as_ref().map(|s| s.hotkey), Some(f9));
     }
 
     #[test]

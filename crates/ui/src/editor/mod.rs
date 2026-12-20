@@ -1,6 +1,7 @@
 //! The window in which people draw on a picture. What the tools do is in `application::edit`; this
 //! turns the pointer, the keys and the buttons into that, and shows the result.
 
+mod font_list;
 mod look;
 mod plan;
 #[cfg(test)]
@@ -16,8 +17,10 @@ use application::{
     ports::PortError,
 };
 use domain::{
-    document::{Document, Fit, Handle, Mark, MarkId, PicRect, Swatch, TEXT_SIZE},
-    geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
+    document::{
+        Choices, Document, Fit, FontName, Handle, Mark, MarkId, PicRect, Swatch, TEXT_SIZE,
+    },
+    geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     motion::{self, Motion, mix},
     picture::Picture,
 };
@@ -31,7 +34,8 @@ use crate::{
     strings::editor as words,
     text_field::{self, TextField, Wish},
 };
-use plan::Plan;
+use font_list::{Answer, FontList};
+use plan::{Plan, Tray};
 
 /// Most characters of one text. More belongs into a document.
 pub const MOST_TYPED: usize = 200;
@@ -93,6 +97,10 @@ pub enum EditorCommand {
     Tool(Tool),
     Backdrop,
     Colour(Swatch),
+    /// Opens or closes the list of fonts.
+    Fonts,
+    /// The font in this row of the list.
+    Font(usize),
     /// Answers to the question before closing.
     Lose,
     Keep,
@@ -186,7 +194,7 @@ struct Dressed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Bar {
     Nothing,
-    Colours,
+    Colours(Tray),
     Question,
 }
 
@@ -201,6 +209,8 @@ pub struct Editor {
     /// What the pointer is at. Nothing where a press would do nothing.
     under: Option<Under>,
     is_asking: bool,
+    /// The list of fonts, while it is open.
+    fonts: Option<FontList>,
     done: Option<(Done, Instant)>,
     pop: Option<Pop>,
     /// How large the picture is drawn while it settles.
@@ -224,6 +234,7 @@ impl Editor {
             writing: None,
             under: None,
             is_asking: false,
+            fonts: None,
             done: None,
             pop: None,
             grown: 1.0,
@@ -244,6 +255,11 @@ impl Editor {
     /// The picture as it is now.
     pub fn document(&self) -> &Document {
         self.editing.document()
+    }
+
+    /// What people chose last for marks that can look one way or another.
+    pub fn choices(&self) -> &Choices {
+        self.editing.choices()
     }
 
     /// A number that only this state of the picture has.
@@ -296,6 +312,9 @@ impl Editor {
         self.plan = Plan::new(self.document(), scale, free);
         self.under = None;
         self.lay_field(studio);
+        if let Some(fonts) = &mut self.fonts {
+            fonts.lay(self.plan.popup(Tray::Font, font_list::SIZE));
+        }
     }
 
     fn fit(&self) -> Fit {
@@ -309,7 +328,15 @@ impl Editor {
         match (self.is_asking, is_colourless) {
             (true, _) => Bar::Question,
             (false, true) => Bar::Nothing,
-            (false, false) => Bar::Colours,
+            (false, false) => Bar::Colours(self.tray()),
+        }
+    }
+
+    /// What the tool in the hand adds to the colours.
+    fn tray(&self) -> Tray {
+        match self.editing.tool() {
+            Tool::Text if self.editing.picked() != Picked::Backdrop => Tray::Font,
+            _ => Tray::Nothing,
         }
     }
 
@@ -330,8 +357,14 @@ impl Editor {
     // Buttons and keys
 
     pub fn choose(&mut self, command: EditorCommand, studio: &Studio) -> Option<Want> {
-        // A colour is for the words that people are typing, too.
-        if !matches!(command, EditorCommand::Colour(_)) {
+        // Whatever people do, the list has done its part.
+        let fonts = self.fonts.take();
+        // Colours and fonts are for the words that people are typing, too.
+        let is_look = matches!(
+            command,
+            EditorCommand::Colour(_) | EditorCommand::Fonts | EditorCommand::Font(_)
+        );
+        if !is_look {
             let full = self.finish_writing(studio);
             // A step back makes room for the words, and people can always leave.
             let goes_on = matches!(
@@ -371,6 +404,13 @@ impl Editor {
                 self.pop(motion::BACKDROP, motion::BACKDROP_FROM_SCALE);
             }
             EditorCommand::Colour(colour) => self.editing.choose(colour),
+            EditorCommand::Fonts if fonts.is_none() => self.open_fonts(studio),
+            EditorCommand::Fonts => {}
+            EditorCommand::Font(row) => {
+                if let Some(font) = fonts.and_then(|list| list.font(row)) {
+                    self.use_font(font, studio);
+                }
+            }
             // The question stays in sight while the window closes, and if keeping fails.
             EditorCommand::Lose => {
                 self.is_asking = was_asking;
@@ -382,6 +422,23 @@ impl Editor {
             }
         }
         None
+    }
+
+    fn open_fonts(&mut self, studio: &Studio) {
+        self.fonts = Some(FontList::new(
+            studio.installed_fonts(),
+            self.choices().font.as_ref(),
+            self.plan.popup(Tray::Font, font_list::SIZE),
+        ));
+    }
+
+    /// For the text that was touched last, and for what comes next.
+    fn use_font(&mut self, font: Option<FontName>, studio: &Studio) {
+        let next = self.editing.in_font(font.as_ref(), |document, at, words| {
+            sheet::seat(studio, document, at, words, font.as_ref())
+        });
+        self.editing.choose_font(font, next);
+        self.lay_field(studio);
     }
 
     /// People want to close the window. With work that would be lost it asks first.
@@ -396,6 +453,7 @@ impl Editor {
         if self.is_writing() {
             return self.choose(EditorCommand::Close, studio);
         }
+        self.fonts = None;
         if self.editing.call_off() || std::mem::take(&mut self.is_asking) {
             return None;
         }
@@ -404,6 +462,16 @@ impl Editor {
 
     /// A key that no button took.
     pub fn key(&mut self, key: KeyPress, studio: &Studio) -> Option<Want> {
+        if let Some(fonts) = &mut self.fonts {
+            return match fonts.key(key) {
+                Answer::Nothing => None,
+                Answer::Take(row) => self.choose(EditorCommand::Font(row), studio),
+                Answer::Close => {
+                    self.fonts = None;
+                    None
+                }
+            };
+        }
         if self.is_writing() && !self.is_for_picture(key) {
             return self.type_key(key, studio);
         }
@@ -475,8 +543,21 @@ impl Editor {
         want
     }
 
+    /// The wheel turned by so many notches.
+    pub fn turn_wheel(&mut self, notches: f32) -> Change {
+        let Some(fonts) = &mut self.fonts else {
+            return Change::Nothing;
+        };
+        fonts.turn_wheel(notches);
+        Change::Anything
+    }
+
     /// Letters from the keyboard, or words from the clipboard.
     pub fn type_words(&mut self, words: &str, studio: &Studio) {
+        // The list of fonts listens to the keys and not to their letters.
+        if self.fonts.is_some() {
+            return;
+        }
         if let Some(writing) = &mut self.writing {
             writing.field.insert(studio, words);
         }
@@ -492,7 +573,7 @@ impl Editor {
             &before,
             words::TYPE_HERE,
             MOST_TYPED,
-            self.typed_style(),
+            self.typed_style(studio),
         );
         self.under = None;
         self.writing = field.ok().map(|field| Writing {
@@ -507,14 +588,15 @@ impl Editor {
     }
 
     /// As large as the text will be on the picture.
-    fn typed_style(&self) -> Type {
+    fn typed_style(&self, studio: &Studio) -> Type {
         let px = TEXT_SIZE * self.document().density() * self.fit().zoom();
-        Type::medium((px / self.scale.factor()).max(LEAST_TYPED))
+        let face = studio.face(self.choices().font.as_ref());
+        sheet::text_style(face, (px / self.scale.factor()).max(LEAST_TYPED))
     }
 
     /// Puts the field where the text will be, and keeps all of it in sight.
     fn lay_field(&mut self, studio: &Studio) {
-        let (style, fit) = (self.typed_style(), self.fit());
+        let (style, fit) = (self.typed_style(studio), self.fit());
         let (scale, canvas) = (self.scale, self.plan.canvas());
         let Some(writing) = &mut self.writing else {
             return;
@@ -552,7 +634,8 @@ impl Editor {
         let has_typed = self.has_typed();
         let writing = self.writing.take().filter(|_| has_typed)?;
         let words = writing.field.text().trim_end();
-        let (at, words) = sheet::seat(studio, self.document(), writing.spot.at, words);
+        let font = self.choices().font.as_ref();
+        let (at, words) = sheet::seat(studio, self.document(), writing.spot.at, words, font);
         let mark = writing.spot.mark;
         if self.editing.write(&Spot { at, mark }, &words) {
             return None;
@@ -608,7 +691,7 @@ impl Editor {
                 (new.shape.change_since(&old.shape, density), None)
             }
             (Some(InHand::Crop(old)), Some(InHand::Crop(new))) => {
-                (old.union(new), Some(self.plan.measure()))
+                (old.union(new), self.plan.measure(Tray::Nothing))
             }
             _ => return Change::Anything,
         };
@@ -618,7 +701,10 @@ impl Editor {
     }
 
     fn look_under(&self, at: PxPoint) -> Option<Under> {
-        let is_free = self.writing.is_none() && !self.is_on_bar(at) && self.begins_at(at);
+        let is_free = self.writing.is_none()
+            && self.fonts.is_none()
+            && !self.is_on_bar(at)
+            && self.begins_at(at);
         is_free.then(|| {
             let spot = self.fit().to_picture(at);
             self.editing.under(spot, self.reach())
@@ -634,7 +720,7 @@ impl Editor {
         let at = self.scale.point_dip(at);
         match self.bar() {
             Bar::Nothing => false,
-            Bar::Colours => self.plan.colours().contains(at),
+            Bar::Colours(tray) => self.plan.bar(tray).contains(at),
             Bar::Question => self.plan.question().contains(at),
         }
     }
@@ -652,6 +738,13 @@ impl Editor {
     }
 
     fn press(&mut self, at: PxPoint, shift: bool, studio: &Studio) {
+        if let Some(fonts) = &self.fonts {
+            // A click beside the list closes it. It starts nothing new.
+            if !fonts.contains(self.scale.point_dip(at)) {
+                self.fonts = None;
+            }
+            return;
+        }
         if let Some(writing) = &mut self.writing {
             let p = self.scale.point_dip(at);
             if writing.place.contains(p) {
@@ -699,6 +792,9 @@ impl Editor {
 
     /// What a press would do, as the pointer tells it.
     pub fn cursor(&self, at: PxPoint) -> Cursor {
+        if self.fonts.is_some() {
+            return Cursor::Arrow;
+        }
         if let Some(writing) = &self.writing {
             let is_on = writing.place.contains(self.scale.point_dip(at));
             return if is_on { Cursor::Text } else { Cursor::Arrow };
@@ -775,6 +871,13 @@ impl Editor {
                 }
             }
         }
+        if let Some(fonts) = &mut self.fonts {
+            let (moved, goes_on) = fonts.step(now, calm);
+            changed |= moved;
+            if goes_on {
+                next = Next::Frame;
+            }
+        }
         if let Some(writing) = &mut self.writing {
             let (shows, left) = writing.field.blink(now);
             let shows = shows && is_active;
@@ -786,6 +889,11 @@ impl Editor {
         }
         (changed, next)
     }
+}
+
+fn centred(r: DipRect, side: f32) -> DipRect {
+    let DipPoint { x, y } = r.centre();
+    DipRect::new(x - side / 2.0, y - side / 2.0, side, side)
 }
 
 const BACKSPACE: u16 = 0x08;

@@ -30,6 +30,13 @@ const MARGIN: f32 = 24.0;
 /// Below the picture, for the colours.
 const BOTTOM: f32 = 80.0;
 const COLOURS: DipSize = DipSize { w: 276.0, h: 54.0 };
+/// Around what the tool in the hand adds to the colours. The line that parts them is in the first one.
+const TRAY_BEFORE: f32 = 7.0;
+const TRAY_AFTER: f32 = 6.0;
+/// The size of the picture is only shown where all of it has room.
+const MEASURE: f32 = 116.0;
+/// Between the bar and what opens above it.
+const ABOVE_BAR: f32 = 8.0;
 const QUESTION: DipSize = DipSize { w: 580.0, h: 68.0 };
 const LOSE: f32 = 88.0;
 const KEEP: f32 = 152.0;
@@ -43,6 +50,24 @@ const LEAST: DipSize = DipSize {
 const AROUND: f32 = 8.0;
 /// Below this there is no room for the app's name.
 const NAME_FROM: f32 = 740.0;
+
+/// What the tool in the hand adds to the colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tray {
+    Nothing,
+    /// The button that opens the list of fonts.
+    Font,
+}
+
+impl Tray {
+    fn width(self) -> f32 {
+        let inside = match self {
+            Self::Nothing => return 0.0,
+            Self::Font => 188.0,
+        };
+        TRAY_BEFORE + inside + TRAY_AFTER
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plan {
@@ -159,14 +184,41 @@ impl Plan {
         DipRect::new(x, self.size.h - up - size.h, w, size.h)
     }
 
-    pub fn colours(&self) -> DipRect {
-        self.below(COLOURS, EDGE)
+    /// The bar with the colours and the tray. The colours stay where they are for every tool, as long
+    /// as the window is wide enough.
+    pub fn bar(&self, tray: Tray) -> DipRect {
+        let colours = self.below(COLOURS, EDGE);
+        let w = colours.w + tray.width();
+        let most = self.canvas().right() - EDGE - w;
+        DipRect::new(colours.x.min(most), colours.y, w, colours.h)
     }
 
-    pub fn colour(&self, index: usize) -> DipRect {
-        let middle = self.colours().centre();
-        let x = middle.x + (index as f32 - 3.0) * BUTTON;
-        DipRect::new(x, middle.y - BUTTON / 2.0, BUTTON, BUTTON)
+    pub fn colour(&self, tray: Tray, index: usize) -> DipRect {
+        let bar = self.bar(tray);
+        let x = bar.x + COLOURS.w / 2.0 + (index as f32 - 3.0) * BUTTON;
+        DipRect::new(x, bar.centre().y - BUTTON / 2.0, BUTTON, BUTTON)
+    }
+
+    /// What is in the tray, as high as a button.
+    pub fn tray(&self, tray: Tray) -> DipRect {
+        let bar = self.bar(tray);
+        let x = bar.right() - tray.width() + TRAY_BEFORE;
+        let y = bar.centre().y - BUTTON / 2.0;
+        DipRect::new(x, y, bar.right() - TRAY_AFTER - x, BUTTON)
+    }
+
+    /// The line between the colours and the tray.
+    pub fn tray_line(&self, tray: Tray) -> DipRect {
+        let r = self.tray(tray);
+        DipRect::new(r.x - TRAY_BEFORE, r.y + 8.0, 1.0, r.h - 16.0)
+    }
+
+    /// What opens above the tray, as large as `size` if the window is high enough.
+    pub fn popup(&self, tray: Tray, size: DipSize) -> DipRect {
+        let bottom = self.bar(tray).y - ABOVE_BAR;
+        let h = size.h.min(bottom - HEADER - ABOVE_BAR);
+        let x = self.tray(tray).x.min(self.canvas().right() - EDGE - size.w);
+        DipRect::new(x, bottom - h, size.w, h)
     }
 
     pub fn question(&self) -> DipRect {
@@ -185,17 +237,18 @@ impl Plan {
     }
 
     /// Two lines about the tool in the hand, as wide as what is in the middle leaves room for.
-    pub fn hint(&self) -> [DipRect; 2] {
+    pub fn hint(&self, tray: Tray) -> [DipRect; 2] {
         let x = SIDE + 22.0;
-        let w = self.colours().x - x - 8.0;
+        let w = self.bar(tray).x - x - 8.0;
         [2.0, 1.0].map(|up| DipRect::new(x, self.size.h - 16.0 - up * LINE, w, LINE))
     }
 
-    /// For the size of the finished picture.
-    pub fn measure(&self) -> DipRect {
-        let x = self.colours().right() + 8.0;
+    /// For the size of the finished picture. Nothing where the bar needs the room.
+    pub fn measure(&self, tray: Tray) -> Option<DipRect> {
+        let x = self.bar(tray).right() + 8.0;
         let y = self.size.h - 16.0 - LINE;
-        DipRect::new(x, y, self.size.w - 24.0 - x, LINE)
+        let w = self.size.w - 24.0 - x;
+        (w >= MEASURE).then(|| DipRect::new(x, y, w, LINE))
     }
 }
 
@@ -264,12 +317,35 @@ mod tests {
     #[test]
     fn bars_do_not_lie_on_each_other_or_on_the_picture() {
         let plan = plan(SMALL, 96, PxSize::new(1920, 1040));
-        for bar in [plan.colours(), plan.question()] {
+        for bar in [
+            plan.bar(Tray::Nothing),
+            plan.bar(Tray::Font),
+            plan.question(),
+        ] {
             assert!(bar.y >= plan.room().bottom());
             assert!(bar.x > plan.tools_pane().right());
         }
-        assert!(plan.hint().iter().all(|r| r.right() <= plan.colours().x));
-        assert!(plan.measure().x >= plan.colours().right());
-        assert!(plan.colour(5).right() <= plan.colours().right() - 5.0);
+        let bar = plan.bar(Tray::Nothing);
+        assert!(plan.hint(Tray::Nothing).iter().all(|r| r.right() <= bar.x));
+        let measure = plan.measure(Tray::Nothing);
+        assert!(measure.is_some_and(|r| r.x >= bar.right()));
+        assert!(plan.colour(Tray::Nothing, 5).right() <= bar.right() - 5.0);
+    }
+
+    #[test]
+    fn the_tray_comes_after_the_colours_and_moves_them_only_in_a_narrow_window() {
+        let wide = plan(SMALL, 96, PxSize::new(1920, 1040));
+        let narrow = plan(SMALL, 192, PxSize::new(1920, 984));
+        assert_eq!(wide.colour(Tray::Font, 0), wide.colour(Tray::Nothing, 0));
+        for plan in [wide, narrow] {
+            let (bar, tray) = (plan.bar(Tray::Font), plan.tray(Tray::Font));
+            assert!(tray.x > plan.colour(Tray::Font, 5).right(), "{plan:?}");
+            assert!(tray.right() < bar.right(), "{plan:?}");
+            assert!(bar.right() <= plan.size.w - EDGE + 0.01, "{plan:?}");
+            let size = DipSize { w: 320.0, h: 400.0 };
+            let popup = plan.popup(Tray::Font, size);
+            assert!(popup.y > HEADER && popup.bottom() < bar.y, "{plan:?}");
+            assert!(popup.right() <= plan.size.w - EDGE, "{plan:?}");
+        }
     }
 }

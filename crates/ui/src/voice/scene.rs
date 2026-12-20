@@ -43,6 +43,16 @@ impl Spoken {
         }
     }
 
+    /// A button that is called exactly this, brackets and all.
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            hint: String::new(),
+            key: String::new(),
+            role: Role::Button,
+        }
+    }
+
     /// What else there is to know, for people who wait for it.
     pub fn hint(self, words: &str) -> Self {
         Self {

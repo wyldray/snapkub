@@ -8,7 +8,10 @@ use std::{
 };
 
 use application::ports::{PortError, SettingsStore};
-use domain::settings::{Settings, TIPS_AT_FIRST};
+use domain::{
+    document::{Choices, FontName},
+    settings::{Settings, TIPS_AT_FIRST},
+};
 use serde_json::{Value, json};
 
 /// A real file is far smaller; anything bigger is not ours.
@@ -80,6 +83,9 @@ fn parse(v: &Value) -> Settings {
             .filter(|n| *n <= TIPS_AT_FIRST)
             .unwrap_or(usual.tips_left),
         welcomed: flag("welcomed", usual.welcomed),
+        choices: Choices {
+            font: v["textFont"].as_str().and_then(FontName::new),
+        },
     }
 }
 
@@ -88,6 +94,7 @@ fn to_json(s: &Settings) -> Value {
         "hotkey": s.hotkey.to_string(),
         "tipsLeft": s.tips_left,
         "welcomed": s.welcomed,
+        "textFont": s.choices.font.as_ref().map(FontName::as_str),
     })
 }
 
@@ -105,13 +112,16 @@ mod tests {
             hotkey: "Ctrl + Shift + F9".parse().unwrap(),
             tips_left: 3,
             welcomed: true,
+            choices: Choices {
+                font: FontName::new("TH Sarabun New"),
+            },
         };
         assert_eq!(parse(&to_json(&s)), s);
     }
 
     #[test]
     fn one_bad_value_costs_only_itself() {
-        let s = read(r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true}"#);
+        let s = read(r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"textFont":"a\u0000b"}"#);
         assert_eq!(
             s,
             Settings {

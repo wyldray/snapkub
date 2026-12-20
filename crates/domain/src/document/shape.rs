@@ -35,6 +35,9 @@ const WIDE_FIT: TextFit = TextFit {
     below: 1.05,
     piled: 0.35,
 };
+/// Other fonts can be wilder, such as those that look like handwriting. With the growth they get, none
+/// on a machine with Windows and Office took more than 1.15 times the room.
+const WILDEST: f32 = 1.25;
 const SNUG_FIT: TextFit = TextFit {
     advance: |_| 0.6,
     before: 0.0,
@@ -135,7 +138,10 @@ impl Shape {
                 });
                 reach.grow(self.half_width(density) + margin)
             }
-            Self::Text { at, text, .. } => text_box(*at, text, &WIDE_FIT, density).grow(margin),
+            Self::Text { at, text, font, .. } => {
+                let room = if font.is_some() { WILDEST } else { 1.0 };
+                text_box(*at, text, &WIDE_FIT, room, density).grow(margin)
+            }
             Self::Step { at, .. } => {
                 let c = badge_circle(*at, density);
                 PicRect::between(*at, *at).grow(c.radius + margin)
@@ -189,7 +195,7 @@ impl Shape {
                 rect.grow(tolerance).contains(p)
             }
             Self::Step { at, .. } => p.distance(*at) <= BADGE_RADIUS * density + tolerance,
-            Self::Text { at, text, .. } => text_box(*at, text, &SNUG_FIT, density)
+            Self::Text { at, text, .. } => text_box(*at, text, &SNUG_FIT, 1.0, density)
                 .grow(tolerance)
                 .contains(p),
         }
@@ -241,8 +247,9 @@ fn near_line(stroke: &Stroke, p: PicPoint, reach: f32) -> bool {
     })
 }
 
-/// A box for the text. `at` is the left end of the first baseline.
-fn text_box(at: PicPoint, text: &Text, fit: &TextFit, density: f32) -> PicRect {
+/// A box for the text, with letters that take `room` times as much as `fit` says. `at` is the left end
+/// of the first baseline.
+fn text_box(at: PicPoint, text: &Text, fit: &TextFit, room: f32, density: f32) -> PicRect {
     let lines = text.as_str().split('\n');
     let width = lines
         .clone()
@@ -250,7 +257,7 @@ fn text_box(at: PicPoint, text: &Text, fit: &TextFit, density: f32) -> PicRect {
         .fold(0.0, f32::max);
     let last_baseline = lines.skip(1).count() as f32 * TEXT_LINE_HEIGHT * density;
     let pile = highest_pile(text.as_str()).saturating_sub(ORDINARY_PILE) as f32 * fit.piled;
-    let size = TEXT_SIZE * density;
+    let size = TEXT_SIZE * room * density;
     PicRect::new(
         at.x - fit.before * size,
         at.y - (fit.above + pile) * size,
@@ -348,11 +355,13 @@ mod tests {
             at: pt(10.0, 100.0),
             text: Text::new("hello").unwrap(),
             colour: Swatch::Black,
+            font: None,
         };
         let two = Shape::Text {
             at: pt(10.0, 100.0),
             text: Text::new("hello\nhello world").unwrap(),
             colour: Swatch::Black,
+            font: None,
         };
         assert!(two.outer_bounds(1.0).bottom > one.outer_bounds(1.0).bottom);
         assert!(two.outer_bounds(1.0).right > one.outer_bounds(1.0).right);
@@ -367,8 +376,13 @@ mod tests {
     fn marks_that_pile_up_on_one_letter_are_inside_the_bounds() {
         let bounds = |words: &str| {
             let text = Text::new(words).unwrap();
-            let (at, colour) = (pt(0.0, 0.0), Swatch::Black);
-            Shape::Text { at, text, colour }.outer_bounds(1.0)
+            let text = Shape::Text {
+                at: pt(0.0, 0.0),
+                text,
+                colour: Swatch::Black,
+                font: None,
+            };
+            text.outer_bounds(1.0)
         };
         let plain = bounds("กี่");
         let piled = bounds(&format!("ก{}", "\u{0E48}".repeat(30)));

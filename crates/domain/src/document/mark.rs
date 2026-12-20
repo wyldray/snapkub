@@ -23,6 +23,10 @@ pub const TEXT_SIZE: f32 = 24.0;
 
 /// Longest text in one mark, counted in characters. A paragraph fits; a pasted page does not.
 pub const MAX_TEXT_CHARS: usize = 3_000;
+/// Longest name of a font. Windows itself allows 32 characters in most places.
+pub const MAX_FONT_NAME_CHARS: usize = 100;
+/// Letters of other fonts grow until they look as large as those of our own, but not more than this.
+pub const MAX_FONT_GROWTH: f32 = 1.45;
 
 /// The six colours the design offers, in its order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,6 +72,8 @@ pub enum Shape {
         at: PicPoint,
         text: Text,
         colour: Swatch,
+        /// `None` is the app's own font.
+        font: Option<FontName>,
     },
     /// The number is not stored: it is the place among the step numbers, so deleting one closes the gap.
     Step {
@@ -137,6 +143,23 @@ impl Text {
     }
 }
 
+/// The name of a font on this machine. The font may be gone by the time something is drawn with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontName(Arc<str>);
+
+impl FontName {
+    /// `None` for what cannot be the name of a font.
+    pub fn new(raw: &str) -> Option<Self> {
+        let name = raw.trim();
+        let fits = name.chars().nth(MAX_FONT_NAME_CHARS).is_none();
+        (!name.is_empty() && fits && !name.chars().any(is_unwanted)).then(|| Self(Arc::from(name)))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl std::fmt::Debug for Text {
     /// Never prints the words: a note on a picture can be private.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -187,6 +210,25 @@ mod tests {
         assert_eq!(t.as_str(), "exe.gpj");
         for kept in ["กด\u{200B}ปุ่ม", "👨\u{200D}👩\u{200D}👧", "❤\u{FE0F}"] {
             assert_eq!(Text::new(kept).unwrap().as_str(), kept);
+        }
+    }
+
+    #[test]
+    fn only_what_can_be_the_name_of_a_font_is_one() {
+        assert_eq!(
+            FontName::new(" TH Sarabun New ").unwrap().as_str(),
+            "TH Sarabun New"
+        );
+        let longest = "ก".repeat(MAX_FONT_NAME_CHARS);
+        assert!(FontName::new(&longest).is_some());
+        for raw in [
+            "",
+            "  ",
+            "Ari\u{0}al",
+            "\u{202E}lairA",
+            &format!("{longest}ก"),
+        ] {
+            assert!(FontName::new(raw).is_none(), "{}", raw.escape_unicode());
         }
     }
 

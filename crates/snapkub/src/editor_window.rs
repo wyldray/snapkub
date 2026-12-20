@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use application::{edit::Editing, ports::PortError};
 use domain::{
+    document::Choices,
     geometry::{PxPoint, PxRect, PxSize, Scale},
     motion::{self, Arrival},
     picture::Picture,
@@ -45,11 +46,13 @@ impl EditorWindow {
         picture: Picture,
         density: f32,
         home: Home,
+        choices: Choices,
         from: Option<PxRect>,
     ) -> Result<Self, PortError> {
         let near = from.map_or_else(pointer, PxRect::middle);
         let (free, scale) = work_area(near).ok_or(PortError::BadPicture)?;
-        let editor = Editor::new(Editing::new(picture, density), home, scale, free.size());
+        let editing = Editing::new(picture, density).with_choices(choices);
+        let editor = Editor::new(editing, home, scale, free.size());
         let size = scale.size_px(editor.size());
         let middle = free.middle();
         let corner = PxPoint::new(middle.x - size.w / 2, middle.y - size.h / 2);
@@ -78,6 +81,11 @@ impl EditorWindow {
     /// Another editor comes up in the place of this one, and takes the keyboard over.
     pub fn hand_on(&mut self) {
         self.panel.hand_on();
+    }
+
+    /// What people chose last for marks that can look one way or another.
+    pub fn choices(&self) -> &Choices {
+        self.panel.view.choices()
     }
 
     /// Where a button of the window is.
@@ -256,6 +264,7 @@ impl EditorWindow {
                 self.panel.set_cursor(cursor);
                 (change, None)
             }
+            PanelEvent::Wheel(notches) => (editor.turn_wheel(notches), None),
             PanelEvent::Moved => {
                 if !self.panel.is_carried() {
                     self.settle();

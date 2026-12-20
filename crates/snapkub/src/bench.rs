@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use application::pictures::{Pictures, Taken};
-use domain::{geometry::PxRect, picture::Picture};
+use domain::{document::Choices, geometry::PxRect, picture::Picture};
 use platform::{
     event_loop::Next,
     preferences::{Preferences, double_click_time},
@@ -244,6 +244,11 @@ impl Bench {
         {
             self.drop_card();
         }
+    }
+
+    /// Marks look like this from now on, until people choose something else.
+    pub fn begin_with(&mut self, choices: Choices) {
+        self.easel.begin_with(choices);
     }
 
     /// The capture key changed.

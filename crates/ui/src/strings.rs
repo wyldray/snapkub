@@ -169,6 +169,16 @@ pub mod editor {
     /// In the order of `Swatch::ALL`.
     pub const COLOURS: [&str; 6] = ["สีส้ม", "สีขาว", "สีเหลือง", "สีเขียว", "สีน้ำเงิน", "สีดำ"];
 
+    pub const FONT_TIP: &str = "เปลี่ยนฟอนต์";
+    pub const WITH_THAI: &str = "มีตัวอักษรไทย";
+    pub const WITHOUT_THAI: &str = "ไม่มีตัวอักษรไทย";
+    /// Shows what Thai looks like in a font.
+    pub const SAMPLE: &str = "สวัสดี";
+
+    pub fn font(name: &str) -> String {
+        format!("ฟอนต์ {name}")
+    }
+
     /// The question before closing, how to lose the work and how to keep it.
     pub const ASK_COPY: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้คัดลอก", "ปิดเลย", "คัดลอกแล้วปิด"];
     pub const ASK_SET: [&str; 3] = ["ที่แก้ไว้ยังไม่ได้เก็บเข้าชุด", "ไม่เก็บ", "เก็บแล้วปิด"];
