@@ -255,7 +255,7 @@ impl Rig {
             return Next::Wait;
         };
         self.events.extend(panel.events());
-        panel.tick(Instant::now()).unwrap_or(Next::Wait)
+        panel.tick(Instant::now())
     }
 
     /// Runs as the app does while a client goes on on a thread of its own.

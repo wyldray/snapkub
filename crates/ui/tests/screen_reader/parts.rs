@@ -163,7 +163,7 @@ fn time_frames(rig: &mut Rig, count: usize) -> Option<(Duration, Duration)> {
                 panel.refresh().ok()?;
             }
             let began = Instant::now();
-            panel.tick(began).ok()?;
+            panel.tick(began);
             times.push(began.elapsed());
         }
         times.sort();
