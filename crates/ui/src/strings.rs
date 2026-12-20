@@ -402,8 +402,8 @@ pub mod long {
     pub const COME_BACK: &str = "ย้ายเมาส์เข้ามาในกรอบเพื่อไปต่อ";
     pub const BY_HAND: &str = "เลื่อนหน้าจอเองได้เลย";
     pub const END_BY_HAND: &str = "ครบแล้วกดเสร็จ";
-    pub const BEHIND: &str = "เลื่อนเร็วไป";
-    pub const GO_BACK: &str = "เลื่อนกลับขึ้นนิดนึง";
+    pub const BEHIND: &str = "หาจุดต่อภาพไม่เจอ";
+    pub const GO_BACK: &str = "เลื่อนกลับขึ้นช้า ๆ";
     pub const DONE: &str = "เสร็จ";
     pub const DONE_TIP: &str = "เอาเท่าที่ได้ตอนนี้ (Enter)";
     pub const CANCEL: &str = "ยกเลิก";

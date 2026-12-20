@@ -206,6 +206,70 @@ fn lists_at_the_sides_do_not_come_again_and_again() {
     }
 }
 
+/// A frame with something else in some of its pixels.
+fn with(frame: &Frame, other: impl Fn(i32, i32) -> Option<u32>) -> Frame {
+    let size = frame.picture().size();
+    let pixels = frame.picture().argb().iter().zip(0..);
+    let pixels = pixels.map(|(p, i)| other(i % size.w, i / size.w).unwrap_or(*p));
+    Frame::new(Picture::new(size, pixels.collect()).unwrap())
+}
+
+#[test]
+fn a_button_that_floats_half_beside_the_page_is_there_once_and_whole() {
+    let window = Window {
+        w: 400,
+        right: 90,
+        ..PLAIN
+    };
+    let button = |x: i32, y: i32| {
+        let (dx, dy) = (x - 305, y - 200);
+        (dx * dx + dy * dy < 400).then_some(0xFFFF_6413)
+    };
+    let seen = |at| with(&window.seen(at, 0), button);
+    let mut long = LongPicture::new(seen(0));
+    for at in stops(90, window.end()).skip(1) {
+        long.add(seen(at));
+    }
+    let picture = long.finish().unwrap();
+    let above = picture.size().h - window.h;
+    let orange = picture.argb().iter().zip(0..);
+    let mut count = 0;
+    for (_, i) in orange.filter(|(p, _)| **p == 0xFFFF_6413) {
+        assert!(button(i % 400, i / 400 - above).is_some(), "{}", i / 400);
+        count += 1;
+    }
+    let wanted = (0..240 * 400).filter(|i| button(i % 400, i / 400).is_some());
+    assert_eq!(count, wanted.count());
+}
+
+#[test]
+fn a_small_map_of_the_page_at_the_right_goes_its_own_way() {
+    let map = |at: i32| {
+        with(&PLAIN.seen(at, 0), |x, y| {
+            let dot = letters((x - 250) * 4, (y + at / 8) * 4, 1);
+            (x >= 250).then_some(dot)
+        })
+    };
+    let mut long = LongPicture::new(map(0));
+    for at in (1..=12).map(|i| i * 70) {
+        assert_eq!(long.add(map(at)), Step::Down(70));
+    }
+    let picture = long.finish().unwrap();
+    assert_eq!(pixel(&picture, 60, 700), PLAIN.page(60, 700, 0));
+}
+
+#[test]
+fn a_large_picture_that_comes_in_late_is_no_trouble() {
+    let late = Window {
+        film: Some((200, 310)),
+        ..PLAIN
+    };
+    let mut long = LongPicture::new(PLAIN.seen(100, 0));
+    assert_eq!(long.look(&late.seen(100, 3)), Step::Same);
+    assert_eq!(long.look(&late.seen(160, 3)), Step::Down(60));
+    assert_eq!(long.add(late.seen(60, 3)), Step::Up(40));
+}
+
 #[test]
 fn what_plays_in_the_page_does_not_stop_it() {
     let window = Window {

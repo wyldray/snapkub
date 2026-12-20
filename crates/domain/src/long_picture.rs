@@ -4,11 +4,15 @@
 //! late are there, and whatever hangs over the lower edge has let go of it.
 
 mod frame;
+mod sides;
 
 use std::mem;
 
 pub use self::frame::Frame;
-use self::frame::{Column, Found, Shift};
+use self::{
+    frame::{Column, Found, Shift},
+    sides::Sides,
+};
 use crate::{
     geometry::PxSize,
     picture::{Picture, PictureError},
@@ -18,8 +22,6 @@ use crate::{
 pub const MOST_ROWS: i32 = 30_000;
 /// Half of what a picture may have at most, so that there is room for a backdrop and for copies.
 pub const MOST_PIXELS: usize = 50_000_000;
-/// Something at the side that is narrower than this is not worth a patch.
-const NARROWEST_SIDE: usize = 4;
 
 /// What the next look at the screen has to do with the picture so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,9 @@ pub enum Step {
     Lost,
 }
 
+/// Titles of pages are hardly ever higher than so many hundredths of the view.
+const BELOW_TITLE: i32 = 15;
+
 pub struct LongPicture {
     first: Picture,
     /// The rows that have left the view, in pieces.
@@ -42,6 +47,8 @@ pub struct LongPicture {
     last: Frame,
     /// The first row of `last` that has not been taken yet.
     from: i32,
+    /// Above this row something stands still, such as the title of a window.
+    title: i32,
     /// Where something at the lower edge stands still.
     foot: i32,
     columns: Vec<Column>,
@@ -54,6 +61,7 @@ impl LongPicture {
             gone: Vec::new(),
             gone_rows: 0,
             from: 0,
+            title: 0,
             foot: first.height(),
             columns: vec![Column::default(); first.picture().size().w.max(0) as usize],
             last: first,
@@ -75,17 +83,17 @@ impl LongPicture {
 
     /// How high the part is that really moves.
     pub fn view(&self) -> i32 {
-        (self.foot - self.from).max(1)
+        (self.foot - self.title).max(1)
     }
 
     /// What `add` would say. Changes nothing.
     pub fn look(&self, now: &Frame) -> Step {
-        step(&now.since(&self.last))
+        step(&now.since(&self.last, self.title..self.foot))
     }
 
     /// Goes on with what people see now.
     pub fn add(&mut self, now: Frame) -> Step {
-        let found = now.since(&self.last);
+        let found = now.since(&self.last, self.title..self.foot);
         let step = step(&found);
         match found {
             // It may show more than before, such as a picture that has come in since.
@@ -97,8 +105,13 @@ impl LongPicture {
     }
 
     fn go_down(&mut self, now: Frame, shift: &Shift) {
-        let until = (shift.by + shift.body.start).max(self.from);
+        // A title that shines through is hard to tell from what scrolls under it, so the seam lies well
+        // below. Not further than it has to: what comes in late is there in the later view.
+        let body = &shift.body;
+        let below = (now.height() * BELOW_TITLE / 100).min((body.end - body.start) / 2);
+        let until = (shift.by + body.start + below).max(self.from);
         self.take(until);
+        self.title = body.start;
         self.from = until - shift.by;
         self.foot = shift.foot;
         for (all, column) in self.columns.iter_mut().zip(&shift.columns) {
@@ -130,51 +143,14 @@ impl LongPicture {
         for rows in mem::take(&mut self.gone) {
             pixels.extend(rows);
         }
-        self.quiet_sides(&mut pixels);
-        Picture::new(size, pixels)
-    }
-
-    /// What stands still beside the part that moves, such as a list of chats or the scroll bar, would be
-    /// there again and again in slices. It is there once, at the top, and then only its ground.
-    fn quiet_sides(&self, pixels: &mut [u32]) {
-        let width = self.columns.len();
-        let moves = |column: &Column| column.moves();
-        let Some(left) = self.columns.iter().position(moves) else {
-            return;
+        let sides = Sides {
+            columns: &self.columns,
+            first: &self.first,
+            last: self.last.picture(),
+            foot: self.foot,
         };
-        let right = self
-            .columns
-            .iter()
-            .rposition(moves)
-            .map_or(width, |x| x + 1);
-        let height = pixels.len() / width.max(1);
-        let top = self.foot.max(0) as usize;
-        let foot = height.saturating_sub((self.last.height() - self.foot).max(0) as usize);
-        for side in [0..left, right..width] {
-            let fixed = self.columns[side.clone()].iter().filter(|c| c.is_fixed());
-            if fixed.count() < NARROWEST_SIDE {
-                continue;
-            }
-            for x in side {
-                let ground = self.ground(x);
-                let first = self.first.argb().iter().skip(x).step_by(width);
-                let rows = pixels.iter_mut().skip(x).step_by(width).take(foot);
-                let there = first.copied().take(top).chain(std::iter::repeat(ground));
-                for (pixel, colour) in rows.zip(there) {
-                    *pixel = colour;
-                }
-            }
-        }
-    }
-
-    /// The colour that a column has most often.
-    fn ground(&self, x: usize) -> u32 {
-        let column = self.first.argb().iter().skip(x).step_by(self.columns.len());
-        let mut colours: Vec<u32> = column.copied().collect();
-        colours.sort_unstable();
-        let runs = colours.chunk_by(|a, b| a == b);
-        let longest = runs.max_by_key(|run| run.len());
-        longest.and_then(|run| run.first()).copied().unwrap_or(0)
+        sides.quiet(&mut pixels);
+        Picture::new(size, pixels)
     }
 }
 

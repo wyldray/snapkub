@@ -21,6 +21,10 @@ struct Page {
     film: i32,
     /// Nothing above this hears the wheel.
     bar: i32,
+    /// These rows come in three looks after they have come into view.
+    late: (i32, i32),
+    /// The fourth turn goes so many rows too far.
+    slip: i32,
 }
 
 const PAGE: Page = Page {
@@ -30,6 +34,8 @@ const PAGE: Page = Page {
     is_coarse: false,
     film: 0,
     bar: 0,
+    late: (0, 0),
+    slip: 0,
 };
 
 /// Where the page is, where it glides to, and what else goes on.
@@ -40,6 +46,8 @@ struct State {
     /// What is left of a notch.
     rest: i32,
     time: i32,
+    /// For how many looks the late rows have been in view.
+    shown: i32,
     pointer: PxPoint,
     turns: Vec<i32>,
 }
@@ -144,20 +152,27 @@ impl ScreenSource for Desk {
 
     /// Glides a third of the way with every look.
     fn grab(&self, place: PxRect) -> Result<Picture, PortError> {
-        let (at, time) = {
+        let page = self.page;
+        let (late, late_end) = page.late;
+        let (at, time, is_there) = {
             let mut state = self.state();
             let left = state.to - state.at;
             state.at += if left.abs() < 4 { left } else { left / 3 };
             state.time += 1;
-            (state.at, state.time)
+            let is_in_view = late < late_end && state.at + place.h > late;
+            state.shown += i32::from(is_in_view);
+            (state.at, state.time, state.shown > 3)
         };
-        let page = self.page;
         let pixels = (0..place.w * place.h).map(|i| {
             let (x, y) = (i % place.w, i / place.w);
             if y < page.title {
                 return 0xFF33_66CC;
             }
-            page.pixel(x, y - page.title + at, time)
+            let row = y - page.title + at;
+            if !is_there && (late..late_end).contains(&row) {
+                return WHITE;
+            }
+            page.pixel(x, row, time)
         });
         Ok(Picture::new(place.size(), pixels.collect())?)
     }
@@ -183,7 +198,8 @@ impl Wheel for Desk {
         let unit = if page.is_coarse { WHEEL_NOTCH } else { 1 };
         let turned = state.rest / unit * unit;
         state.rest -= turned;
-        state.to = (state.to - turned * page.notch / WHEEL_NOTCH).clamp(0, page.end());
+        let slip = if state.turns.len() == 4 { page.slip } else { 0 };
+        state.to = (state.to - turned * page.notch / WHEEL_NOTCH + slip).clamp(0, page.end());
         true
     }
 }
@@ -227,6 +243,33 @@ fn something_that_plays_at_the_end_does_not_keep_it_going() {
     let mut this = Try::new(page);
     assert_eq!(this.run(900), Some(End::Bottom));
     this.check(PAGE.length);
+}
+
+#[test]
+fn what_comes_in_late_is_waited_for() {
+    let page = Page {
+        late: (600, 690),
+        ..PAGE
+    };
+    let mut this = Try::new(page);
+    assert_eq!(this.run(400), Some(End::Bottom));
+    this.check(PAGE.length);
+}
+
+#[test]
+fn one_step_that_went_too_far_does_not_make_all_others_short() {
+    let page = Page {
+        length: 4000,
+        slip: 260,
+        ..PAGE
+    };
+    let mut this = Try::new(page);
+    assert_eq!(this.run(900), Some(End::Bottom));
+    let turns = this.desk.state().turns.clone();
+    assert!(turns[3] < 0 && turns[4] > 0, "{turns:?}");
+    let back = turns[4..].iter().position(|by| *by == turns[3]);
+    assert!(back.is_some_and(|i| i < 6), "{turns:?}");
+    this.check(page.length);
 }
 
 #[test]

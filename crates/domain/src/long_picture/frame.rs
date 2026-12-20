@@ -14,12 +14,24 @@ const COMMON: usize = 8;
 /// So many distances are looked at closely, the likeliest first.
 const TRIES: usize = 3;
 /// So many rows have to have moved along, or it could be chance.
-const LEAST_ROWS: i32 = 12;
-/// Of the pieces of rows, so many in a hundred may look different although nothing has moved: something
-/// blinks or plays.
-const RESTLESS: usize = 8;
+const LEAST_ROWS: usize = 12;
+/// At least one in so many rows that say anything has to have moved along.
+const LEAST_SHARE: usize = 8;
+/// Of the rows that would have moved, so many in a hundred may look different although nothing has:
+/// something plays there, or a picture has come in.
+const RESTLESS: usize = 70;
+/// Where the part begins and ends that moves, so many rows that do neither weigh as much as one that
+/// moved: a picture has come in between them.
+const VAGUE: i32 = 4;
+/// Where lines of text look much alike, some rows of them match in the wrong place too, but never all.
+/// Between so many rows that match there may be one that does not.
+const CLEAN: usize = 5;
+/// What goes its own way at the right is at most one in so many columns.
+const WIDEST_SIDE: usize = 4;
 /// A row with fewer odd pixels than this is as good as one without.
 const ODD: u32 = 3;
+/// For mixing bits.
+const MIX: u64 = 0x517c_c1b7_2722_0a95;
 
 pub struct Frame {
     picture: Picture,
@@ -65,6 +77,13 @@ impl Column {
     }
 }
 
+/// How many rows moved along, of those that say anything.
+#[derive(Clone, Copy)]
+struct Share {
+    moved: usize,
+    telling: usize,
+}
+
 /// What a pixel says about a move: it was drawn anew as the move would have it, it stayed although the
 /// move would change it, or it did neither.
 #[derive(Clone, Copy, PartialEq)]
@@ -108,34 +127,76 @@ impl Frame {
         self.picture.size().h
     }
 
-    /// How this frame follows from an earlier one.
-    pub fn since(&self, before: &Self) -> Found {
+    /// The same for frames that look the same, and hardly ever for others.
+    pub fn print(&self) -> u64 {
+        let mix = |all: u64, mark: &u64| (all.rotate_left(7) ^ mark).wrapping_mul(MIX);
+        self.marks.iter().fold(0, mix)
+    }
+
+    /// How this frame follows from an earlier one. Only the rows in `body` can have moved, as far as
+    /// anybody knows.
+    pub fn since(&self, before: &Self, body: Range<i32>) -> Found {
         if self.picture.size() != before.picture.size() {
             return Found::Nothing;
         }
-        let pairs = || self.marks.iter().zip(&before.marks);
-        let changed = pairs().filter(|(a, b)| a != b).count();
-        if changed == 0 {
+        if self.marks == before.marks {
             return Found::Same;
         }
-        let found = self.likely_moves(before).into_iter().find_map(|by| {
-            if by > 0 {
+        let mut best: Option<(Shift, Share)> = None;
+        for by in self.likely_moves(before) {
+            let found = if by > 0 {
                 self.check(before, by)
             } else {
                 // Seen from the other side, people went down.
-                let back = before.check(self, -by)?;
-                Some(Shift { by, ..back })
+                let back = before.check(self, -by);
+                back.map(|(shift, share)| (Shift { by, ..shift }, share))
+            };
+            let Some((shift, share)) = found else {
+                continue;
+            };
+            let is_sure = share.moved * 2 > share.telling;
+            if best.as_ref().is_none_or(|(_, b)| share.moved > b.moved) {
+                best = Some((shift, share));
             }
-        });
-        if let Some(shift) = found {
-            return Found::Moved(shift);
+            if is_sure {
+                break;
+            }
         }
-        let telling = pairs().filter(|(a, b)| (*a | *b) & 1 == 1).count();
-        if changed * 100 <= telling * RESTLESS {
-            Found::Same
-        } else {
-            Found::Nothing
+        match best {
+            Some((shift, _)) => Found::Moved(shift),
+            None if self.stands_still(before, &body) => Found::Same,
+            None => Found::Nothing,
         }
+    }
+
+    /// Whether enough of the rows that could have moved are what they were. What never changes, such as a
+    /// list at the side, has no say in this.
+    fn stands_still(&self, before: &Self, body: &Range<i32>) -> bool {
+        let strips = self.strips;
+        let end = (body.end.max(0) as usize * strips).min(self.marks.len());
+        let range = (body.start.max(0) as usize * strips).min(end)..end;
+        let rows = || {
+            let now = self.marks[range.clone()].chunks_exact(strips);
+            now.zip(before.marks[range.clone()].chunks_exact(strips))
+        };
+        let mut is_lively = vec![false; strips];
+        for (now, old) in rows() {
+            for (lively, (a, b)) in is_lively.iter_mut().zip(now.iter().zip(old)) {
+                *lively |= a != b;
+            }
+        }
+        let (mut telling, mut changed) = (0, 0);
+        for (now, old) in rows() {
+            let pieces = now.iter().zip(old).zip(&is_lively);
+            let (mut same, mut other) = (0, 0);
+            for ((a, b), _) in pieces.filter(|(_, is_lively)| **is_lively) {
+                other += usize::from(a != b);
+                same += usize::from(a == b && a & 1 == 1);
+            }
+            telling += usize::from(same + other > 0);
+            changed += usize::from(other > same);
+        }
+        changed * 100 <= telling * RESTLESS
     }
 
     /// Distances that many pieces agree on, the likeliest first. Only what has changed has a vote, so what
@@ -182,7 +243,7 @@ impl Frame {
     }
 
     /// Looks at every pixel, whether it has moved up by this much.
-    fn check(&self, before: &Self, by: i32) -> Option<Shift> {
+    fn check(&self, before: &Self, by: i32) -> Option<(Shift, Share)> {
         let width = self.picture.size().w as usize;
         let overlap = (self.height() - by).max(0) as usize;
         // Only the columns in which anything moves: a list at the side that stays does not matter.
@@ -190,13 +251,25 @@ impl Frame {
         self.each_pixel(before, by, |_, x, witness| {
             moves[x] |= witness == Witness::Moved
         });
-        // In the order of `Witness`.
-        let mut counts = vec![[0u32; 3]; overlap];
-        self.each_pixel(before, by, |y, x, witness| {
-            if moves[x] {
-                counts[y][witness as usize] += 1;
-            }
-        });
+        let count = |moves: &[bool]| {
+            // In the order of `Witness`.
+            let mut counts = vec![[0u32; 3]; overlap];
+            self.each_pixel(before, by, |y, x, witness| {
+                if moves[x] {
+                    counts[y][witness as usize] += 1;
+                }
+            });
+            counts
+        };
+        let all = count(&moves);
+        let side = width - width / WIDEST_SIDE;
+        let edge = self.other_side(before, by, side, &all);
+        let counts = if edge < width {
+            moves[edge..].fill(false);
+            count(&moves)
+        } else {
+            all
+        };
         let rows: Vec<Row> = counts
             .iter()
             .map(|[moved, fixed, odd]| match () {
@@ -206,15 +279,15 @@ impl Frame {
                 () => Row::Odd,
             })
             .collect();
-        let body = longest_run(&rows)?;
-        let moved = rows[body.clone()]
-            .iter()
-            .filter(|r| **r == Row::Moved)
-            .count();
-        let telling = rows.iter().filter(|r| **r != Row::Silent).count();
-        if (moved as i32) < LEAST_ROWS || moved * 4 < telling {
+        let proof = &rows[longest_run(&rows, 1)?];
+        let moved = proof.iter().filter(|r| **r == Row::Moved).count();
+        let is_telling = |row: &&Row| **row != Row::Silent;
+        let others = proof.iter().filter(is_telling).count() - moved;
+        let telling = rows.iter().filter(is_telling).count();
+        if moved < LEAST_ROWS || others * CLEAN > moved || moved * LEAST_SHARE < telling {
             return None;
         }
+        let body = longest_run(&rows, VAGUE)?;
         let below = rows[body.end..].iter().position(|r| *r == Row::Fixed);
         let foot = below.map_or(self.height(), |y| (body.end + y) as i32 + by);
         // What stands above or below the body says nothing about its sides.
@@ -222,14 +295,42 @@ impl Frame {
         self.each_pixel(before, by, |y, x, witness| match witness {
             Witness::Moved if body.contains(&y) => columns[x].moved += 1,
             Witness::Fixed if body.contains(&y) => columns[x].fixed += 1,
+            Witness::Odd if x >= edge => columns[x].fixed += 1,
             _ => {}
         });
-        Some(Shift {
+        let shift = Shift {
             by,
             body: body.start as i32..body.end as i32,
             foot,
             columns,
-        })
+        };
+        Some((shift, Share { moved, telling }))
+    }
+
+    /// At the right, a scroll bar or a small map of the whole page goes its own way. Gives the first
+    /// column of that, or else the width. `counts` are the witnesses in each row, and what the columns
+    /// before `side` say is taken as true.
+    fn other_side(&self, before: &Self, by: i32, side: usize, counts: &[[u32; 3]]) -> usize {
+        let width = self.picture.size().w as usize;
+        let mut against = vec![0i32; width];
+        let mut within = vec![0u32; counts.len()];
+        self.each_pixel(before, by, |y, x, witness| {
+            within[y] += u32::from(x >= side && witness != Witness::Moved);
+        });
+        self.each_pixel(before, by, |y, x, witness| {
+            let [_, fixed, odd] = counts[y];
+            if x >= side && fixed + odd < within[y] + ODD {
+                against[x] += if witness == Witness::Moved { -1 } else { 1 };
+            }
+        });
+        let (mut edge, mut most, mut sum) = (width, 0, 0);
+        for x in (side..width).rev() {
+            sum += against[x];
+            if sum > most {
+                (edge, most) = (x, sum);
+            }
+        }
+        edge
     }
 
     fn each_pixel(&self, before: &Self, by: i32, mut tell: impl FnMut(usize, usize, Witness)) {
@@ -249,8 +350,9 @@ impl Frame {
     }
 }
 
-/// The stretch with the most rows that moved, and few others between them.
-fn longest_run(rows: &[Row]) -> Option<Range<usize>> {
+/// The stretch with the most rows that moved, and few others between them. Of those that do neither, so
+/// many count as one.
+fn longest_run(rows: &[Row], vague: i32) -> Option<Range<usize>> {
     let (mut best, mut most) = (None, 0);
     let (mut start, mut sum) = (0, 0);
     for (y, row) in rows.iter().enumerate() {
@@ -259,12 +361,13 @@ fn longest_run(rows: &[Row]) -> Option<Range<usize>> {
                 if sum <= 0 {
                     (start, sum) = (y, 0);
                 }
-                sum += 1;
+                sum += vague;
                 if sum > most {
                     (best, most) = (Some(start..y + 1), sum);
                 }
             }
-            Row::Fixed | Row::Odd => sum -= 1,
+            Row::Fixed => sum -= vague,
+            Row::Odd => sum -= 1,
             Row::Silent => {}
         }
     }
@@ -274,7 +377,6 @@ fn longest_run(rows: &[Row]) -> Option<Range<usize>> {
 /// Pieces that look the same have the same mark, and others hardly ever. What sees the screen leaves
 /// nothing useful in the highest byte of a pixel.
 fn mark(piece: &[u32], seed: u64) -> u64 {
-    const MIX: u64 = 0x517c_c1b7_2722_0a95;
     let colour = |pixel: &u32| pixel & 0x00ff_ffff;
     let first = piece.first().map_or(0, colour);
     let (mut hash, mut is_plain) = (seed, true);

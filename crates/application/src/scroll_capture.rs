@@ -21,12 +21,18 @@ use crate::ports::{PortError, ScreenSource, WHEEL_NOTCH, Wheel};
 const LOOK_AGAIN: Duration = Duration::from_millis(40);
 /// The same while nothing moves and nothing is expected to.
 const LOOK_IDLY: Duration = Duration::from_millis(100);
-/// Nothing that people scroll has moved earlier than this.
-const SOONEST: Duration = Duration::from_millis(80);
+/// Nothing that people scroll has come to rest earlier than this, and pictures in it take a moment to
+/// come in.
+const SOONEST: Duration = Duration::from_millis(150);
 /// Busy programs need this long to begin.
 const SLOW: Duration = Duration::from_millis(400);
 /// Something that plays never stands still. After this long it has to do.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// The same once it has played on for so many steps.
+const LESS_PATIENCE: Duration = Duration::from_millis(350);
+const PLAYS_ON: u8 = 2;
+/// Some windows glide on for longer than others, so it may take more than one turn back to find the place.
+const MOST_BACKS: u8 = 4;
 /// So much of the view may go by in one step. The rest is what the next view is recognized by.
 const STRIDE: f32 = 0.6;
 const LEAST_TURN: i32 = 30;
@@ -60,8 +66,8 @@ pub enum End {
 enum Turned {
     /// It is not known yet.
     Down,
-    /// That was too far, so this went back.
-    Back,
+    /// That was too far, so this went back, so many times by now.
+    Back(u8),
     Answered,
 }
 
@@ -73,12 +79,18 @@ pub struct ScrollCapture {
     mode: Mode,
     /// What the look before this one said.
     seen: Option<Step>,
+    /// What the screen looked like then.
+    print: u64,
+    /// In how many steps, one after the other, something went on playing.
+    restless: u8,
     turned: Turned,
     /// How far the wheel turned last, and when.
     turn: i32,
     since: Instant,
     /// The most rows that went by for one unit of the wheel.
     rate: f32,
+    /// No turn goes further than this. It shrinks when one went too far, and grows again after that.
+    limit: i32,
     /// How far it has turned since anything moved.
     fruitless: i32,
     has_moved: bool,
@@ -94,10 +106,13 @@ impl ScrollCapture {
             long: None,
             mode: Mode::Rolling,
             seen: None,
+            print: 0,
+            restless: 0,
             turned: Turned::Answered,
             turn: WHEEL_NOTCH,
             since: now,
             rate: 0.0,
+            limit: MOST_TURN,
             fruitless: 0,
             has_moved: false,
             tried: 0,
@@ -146,8 +161,9 @@ impl ScrollCapture {
         };
         let step = long.look(&frame);
         let is_still = self.seen.replace(step) == Some(step);
+        let is_calm = mem::replace(&mut self.print, frame.print()) == frame.print();
         let end = match self.mode {
-            Mode::Rolling | Mode::Paused => self.roll(frame, step, is_still, now, wheel),
+            Mode::Rolling | Mode::Paused => self.roll(frame, step, is_still && is_calm, now, wheel),
             Mode::ByHand | Mode::Behind => {
                 self.follow(frame, step, is_still);
                 None
@@ -208,12 +224,22 @@ impl ScrollCapture {
         let waited = now.saturating_duration_since(self.since);
         let is_slow = step == Step::Same && self.turned != Turned::Answered;
         let least = if is_slow { SLOW } else { SOONEST };
-        if waited < least || !(is_still || waited >= PATIENCE) {
+        let patience = if self.restless < PLAYS_ON {
+            PATIENCE
+        } else {
+            LESS_PATIENCE
+        };
+        if waited < least || !(is_still || waited >= patience) {
             return None;
         }
+        self.restless = if is_still {
+            0
+        } else {
+            self.restless.saturating_add(1)
+        };
         let turned = mem::replace(&mut self.turned, Turned::Answered);
         match step {
-            Step::Up(_) if turned == Turned::Back => return Some(End::Bottom),
+            Step::Up(_) if turned == Turned::Back(1) => return Some(End::Bottom),
             Step::Same if turned == Turned::Down => {
                 self.fruitless += self.turn;
                 if self.fruitless >= FRUITLESS {
@@ -229,31 +255,35 @@ impl ScrollCapture {
                     return None;
                 }
             }
-            Step::Lost if turned == Turned::Down && self.turn > LEAST_TURN => {
+            Step::Lost => {
                 // Either that was too far, or this is the end and something plays there. Going back the same
                 // way tells.
-                self.turned = Turned::Back;
+                let backs = match turned {
+                    Turned::Down if self.turn > LEAST_TURN => 1,
+                    Turned::Back(backs) if backs < MOST_BACKS => backs + 1,
+                    _ => {
+                        self.mode = Mode::Behind;
+                        return None;
+                    }
+                };
+                self.turned = Turned::Back(backs);
                 self.since = now;
                 self.seen = None;
                 wheel.turn(self.turn);
                 return None;
             }
-            Step::Lost => {
-                self.mode = Mode::Behind;
-                return None;
-            }
             Step::Down(by) => {
                 if turned == Turned::Down {
-                    self.learn(by);
+                    self.rate = self.rate.max(by as f32 / self.turn as f32);
+                    self.limit = (self.limit * 3 / 2).min(MOST_TURN);
                 }
                 self.fruitless = 0;
                 self.has_moved = true;
             }
             Step::Same | Step::Up(_) => {}
         }
-        if turned == Turned::Back {
-            // It was more than the whole view.
-            self.learn(self.view() * 2);
+        if matches!(turned, Turned::Back(_)) {
+            self.limit = self.turn / 2;
         }
         if let Some(long) = &mut self.long {
             long.add(frame);
@@ -266,20 +296,18 @@ impl ScrollCapture {
         self.long.as_ref().map_or(self.area.h, LongPicture::view)
     }
 
-    /// So many rows went by for the last turn.
-    fn learn(&mut self, rows: i32) {
-        self.rate = self.rate.max(rows as f32 / self.turn as f32);
-    }
-
     /// The wheel only turns while the pointer is where it should scroll. So people can go to a button, or
     /// to another window, and nothing else moves.
     fn turn_on(&mut self, now: Instant, wheel: &dyn Wheel) {
-        if self.rate > 0.0 {
-            let most = (self.view() as f32 * STRIDE / self.rate) as i32;
-            // Some programs hear only whole notches.
-            let whole = most / WHEEL_NOTCH * WHEEL_NOTCH;
-            self.turn = if whole > 0 { whole } else { most }.clamp(LEAST_TURN, MOST_TURN);
-        }
+        let most = if self.rate > 0.0 {
+            (self.view() as f32 * STRIDE / self.rate) as i32
+        } else {
+            WHEEL_NOTCH
+        };
+        let most = most.min(self.limit);
+        // Some programs hear only whole notches.
+        let whole = most / WHEEL_NOTCH * WHEEL_NOTCH;
+        self.turn = if whole > 0 { whole } else { most }.clamp(LEAST_TURN, MOST_TURN);
         self.since = now;
         self.seen = None;
         if self.area.contains(wheel.pointer()) && wheel.turn(-self.turn) {
