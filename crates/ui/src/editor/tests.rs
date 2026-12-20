@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use domain::{
-    document::{Badge, MAX_MARKS, PicPoint, Shape},
+    document::{Badge, Figure, Icon, MAX_MARKS, PicPoint, Shape},
     picture::Picture,
 };
 
@@ -310,9 +310,77 @@ fn bars_take_the_presses_that_fall_on_them() {
     assert_eq!(desk.marks(), 1);
 }
 
+#[test]
+fn the_icons_open_by_themselves_only_until_people_have_chosen_one() {
+    let mut desk = Desk::new(Home::Clipboard);
+    let is_open = |desk: &Desk| desk.editor.popup.is_some();
+    desk.tool(Tool::Icon);
+    assert!(is_open(&desk));
+    assert!(named(&assert_named(&desk.editor, "icons"), "ระวัง").role == Role::Choice(false));
+    // The keys of the tools still work, and Esc closes nothing but the icons.
+    assert_eq!(desk.key(0x41, false), None);
+    assert!(!is_open(&desk));
+    assert_eq!(desk.editor.editing.tool(), Tool::Arrow);
+    desk.tool(Tool::Icon);
+    assert_eq!(desk.key(0x1B, false), None);
+    assert!(!is_open(&desk));
+    desk.choose(EditorCommand::Icons);
+    desk.choose(EditorCommand::Icon(Icon::Heart));
+    assert!(!is_open(&desk));
+    desk.click((200, 200));
+    desk.tool(Tool::Icon);
+    assert!(!is_open(&desk));
+    // Another icon goes to the one that was touched last.
+    desk.click((200, 200));
+    desk.choose(EditorCommand::Icon(Icon::Bell));
+    let marks = desk.editor.document().marks();
+    let icons: Vec<Icon> = marks
+        .iter()
+        .filter_map(|mark| match mark.shape {
+            Shape::Icon { icon, .. } => Some(icon),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(icons, [Icon::Bell]);
+}
+
+#[test]
+fn figures_are_filled_and_emptied_where_they_are() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Figure);
+    desk.choose(EditorCommand::Figure(Figure::Star));
+    desk.drag((100, 100), (200, 200));
+    let last = |desk: &Desk| match desk
+        .editor
+        .document()
+        .marks()
+        .last()
+        .map(|m| m.shape.clone())
+    {
+        Some(Shape::Figure {
+            figure, is_filled, ..
+        }) => Some((figure, is_filled)),
+        _ => None,
+    };
+    assert_eq!(last(&desk), Some((Figure::Star, false)));
+    // Nothing is picked yet, so this is for the next one.
+    desk.choose(EditorCommand::Filled);
+    assert_eq!(last(&desk), Some((Figure::Star, false)));
+    // The top of the star.
+    desk.click((150, 100));
+    assert!(!desk.editor.choices().is_filled);
+    desk.choose(EditorCommand::Filled);
+    desk.choose(EditorCommand::Figure(Figure::Diamond));
+    assert_eq!(last(&desk), Some((Figure::Diamond, true)));
+    desk.choose(EditorCommand::Undo);
+    assert_eq!(last(&desk), Some((Figure::Star, true)));
+}
+
 /// The row of the list in which this font is.
 fn row(desk: &Desk, name: &str) -> usize {
-    let list = desk.editor.fonts.as_ref().expect("the list is open");
+    let Some(Popup::Fonts(list)) = &desk.editor.popup else {
+        return 0;
+    };
     let found = (0..).find(|row| match list.font(*row) {
         Some(font) => font.is_some_and(|font| font.as_str() == name),
         None => *row > 2_000,
@@ -348,7 +416,7 @@ fn a_font_is_for_the_words_being_typed_and_for_text_that_is_there() {
     let arial = row(&desk, "Arial");
     assert_eq!(desk.choose(EditorCommand::Font(arial)), None);
     // The list has done its part, and people go on typing.
-    assert!(desk.editor.fonts.is_none() && desk.editor.is_writing());
+    assert!(desk.editor.popup.is_none() && desk.editor.is_writing());
     desk.write("!");
     desk.key(ENTER, false);
     assert_eq!(desk.texts(), ["สวัสดี!"]);
@@ -379,19 +447,19 @@ fn the_list_of_fonts_has_the_keys_the_wheel_and_the_pointer_while_it_is_open() {
     desk.write("p");
     assert_eq!(desk.editor.editing.tool(), Tool::Text);
     assert_eq!(desk.key(ESCAPE, false), None);
-    assert!(desk.editor.fonts.is_none());
+    assert!(desk.editor.popup.is_none());
 
     // A click beside it only closes it.
     desk.choose(EditorCommand::Fonts);
     desk.click((20, 20));
-    assert!(desk.editor.fonts.is_none() && !desk.editor.is_writing());
+    assert!(desk.editor.popup.is_none() && !desk.editor.is_writing());
     // So does its own button, and every other one.
     desk.choose(EditorCommand::Fonts);
     desk.choose(EditorCommand::Fonts);
-    assert!(desk.editor.fonts.is_none());
+    assert!(desk.editor.popup.is_none());
     desk.choose(EditorCommand::Fonts);
     desk.tool(Tool::Pen);
-    assert!(desk.editor.fonts.is_none());
+    assert!(desk.editor.popup.is_none());
 }
 
 #[test]
@@ -504,7 +572,7 @@ fn drawing_only_what_changed_looks_like_drawing_everything() {
             Tool::Pen,
             Tool::Highlighter,
             Tool::Arrow,
-            Tool::Frame,
+            Tool::Figure,
             Tool::Cover,
         ] {
             desk.tool(tool);
@@ -643,9 +711,10 @@ fn every_tool_in_every_state_of_the_editor_has_names_for_all_that_is_shown() {
         (Tool::Pen, words::PEN),
         (Tool::Highlighter, words::HIGHLIGHTER),
         (Tool::Arrow, words::ARROW),
-        (Tool::Frame, words::FRAME),
+        (Tool::Figure, words::FIGURE),
         (Tool::Text, words::TEXT),
         (Tool::Step, words::STEP),
+        (Tool::Icon, words::ICON),
         (Tool::Cover, words::COVER),
         (Tool::Crop, words::CROP),
     ];
@@ -658,6 +727,8 @@ fn every_tool_in_every_state_of_the_editor_has_names_for_all_that_is_shown() {
         for (tool, _) in tools {
             for (what, setup) in &states {
                 let mut desk = Desk::new(home);
+                // So that the icons do not open.
+                desk.choose(EditorCommand::Icon(Icon::Tick));
                 desk.tool(tool);
                 setup(&mut desk, tool);
                 let label = format!("{home:?}, {tool:?}, {what}");

@@ -1,7 +1,7 @@
 //! Where everything is in the editor's window, in design units.
 
 use domain::{
-    document::{BACKGROUND_PADDING, Badge, Document},
+    document::{BACKGROUND_PADDING, Badge, Document, Figure},
     geometry::{DipRect, DipSize, PxSize, Scale},
 };
 
@@ -20,9 +20,9 @@ const TOOLS_PAD: f32 = 5.0;
 const TOOLS_GAP: f32 = 2.0;
 /// Tools that draw are apart from those that take away or add around.
 const TOOLS_BREAK: f32 = 12.0;
-pub const TOOLS: usize = 9;
+pub const TOOLS: usize = 10;
 /// This many come before the break.
-const TOOLS_DRAWING: usize = 6;
+const TOOLS_DRAWING: usize = 7;
 /// The tools take this much of the window's left side.
 const SIDE: f32 = EDGE + BUTTON + 2.0 * TOOLS_PAD;
 /// Around the picture, for its shadow and for drags that begin beside it.
@@ -59,10 +59,16 @@ pub enum Tray {
     Font,
     /// The kinds of badges for step numbers.
     Badges,
+    /// The figures, and whether they are filled.
+    Figures,
+    /// The button that opens the icons.
+    Icon,
 }
 
 /// Small buttons next to each other, such as those for the badges.
 const SMALL: f32 = 38.0;
+/// Between them and a button that does something else.
+const APART: f32 = 10.0;
 
 impl Tray {
     fn width(self) -> f32 {
@@ -70,6 +76,8 @@ impl Tray {
             Self::Nothing => return 0.0,
             Self::Font => 188.0,
             Self::Badges => Badge::ALL.len() as f32 * SMALL,
+            Self::Figures => Figure::ALL.len() as f32 * SMALL + APART + BUTTON,
+            Self::Icon => 168.0,
         };
         TRAY_BEFORE + inside + TRAY_AFTER
     }
@@ -217,6 +225,12 @@ impl Plan {
     pub fn small(&self, tray: Tray, index: usize) -> DipRect {
         let r = self.tray(tray);
         DipRect::new(r.x + index as f32 * SMALL, r.y, SMALL, r.h)
+    }
+
+    /// The button that is alone at the end of the tray.
+    pub fn at_the_end(&self, tray: Tray) -> DipRect {
+        let r = self.tray(tray);
+        DipRect::new(r.right() - BUTTON, r.y, BUTTON, r.h)
     }
 
     /// The line between the colours and the tray.

@@ -23,6 +23,15 @@ pub enum Handle {
     End,
 }
 
+impl Handle {
+    fn is_corner(self) -> bool {
+        matches!(
+            self,
+            Self::TopLeft | Self::TopRight | Self::BottomRight | Self::BottomLeft
+        )
+    }
+}
+
 /// Eight compass directions in steps of 45 degrees, starting east and turning towards the bottom of the picture.
 /// A table, so straight up and straight across come out exactly straight.
 const COMPASS: [(f32, f32); 8] = [
@@ -90,8 +99,10 @@ impl Shape {
             Self::Arrow { from, to, .. } => vec![(Handle::Start, *from), (Handle::End, *to)],
             Self::Pen { .. }
             | Self::Highlighter { .. }
-            | Self::Frame { .. }
+            | Self::Figure { .. }
             | Self::Cover { .. } => box_handles(self.extent()).to_vec(),
+            // It stays square, so there is nothing to pull at its sides.
+            Self::Icon { rect, .. } => box_handles(*rect).into_iter().step_by(2).collect(),
             Self::Step { at, badge, aim, .. } => {
                 let tip = badge.tip(*at, *aim, density);
                 tip.map(|tip| (Handle::End, tip)).into_iter().collect()
@@ -117,8 +128,11 @@ impl Shape {
                 Handle::End => *tip = end_for(*from, to, constrain, area),
                 _ => return None,
             },
-            Self::Frame { rect, .. } | Self::Highlighter { rect, .. } => {
+            Self::Figure { rect, .. } | Self::Highlighter { rect, .. } => {
                 *rect = dragged_box(*rect, handle, to, constrain, area)?;
+            }
+            Self::Icon { rect, .. } if handle.is_corner() => {
+                *rect = dragged_box(*rect, handle, to, true, area)?;
             }
             Self::Cover { rect } => *rect = dragged_box(*rect, handle, to, false, area)?,
             Self::Pen { stroke, .. } => {
@@ -135,7 +149,7 @@ impl Shape {
             Self::Step { at, badge, aim, .. } if handle == Handle::End && badge.points() => {
                 *aim = direction(*at, to, constrain).unwrap_or(*aim);
             }
-            Self::Text { .. } | Self::Step { .. } => return None,
+            Self::Text { .. } | Self::Step { .. } | Self::Icon { .. } => return None,
         }
         Some(shape)
     }
@@ -220,6 +234,8 @@ fn rescale(v: f32, from: (f32, f32), onto: (f32, f32)) -> f32 {
 mod tests {
     use super::*;
     use crate::document::badge::{Badge, DOWN};
+    use crate::document::figure::Figure;
+    use crate::document::icon::Icon;
     use crate::document::mark::Swatch;
     use crate::document::stroke::Stroke;
 
@@ -230,9 +246,11 @@ mod tests {
     }
 
     fn frame(l: f32, t: f32, r: f32, b: f32) -> Shape {
-        Shape::Frame {
+        Shape::Figure {
             rect: PicRect::new(l, t, r, b),
             colour: Swatch::Orange,
+            figure: Figure::Box,
+            is_filled: false,
         }
     }
 
@@ -387,6 +405,21 @@ mod tests {
             _ => Vec::new(),
         };
         assert_eq!(points.get(1), Some(&pt(200.0, 180.0)));
+    }
+
+    #[test]
+    fn an_icon_is_pulled_by_its_corners_and_stays_square() {
+        let icon = Shape::Icon {
+            rect: PicRect::new(100.0, 100.0, 150.0, 150.0),
+            colour: Swatch::Orange,
+            icon: Icon::Heart,
+        };
+        assert_eq!(icon.handles(1.0).len(), 4);
+        let pulled = icon.reshaped(Handle::BottomRight, pt(200.0, 130.0), false, AREA);
+        let wanted = PicRect::new(100.0, 100.0, 200.0, 200.0);
+        assert_eq!(pulled.unwrap().extent(), wanted);
+        let by_a_side = icon.reshaped(Handle::Right, pt(200.0, 130.0), false, AREA);
+        assert!(by_a_side.is_none());
     }
 
     #[test]

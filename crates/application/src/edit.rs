@@ -6,8 +6,8 @@
 
 use domain::{
     document::{
-        Badge, Choices, Document, DocumentError, FontName, Handle, History, Mark, MarkId, PicPoint,
-        PicRect, Shape, StrokeBuilder, Swatch, Text,
+        Badge, Choices, Document, DocumentError, Figure, FontName, Handle, History, Icon, Mark,
+        MarkId, PicPoint, PicRect, Shape, StrokeBuilder, Swatch, Text,
     },
     picture::Picture,
 };
@@ -17,9 +17,11 @@ pub enum Tool {
     Pen,
     Highlighter,
     Arrow,
-    Frame,
+    /// Boxes, circles, stars and so on.
+    Figure,
     Text,
     Step,
+    Icon,
     Cover,
     Crop,
 }
@@ -255,17 +257,35 @@ impl Editing {
 
     /// The badge for the next step number, and for the one that was touched last.
     pub fn choose_badge(&mut self, badge: Badge) {
-        self.let_go();
         self.choices.badge = badge;
+        self.change_picked(|now, id| now.with_badge(id, badge));
+    }
+
+    /// The figure that is drawn next, and for the one that was touched last.
+    pub fn choose_figure(&mut self, figure: Figure, is_filled: bool) {
+        (self.choices.figure, self.choices.is_filled) = (figure, is_filled);
+        self.change_picked(|now, id| now.with_figure(id, figure, is_filled));
+    }
+
+    /// The icon that is placed next, and for the one that was touched last.
+    pub fn choose_icon(&mut self, icon: Icon) {
+        self.choices.icon = Some(icon);
+        self.change_picked(|now, id| now.with_icon(id, icon));
+    }
+
+    /// Does nothing to marks that cannot be changed like this.
+    fn change_picked(
+        &mut self,
+        change: impl FnOnce(&Document, MarkId) -> Result<Document, DocumentError>,
+    ) {
+        self.let_go();
         let Picked::Mark(id) = self.picked else {
             return;
         };
         let now = self.document();
-        let is_other = matches!(
-            now.mark(id).map(|m| &m.shape),
-            Some(Shape::Step { badge: old, .. }) if *old != badge
-        );
-        if is_other && let Ok(next) = now.with_badge(id, badge) {
+        if let Ok(next) = change(now, id)
+            && next.mark(id) != now.mark(id)
+        {
             self.history.commit(next);
         }
     }
@@ -298,9 +318,10 @@ impl Editing {
             (self.tool, shape),
             (Tool::Highlighter, Shape::Highlighter { .. })
                 | (Tool::Arrow, Shape::Arrow { .. })
-                | (Tool::Frame, Shape::Frame { .. })
+                | (Tool::Figure, Shape::Figure { .. })
                 | (Tool::Text, Shape::Text { .. })
                 | (Tool::Step, Shape::Step { .. })
+                | (Tool::Icon, Shape::Icon { .. })
                 | (Tool::Cover, Shape::Cover { .. })
         )
     }
@@ -319,6 +340,10 @@ impl Editing {
         match shape {
             Some(Shape::Text { font, .. }) => self.choices.font = font.clone(),
             Some(Shape::Step { badge, .. }) => self.choices.badge = *badge,
+            Some(Shape::Icon { icon, .. }) => self.choices.icon = Some(*icon),
+            Some(Shape::Figure {
+                figure, is_filled, ..
+            }) => (self.choices.figure, self.choices.is_filled) = (*figure, *is_filled),
             _ => {}
         }
         if let Some(colour) = colour {
@@ -340,11 +365,14 @@ impl Editing {
         self.picked = Picked::Nothing;
         match self.tool {
             Tool::Text => return Some(Spot { at, mark: None }),
-            Tool::Step => {
+            Tool::Step | Tool::Icon => {
                 self.history.begin_drag();
                 let before = self.document().clone();
-                // It is there at once, and turns if people go on to drag.
-                self.add(before.step_at(at, self.colour, self.choices.badge));
+                // It is there at once, and turns or grows if people go on to drag.
+                self.add(match self.tool {
+                    Tool::Step => before.step_at(at, self.colour, self.choices.badge),
+                    _ => before.icon_at(at, self.colour, self.choices.icon.unwrap_or_default()),
+                });
                 self.grip = Some(Grip::Drawing {
                     before,
                     from: at,
@@ -352,7 +380,7 @@ impl Editing {
                 });
             }
             Tool::Crop => self.grip = Some(Grip::Cropping { from: at, to: at }),
-            Tool::Pen | Tool::Highlighter | Tool::Arrow | Tool::Frame | Tool::Cover => {
+            Tool::Pen | Tool::Highlighter | Tool::Arrow | Tool::Figure | Tool::Cover => {
                 self.history.begin_drag();
                 let before = self.document().clone();
                 let line = (self.tool == Tool::Pen).then(|| {
@@ -373,7 +401,7 @@ impl Editing {
     /// The pointer moved with the button down. `constrain` is Shift: what points turns in steps
     /// of 45 degrees and boxes are square.
     pub fn drag(&mut self, at: PicPoint, constrain: bool) {
-        let (tool, colour, badge) = (self.tool, self.colour, self.choices.badge);
+        let (tool, colour) = (self.tool, self.colour);
         let next = match &mut self.grip {
             None => return,
             Some(Grip::Cropping { to, .. }) => {
@@ -401,9 +429,15 @@ impl Editing {
                 if let Some(line) = line {
                     line.push(at);
                 }
-                let shape = match tool {
-                    Tool::Step => Some(before.step_from_drag(*from, at, colour, badge, constrain)),
-                    _ => drawn(before, tool, colour, *from, line.as_ref(), at, constrain),
+                let shape = match line {
+                    Some(line) => line.stroke().map(|stroke| Shape::Pen { stroke, colour }),
+                    None => drawn(
+                        before,
+                        tool,
+                        (colour, &self.choices),
+                        (*from, at),
+                        constrain,
+                    ),
                 };
                 shape
                     .ok_or(DocumentError::TooSmall)
@@ -584,35 +618,32 @@ fn reworded(
     next.with_moved(id, at.x - old.x, at.y - old.y)
 }
 
-/// The mark that a drag makes, or `None` while there is nothing to see. `line` is what the pen has drawn so
-/// far; the other tools only look at where the drag began and where it is.
+/// The mark that a drag makes with any tool but the pen.
 fn drawn(
     document: &Document,
     tool: Tool,
-    colour: Swatch,
-    from: PicPoint,
-    line: Option<&StrokeBuilder>,
-    to: PicPoint,
+    (colour, choices): (Swatch, &Choices),
+    (from, to): (PicPoint, PicPoint),
     constrain: bool,
 ) -> Option<Shape> {
     Some(match tool {
-        Tool::Pen => Shape::Pen {
-            stroke: line?.stroke()?,
-            colour,
-        },
         Tool::Highlighter => Shape::Highlighter {
             rect: document.box_from_drag(from, to, constrain),
             colour,
         },
         Tool::Arrow => document.arrow_from_drag(from, to, colour, constrain),
-        Tool::Frame => Shape::Frame {
+        Tool::Figure => Shape::Figure {
             rect: document.box_from_drag(from, to, constrain),
             colour,
+            figure: choices.figure,
+            is_filled: choices.is_filled,
         },
+        Tool::Step => document.step_from_drag(from, to, colour, choices.badge, constrain),
+        Tool::Icon => document.icon_from_drag(from, to, colour, choices.icon.unwrap_or_default()),
         Tool::Cover => Shape::Cover {
             rect: PicRect::between(from, to),
         },
-        Tool::Text | Tool::Step | Tool::Crop => return None,
+        Tool::Pen | Tool::Text | Tool::Crop => return None,
     })
 }
 
@@ -662,7 +693,7 @@ mod tests {
             Tool::Pen,
             Tool::Highlighter,
             Tool::Arrow,
-            Tool::Frame,
+            Tool::Figure,
             Tool::Cover,
         ] {
             e.take(tool);
@@ -776,7 +807,7 @@ mod tests {
     #[test]
     fn a_colour_is_for_the_next_mark_unless_one_was_touched() {
         let mut e = editing();
-        e.take(Tool::Frame);
+        e.take(Tool::Figure);
         drag(&mut e, pt(50.0, 50.0), pt(150.0, 150.0));
         e.choose(Swatch::Blue);
         assert_eq!(shapes(&e)[0].colour(), Some(Swatch::Orange));
@@ -986,7 +1017,7 @@ mod tests {
         assert!(e.undo() && e.undo());
         assert_eq!(highlight(&e), PicRect::new(10.0, 50.0, 100.0, 70.0));
         // Other tools draw over it.
-        e.take(Tool::Frame);
+        e.take(Tool::Figure);
         assert_eq!(e.under(pt(55.0, 60.0), REACH), Under::Ground);
     }
 
@@ -1086,6 +1117,48 @@ mod tests {
             _ => None,
         });
         texts.collect()
+    }
+
+    #[test]
+    fn an_icon_is_placed_by_a_click_and_sized_by_a_drag() {
+        let boxes = |e: &Editing| -> Vec<PicRect> {
+            let icons = shapes(e).into_iter().filter_map(|shape| match shape {
+                Shape::Icon { rect, .. } => Some(rect),
+                _ => None,
+            });
+            icons.collect()
+        };
+        let mut e = editing();
+        e.take(Tool::Icon);
+        e.press(pt(200.0, 150.0), REACH);
+        e.release();
+        let usual = PicRect::new(176.0, 126.0, 224.0, 174.0);
+        assert_eq!(boxes(&e), [usual]);
+        // At the edge all of it stays on the picture.
+        e.press(pt(398.0, 10.0), REACH);
+        e.release();
+        let in_the_corner = PicRect::new(352.0, 0.0, 400.0, 48.0);
+        assert_eq!(boxes(&e), [usual, in_the_corner]);
+        drag(&mut e, pt(20.0, 20.0), pt(120.0, 60.0));
+        let large = PicRect::new(20.0, 20.0, 120.0, 120.0);
+        assert_eq!(boxes(&e), [usual, in_the_corner, large]);
+        // The next press takes hold of it, and another icon goes there.
+        e.choose_icon(Icon::Flag);
+        e.press(pt(70.0, 70.0), REACH);
+        e.release();
+        assert_eq!(e.choices().icon, Some(Icon::Tick));
+        e.choose_icon(Icon::Bell);
+        assert!(
+            matches!(shapes(&e)[2], Shape::Icon { icon: Icon::Bell, rect, .. } if rect == large)
+        );
+        assert!(e.undo());
+        assert!(matches!(
+            shapes(&e)[2],
+            Shape::Icon {
+                icon: Icon::Tick,
+                ..
+            }
+        ));
     }
 
     /// The number, its badge and where its tip is.
@@ -1195,7 +1268,7 @@ mod tests {
             (Tool::Pen, true),
             (Tool::Highlighter, false),
             (Tool::Arrow, false),
-            (Tool::Frame, false),
+            (Tool::Figure, false),
             (Tool::Cover, false),
         ] {
             let mut e = editing();

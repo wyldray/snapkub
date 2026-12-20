@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use super::badge::Badge;
+use super::figure::Figure;
 use super::geom::PicPoint;
 use super::geom::PicRect;
+use super::icon::Icon;
 use super::stroke::Stroke;
 use crate::typing::{is_unseen, is_unwanted};
 
@@ -13,7 +15,7 @@ pub const PEN_WIDTH: f32 = 4.0;
 /// The highlighter lets the picture show through its box at this strength.
 pub const HIGHLIGHTER_ALPHA: f32 = 0.38;
 pub const ARROW_WIDTH: f32 = 4.5;
-pub const FRAME_WIDTH: f32 = 4.0;
+pub const FIGURE_WIDTH: f32 = 4.0;
 /// Each side of an arrow head is this long and leans this many radians off the shaft.
 pub const ARROW_HEAD_LENGTH: f32 = 18.0;
 pub const ARROW_HEAD_ANGLE: f32 = 0.5;
@@ -64,9 +66,18 @@ pub enum Shape {
         to: PicPoint,
         colour: Swatch,
     },
-    Frame {
+    Figure {
         rect: PicRect,
         colour: Swatch,
+        figure: Figure,
+        /// Full of colour, or only a line.
+        is_filled: bool,
+    },
+    /// Always square.
+    Icon {
+        rect: PicRect,
+        colour: Swatch,
+        icon: Icon,
     },
     /// `at` is where the first line's baseline starts, as the design places it.
     Text {

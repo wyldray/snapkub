@@ -11,7 +11,10 @@ use domain::{
     geometry::{DipPoint, DipRect, DipSize},
 };
 
-use super::{EditorCommand, centred, look};
+use super::{
+    EditorCommand, centred, look,
+    popup::{Answer, keys},
+};
 use crate::{
     fonts::Installed,
     icons,
@@ -39,33 +42,11 @@ const WHEEL: f32 = 3.0;
 /// Letters that come faster than this after each other belong to the same name.
 const SAME_NAME: Duration = Duration::from_millis(1_000);
 
-mod keys {
-    pub const TAB: u16 = 0x09;
-    pub const ENTER: u16 = 0x0D;
-    pub const ESC: u16 = 0x1B;
-    pub const SPACE: u16 = 0x20;
-    pub const PAGE_UP: u16 = 0x21;
-    pub const PAGE_DOWN: u16 = 0x22;
-    pub const END: u16 = 0x23;
-    pub const HOME: u16 = 0x24;
-    pub const UP: u16 = 0x26;
-    pub const DOWN: u16 = 0x28;
-}
-
 enum Row {
     Heading(&'static str),
     /// The app's own font.
     Own,
     Font(Installed),
-}
-
-/// What a key did to the list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Answer {
-    Nothing,
-    /// This row was chosen.
-    Take(usize),
-    Close,
 }
 
 pub struct FontList {
@@ -127,7 +108,7 @@ impl FontList {
         let page = (self.lines().h / ROW) as usize;
         match key.code {
             keys::ESC => return Answer::Close,
-            keys::ENTER | keys::TAB => return Answer::Take(self.at),
+            keys::ENTER | keys::TAB => return Answer::Take(EditorCommand::Font(self.at)),
             keys::UP => self.go_to(self.at.saturating_sub(1), false),
             keys::DOWN => self.go_to(self.at + 1, true),
             keys::PAGE_UP => self.go_to(self.at.saturating_sub(page), false),
@@ -409,7 +390,10 @@ mod tests {
         assert_eq!(list.news(), Some("Foreign 39"));
         press(&mut list, keys::DOWN);
         assert_eq!(list.news(), Some("Foreign 39"));
-        assert_eq!(press(&mut list, keys::ENTER), Answer::Take(list.at));
+        assert_eq!(
+            press(&mut list, keys::ENTER),
+            Answer::Take(EditorCommand::Font(list.at))
+        );
         press(&mut list, keys::HOME);
         assert_eq!(list.news(), Some("Prompt"));
         assert_eq!(press(&mut list, keys::ESC), Answer::Close);

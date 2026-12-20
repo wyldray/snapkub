@@ -2,8 +2,10 @@
 //! turns the pointer, the keys and the buttons into that, and shows the result.
 
 mod font_list;
+mod icon_grid;
 mod look;
 mod plan;
+mod popup;
 #[cfg(test)]
 mod tests;
 
@@ -18,7 +20,8 @@ use application::{
 };
 use domain::{
     document::{
-        Badge, Choices, Document, Fit, FontName, Handle, Mark, MarkId, PicRect, Swatch, TEXT_SIZE,
+        Badge, Choices, Document, Figure, Fit, FontName, Handle, Icon, Mark, MarkId, PicRect,
+        Swatch, TEXT_SIZE,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     motion::{self, Motion, mix},
@@ -29,13 +32,15 @@ use platform::event_loop::Next;
 use crate::{
     inbox::{Cursor, KeyPress},
     painter::{Studio, Type},
-    panel::Hand,
+    panel::{Control, Hand},
     sheet,
     strings::editor as words,
     text_field::{self, TextField, Wish},
 };
-use font_list::{Answer, FontList};
+use font_list::FontList;
+use icon_grid::IconGrid;
 use plan::{Plan, Tray};
+use popup::{Answer, Popup};
 
 /// Most characters of one text. More belongs into a document.
 pub const MOST_TYPED: usize = 200;
@@ -102,6 +107,12 @@ pub enum EditorCommand {
     /// The font in this row of the list.
     Font(usize),
     Badge(Badge),
+    Figure(Figure),
+    /// Figures are full of colour, or only a line again.
+    Filled,
+    /// Opens or closes the icons.
+    Icons,
+    Icon(Icon),
     /// Answers to the question before closing.
     Lose,
     Keep,
@@ -210,8 +221,8 @@ pub struct Editor {
     /// What the pointer is at. Nothing where a press would do nothing.
     under: Option<Under>,
     is_asking: bool,
-    /// The list of fonts, while it is open.
-    fonts: Option<FontList>,
+    /// What is open above the bar.
+    popup: Option<Popup>,
     done: Option<(Done, Instant)>,
     pop: Option<Pop>,
     /// How large the picture is drawn while it settles.
@@ -235,7 +246,7 @@ impl Editor {
             writing: None,
             under: None,
             is_asking: false,
-            fonts: None,
+            popup: None,
             done: None,
             pop: None,
             grown: 1.0,
@@ -313,8 +324,8 @@ impl Editor {
         self.plan = Plan::new(self.document(), scale, free);
         self.under = None;
         self.lay_field(studio);
-        if let Some(fonts) = &mut self.fonts {
-            fonts.lay(self.plan.popup(Tray::Font, font_list::SIZE));
+        if let Some(popup) = &mut self.popup {
+            popup.lay(&self.plan);
         }
     }
 
@@ -339,6 +350,8 @@ impl Editor {
             _ if self.editing.picked() == Picked::Backdrop => Tray::Nothing,
             Tool::Text => Tray::Font,
             Tool::Step => Tray::Badges,
+            Tool::Figure => Tray::Figures,
+            Tool::Icon => Tray::Icon,
             _ => Tray::Nothing,
         }
     }
@@ -360,8 +373,8 @@ impl Editor {
     // Buttons and keys
 
     pub fn choose(&mut self, command: EditorCommand, studio: &Studio) -> Option<Want> {
-        // Whatever people do, the list has done its part.
-        let fonts = self.fonts.take();
+        // Whatever people do, what was open has done its part.
+        let popup = self.popup.take();
         // Colours and fonts are for the words that people are typing, too.
         let is_look = matches!(
             command,
@@ -399,6 +412,10 @@ impl Editor {
                 self.editing.take(tool);
                 // Another tool takes hold of other marks.
                 self.under = None;
+                // Nobody can know which icon would come.
+                if tool == Tool::Icon && self.choices().icon.is_none() {
+                    self.open_icons();
+                }
             }
             EditorCommand::Backdrop => {
                 if self.editing.toggle_backdrop().is_err() {
@@ -408,10 +425,24 @@ impl Editor {
             }
             EditorCommand::Colour(colour) => self.editing.choose(colour),
             EditorCommand::Badge(badge) => self.editing.choose_badge(badge),
-            EditorCommand::Fonts if fonts.is_none() => self.open_fonts(studio),
-            EditorCommand::Fonts => {}
+            EditorCommand::Figure(figure) => {
+                let is_filled = self.choices().is_filled;
+                self.editing.choose_figure(figure, is_filled);
+            }
+            EditorCommand::Filled => {
+                let Choices {
+                    figure, is_filled, ..
+                } = *self.choices();
+                self.editing.choose_figure(figure, !is_filled);
+            }
+            EditorCommand::Icons if popup.is_none() => self.open_icons(),
+            EditorCommand::Icon(icon) => self.editing.choose_icon(icon),
+            EditorCommand::Fonts if popup.is_none() => self.open_fonts(studio),
+            EditorCommand::Fonts | EditorCommand::Icons => {}
             EditorCommand::Font(row) => {
-                if let Some(font) = fonts.and_then(|list| list.font(row)) {
+                if let Some(Popup::Fonts(list)) = popup
+                    && let Some(font) = list.font(row)
+                {
                     self.use_font(font, studio);
                 }
             }
@@ -429,11 +460,16 @@ impl Editor {
     }
 
     fn open_fonts(&mut self, studio: &Studio) {
-        self.fonts = Some(FontList::new(
+        self.popup = Some(Popup::Fonts(FontList::new(
             studio.installed_fonts(),
             self.choices().font.as_ref(),
             self.plan.popup(Tray::Font, font_list::SIZE),
-        ));
+        )));
+    }
+
+    fn open_icons(&mut self) {
+        let place = self.plan.popup(Tray::Icon, icon_grid::SIZE);
+        self.popup = Some(Popup::Icons(IconGrid::new(self.choices().icon, place)));
     }
 
     /// For the text that was touched last, and for what comes next.
@@ -457,7 +493,7 @@ impl Editor {
         if self.is_writing() {
             return self.choose(EditorCommand::Close, studio);
         }
-        self.fonts = None;
+        self.popup = None;
         if self.editing.call_off() || std::mem::take(&mut self.is_asking) {
             return None;
         }
@@ -466,15 +502,14 @@ impl Editor {
 
     /// A key that no button took.
     pub fn key(&mut self, key: KeyPress, studio: &Studio) -> Option<Want> {
-        if let Some(fonts) = &mut self.fonts {
-            return match fonts.key(key) {
-                Answer::Nothing => None,
-                Answer::Take(row) => self.choose(EditorCommand::Font(row), studio),
-                Answer::Close => {
-                    self.fonts = None;
-                    None
-                }
-            };
+        match self.popup.as_mut().map(|popup| popup.key(key)) {
+            None | Some(Answer::NotMine) => {}
+            Some(Answer::Nothing) => return None,
+            Some(Answer::Take(command)) => return self.choose(command, studio),
+            Some(Answer::Close) => {
+                self.popup = None;
+                return None;
+            }
         }
         if self.is_writing() && !self.is_for_picture(key) {
             return self.type_key(key, studio);
@@ -549,17 +584,17 @@ impl Editor {
 
     /// The wheel turned by so many notches.
     pub fn turn_wheel(&mut self, notches: f32) -> Change {
-        let Some(fonts) = &mut self.fonts else {
+        let Some(popup) = &mut self.popup else {
             return Change::Nothing;
         };
-        fonts.turn_wheel(notches);
+        popup.turn_wheel(notches);
         Change::Anything
     }
 
     /// Letters from the keyboard, or words from the clipboard.
     pub fn type_words(&mut self, words: &str, studio: &Studio) {
-        // The list of fonts listens to the keys and not to their letters.
-        if self.fonts.is_some() {
+        // What is open listens to the keys and not to their letters.
+        if self.popup.is_some() {
             return;
         }
         if let Some(writing) = &mut self.writing {
@@ -706,7 +741,7 @@ impl Editor {
 
     fn look_under(&self, at: PxPoint) -> Option<Under> {
         let is_free = self.writing.is_none()
-            && self.fonts.is_none()
+            && self.popup.is_none()
             && !self.is_on_bar(at)
             && self.begins_at(at);
         is_free.then(|| {
@@ -735,17 +770,17 @@ impl Editor {
             // People often begin a crop far outside, to get all of one side.
             Tool::Crop => return true,
             // Something would appear where nobody pointed.
-            Tool::Text | Tool::Step => 0,
+            Tool::Text | Tool::Step | Tool::Icon => 0,
             _ => self.scale.px(BESIDE),
         };
         self.fit().image().grow(beside).contains(at)
     }
 
     fn press(&mut self, at: PxPoint, shift: bool, studio: &Studio) {
-        if let Some(fonts) = &self.fonts {
-            // A click beside the list closes it. It starts nothing new.
-            if !fonts.contains(self.scale.point_dip(at)) {
-                self.fonts = None;
+        if let Some(popup) = &self.popup {
+            // A click beside it closes it. It starts nothing new.
+            if !popup.contains(self.scale.point_dip(at)) {
+                self.popup = None;
             }
             return;
         }
@@ -796,7 +831,7 @@ impl Editor {
 
     /// What a press would do, as the pointer tells it.
     pub fn cursor(&self, at: PxPoint) -> Cursor {
-        if self.fonts.is_some() {
+        if self.popup.is_some() {
             return Cursor::Arrow;
         }
         if let Some(writing) = &self.writing {
@@ -875,8 +910,8 @@ impl Editor {
                 }
             }
         }
-        if let Some(fonts) = &mut self.fonts {
-            let (moved, goes_on) = fonts.step(now, calm);
+        if let Some(popup) = &mut self.popup {
+            let (moved, goes_on) = popup.step(now, calm);
             changed |= moved;
             if goes_on {
                 next = Next::Frame;
@@ -892,6 +927,15 @@ impl Editor {
             }
         }
         (changed, next)
+    }
+}
+
+/// One of several things of which people have one.
+fn choice(is_on: bool, command: EditorCommand, place: DipRect) -> Control<EditorCommand> {
+    if is_on {
+        Control::main(command, place)
+    } else {
+        Control::plain(command, place)
     }
 }
 
@@ -914,9 +958,10 @@ const TOOL_KEYS: [(u16, EditorCommand); plan::TOOLS] = [
     (0x50, EditorCommand::Tool(Tool::Pen)),
     (0x48, EditorCommand::Tool(Tool::Highlighter)),
     (0x41, EditorCommand::Tool(Tool::Arrow)),
-    (0x52, EditorCommand::Tool(Tool::Frame)),
+    (0x52, EditorCommand::Tool(Tool::Figure)),
     (0x54, EditorCommand::Tool(Tool::Text)),
     (0x4E, EditorCommand::Tool(Tool::Step)),
+    (0x45, EditorCommand::Tool(Tool::Icon)),
     (0x42, EditorCommand::Tool(Tool::Cover)),
     (C, EditorCommand::Tool(Tool::Crop)),
     (0x47, EditorCommand::Backdrop),

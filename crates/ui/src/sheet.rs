@@ -4,9 +4,9 @@
 use application::ports::PortError;
 use domain::{
     document::{
-        ARROW_WIDTH, BACKGROUND_CORNER, Document, FRAME_WIDTH, FontName, HIGHLIGHTER_ALPHA, Mark,
-        MarkId, PEN_WIDTH, PicPoint, PicRect, Shape, Stroke, Swatch, TEXT_LINE_HEIGHT, TEXT_SIZE,
-        Text, arrow_head,
+        ARROW_WIDTH, BACKGROUND_CORNER, Document, FIGURE_WIDTH, Figure, FontName,
+        HIGHLIGHTER_ALPHA, Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, ROUND_CORNER, Shape, Stroke,
+        Swatch, TEXT_LINE_HEIGHT, TEXT_SIZE, Text, arrow_head,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, checked_area},
@@ -15,6 +15,7 @@ use platform::dib::Dib;
 
 use crate::{
     fonts::Face,
+    icons, mark_icons,
     painter::{Align, Painter, Studio, Type, Weight},
     step_badge,
     surface::{Surface, over},
@@ -71,8 +72,22 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
             p.line(&[dip(*from), dip(*to)], width, colour(*c));
             p.line(&[dip(a), dip(*to), dip(b)], width, colour(*c));
         }
-        Shape::Frame { rect, colour: c } => {
-            p.outline(dip_rect(*rect), 0.0, FRAME_WIDTH * density, colour(*c));
+        Shape::Figure {
+            rect,
+            colour: c,
+            figure,
+            is_filled,
+        } => {
+            let width = (!is_filled).then_some(FIGURE_WIDTH * density);
+            paint_figure(p, *figure, dip_rect(*rect), density, width, colour(*c));
+        }
+        Shape::Icon {
+            rect,
+            colour: c,
+            icon,
+        } => {
+            let (path, stroke) = (mark_icons::path(*icon), mark_icons::STROKE);
+            p.icon(path, icons::VIEW, dip_rect(*rect), stroke, colour(*c));
         }
         Shape::Text {
             at,
@@ -112,6 +127,31 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
                 p.fill(px_rect(gone), 0.0, colour(Swatch::Black));
             }
         }
+    }
+}
+
+/// Full of colour, or a line of this `width`. `unit` is how large a design unit is.
+pub fn paint_figure(
+    p: &Painter,
+    figure: Figure,
+    r: DipRect,
+    unit: f32,
+    width: Option<f32>,
+    colour: Colour,
+) {
+    let radius = match figure {
+        Figure::Box => 0.0,
+        Figure::Round => (ROUND_CORNER * unit).min(r.w / 2.0).min(r.h / 2.0),
+        Figure::Ellipse => return p.oval(r, width, colour),
+        _ => {
+            let place = PicRect::new(r.x, r.y, r.right(), r.bottom());
+            let corners: Vec<DipPoint> = figure.corners(place).into_iter().map(dip).collect();
+            return p.polygon(&corners, width, colour);
+        }
+    };
+    match width {
+        Some(width) => p.outline(r, radius, width, colour),
+        None => p.fill(r, radius, colour),
     }
 }
 
@@ -313,7 +353,7 @@ fn pieces(size: PxSize) -> impl Iterator<Item = PxRect> {
 
 #[cfg(test)]
 mod tests {
-    use domain::document::{Badge, COVER_ARGB, DOWN};
+    use domain::document::{Badge, COVER_ARGB, DOWN, Icon};
 
     use super::*;
     use crate::theme::SHADOW;
@@ -386,9 +426,11 @@ mod tests {
         let picture = noise(300, 200);
         let document = with(
             &Document::new(picture.clone()),
-            Shape::Frame {
+            Shape::Figure {
                 rect: PicRect::new(100.0, 50.0, 200.0, 150.0),
                 colour: Swatch::Blue,
+                figure: Figure::Box,
+                is_filled: false,
             },
         );
         let out = finished(&studio, &document).unwrap();
@@ -503,6 +545,44 @@ mod tests {
         let up = ink(PxRect::new(240, 83, 20, 17), white);
         let down = ink(PxRect::new(240, 100, 20, 17), white);
         assert!(up > 0 && down > 0);
+    }
+
+    #[test]
+    fn figures_and_icons_stay_inside_the_bounds_that_are_repainted_for_them() {
+        let studio = Studio::new().unwrap();
+        let size = PxSize::new(200, 200);
+        let colour = Swatch::Blue;
+        let figures = Figure::ALL.into_iter().flat_map(|figure| {
+            [(false, 60.0), (true, 60.0), (false, 110.0)].map(|(is_filled, bottom)| Shape::Figure {
+                rect: PicRect::new(40.0, 50.0, 160.0, bottom),
+                colour,
+                figure,
+                is_filled,
+            })
+        });
+        let icons = Icon::all().map(|icon| Shape::Icon {
+            rect: PicRect::new(50.0, 50.0, 150.0, 150.0),
+            colour,
+            icon,
+        });
+        for shape in figures.chain(icons) {
+            let bounds = shape.outer_bounds(2.0).pixels();
+            let blank = Picture::new(size, vec![0xFFFF_FFFF; 40_000]).unwrap();
+            let document = with(&Document::new(blank).at_density(2.0), shape.clone());
+            let mut canvas = Dib::new(size).unwrap();
+            studio
+                .paint(&mut canvas, Scale::ONE, PxPoint::default(), |p| {
+                    draw_marks(p, &document, None);
+                })
+                .unwrap();
+            let mut drawn = 0;
+            for (pixel, i) in canvas.argb().iter().zip(0..) {
+                let at = PxPoint::new(i % size.w, i / size.w);
+                assert!(*pixel == 0 || bounds.contains(at), "{shape:?} at {at:?}");
+                drawn += u32::from(*pixel != 0);
+            }
+            assert!(drawn > 100, "{shape:?} cannot be seen");
+        }
     }
 
     #[test]

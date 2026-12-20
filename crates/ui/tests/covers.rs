@@ -3,7 +3,10 @@
 #![allow(clippy::unwrap_used)]
 
 use domain::{
-    document::{Badge, Document, Handle, MarkId, PicPoint, PicRect, Shape, Stroke, Swatch, Text},
+    document::{
+        Badge, Document, Figure, Handle, Icon, MarkId, PicPoint, PicRect, Shape, Stroke, Swatch,
+        Text,
+    },
     geometry::{PxPoint, PxRect, PxSize},
     picture::Picture,
 };
@@ -40,7 +43,7 @@ impl Dice {
     fn shape(&mut self) -> Option<Shape> {
         let (from, to, colour) = (self.spot(), self.spot(), self.colour());
         let stroke = || Stroke::new(&[from, to]);
-        Some(match self.below(10) {
+        Some(match self.below(11) {
             0 => Shape::Pen {
                 stroke: stroke()?,
                 colour,
@@ -61,9 +64,16 @@ impl Dice {
                 badge: Badge::ALL[self.below(8) as usize],
                 aim: to.x,
             },
-            4 => Shape::Frame {
+            4 => Shape::Figure {
                 rect: PicRect::between(from, to),
                 colour,
+                figure: Figure::ALL[self.below(8) as usize],
+                is_filled: self.below(2) == 0,
+            },
+            5 => Shape::Icon {
+                rect: PicRect::between(from, from.offset(40.0, 40.0)),
+                colour,
+                icon: Icon::Info,
             },
             _ => {
                 let (w, h) = (self.between(-90.0, 90.0), self.between(-20.0, 20.0));

@@ -8,8 +8,8 @@ use application::{
 };
 use domain::{
     document::{
-        BACKGROUND_CORNER, BADGE_RADIUS, BADGE_TIP, Badge, DOWN, FontName, PicPoint, PicRect,
-        Shape, Swatch,
+        BACKGROUND_CORNER, BADGE_RADIUS, BADGE_TIP, Badge, DOWN, Figure, FontName, Icon, PicPoint,
+        PicRect, Shape, Swatch,
     },
     geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
     picture::{Picture, cut},
@@ -17,14 +17,14 @@ use domain::{
 };
 
 use super::{
-    Bar, Done, Editor, EditorCommand, Home, centred,
-    font_list::FontList,
+    Bar, Done, Editor, EditorCommand, Home, centred, choice,
     plan::{self, Tray},
+    popup::Popup,
 };
 use crate::{
     face::{Drop, Stage},
     glass::Glass,
-    icons,
+    icons, mark_icons,
     painter::{Align, OWN_FONT, Painter, Type},
     panel::{Control, Kind, View},
     sheet, step_badge,
@@ -48,6 +48,8 @@ const FAINT: f32 = 0.4;
 const ICON: f32 = 22.0;
 const TOOL_ICON: f32 = 24.0;
 const SWATCH: f32 = 28.0;
+/// The sign that a button opens something.
+const OPENS: f32 = 16.0;
 pub(super) const GRIP: f32 = 10.0;
 const CROP_LINE: f32 = 2.5;
 const CROP_DASH: [f32; 2] = [8.0, 6.0];
@@ -65,9 +67,14 @@ const TOOL_BUTTONS: [(EditorCommand, [&str; 2], &str); plan::TOOLS] = [
         icons::HIGHLIGHTER,
     ),
     (EditorCommand::Tool(Tool::Arrow), words::ARROW, icons::ARROW),
-    (EditorCommand::Tool(Tool::Frame), words::FRAME, icons::FRAME),
+    (
+        EditorCommand::Tool(Tool::Figure),
+        words::FIGURE,
+        icons::FIGURE,
+    ),
     (EditorCommand::Tool(Tool::Text), words::TEXT, icons::TEXT),
     (EditorCommand::Tool(Tool::Step), words::STEP, icons::STEP),
+    (EditorCommand::Tool(Tool::Icon), words::ICON, icons::SMILE),
     (EditorCommand::Tool(Tool::Cover), words::COVER, icons::COVER),
     (EditorCommand::Tool(Tool::Crop), words::CROP, icons::CROP),
     (EditorCommand::Backdrop, words::BACKDROP, icons::BACKDROP),
@@ -113,6 +120,20 @@ impl View for Editor {
                             choice(is_on, EditorCommand::Badge(badge), place).tip(name)
                         }));
                     }
+                    Tray::Figures => {
+                        let names = Figure::ALL.into_iter().zip(words::FIGURES).enumerate();
+                        all.extend(names.map(|(i, (figure, name))| {
+                            let is_on = figure == self.choices().figure;
+                            let place = self.plan.small(tray, i);
+                            choice(is_on, EditorCommand::Figure(figure), place).tip(name)
+                        }));
+                        let (is_on, place) = (self.choices().is_filled, self.plan.at_the_end(tray));
+                        all.push(choice(is_on, EditorCommand::Filled, place).tip(words::FILLED));
+                    }
+                    Tray::Icon => {
+                        let place = self.plan.tray(tray);
+                        all.push(Control::plain(EditorCommand::Icons, place));
+                    }
                 }
             }
             Bar::Question => all.extend([
@@ -121,7 +142,7 @@ impl View for Editor {
             ]),
         }
         // Last, because it lies on top.
-        all.extend(self.fonts.iter().flat_map(FontList::controls));
+        all.extend(self.popup.iter().flat_map(Popup::controls));
         all
     }
 
@@ -134,7 +155,7 @@ impl View for Editor {
     }
 
     fn is_typing(&self) -> bool {
-        self.is_writing() || self.fonts.is_some()
+        self.is_writing() || self.popup.is_some()
     }
 
     fn is_solid(&self) -> bool {
@@ -199,8 +220,8 @@ impl View for Editor {
             p.text(question, text, Type::regular(17.0), Align::Left, theme.ink);
         }
         self.paint_field(p);
-        if let Some(fonts) = &self.fonts {
-            fonts.paint(p, theme);
+        if let Some(popup) = &self.popup {
+            popup.paint(p, theme);
         }
     }
 
@@ -254,9 +275,41 @@ impl View for Editor {
             EditorCommand::Badge(badge) => {
                 paint_badge_button(c.place, badge, c.kind == Kind::Main, p, theme);
             }
+            EditorCommand::Figure(figure) => {
+                let r = centred(c.place, TOOL_ICON);
+                let r = DipRect::new(r.x + 2.0, r.y + 3.0, r.w - 4.0, r.h - 6.0);
+                let width = (!self.choices().is_filled).then_some(icons::STROKE);
+                sheet::paint_figure(p, figure, r, 0.4, width, ink);
+            }
+            EditorCommand::Filled => {
+                let r = centred(c.place, ICON);
+                p.shape(icons::HALF, icons::VIEW, r, ink);
+                p.icon(icons::FIGURE, icons::VIEW, r, icons::STROKE, ink);
+            }
+            EditorCommand::Icon(icon) => {
+                let r = centred(c.place, 28.0);
+                let is_on = self.choices().icon == Some(icon);
+                let ink = if is_on { WHITE } else { theme.ink };
+                p.icon(mark_icons::path(icon), icons::VIEW, r, icons::STROKE, ink);
+            }
+            EditorCommand::Icons => {
+                let icon = mark_icons::path(self.choices().icon.unwrap_or_default());
+                let r = c.place;
+                let square = centred(DipRect::new(r.x + 10.0, r.y, ICON, r.h), ICON);
+                p.icon(icon, icons::VIEW, square, icons::STROKE, ink);
+                let words = DipRect::new(square.right() + 8.0, r.y, r.w, r.h);
+                p.text(
+                    words::ICONS_TIP,
+                    words,
+                    Type::regular(16.0),
+                    Align::Left,
+                    ink,
+                );
+                paint_opens(r, p, theme);
+            }
             EditorCommand::Fonts => self.paint_font_button(c.place, p, theme),
             EditorCommand::Font(row) => {
-                if let Some(fonts) = &self.fonts {
+                if let Some(Popup::Fonts(fonts)) = &self.popup {
                     fonts.paint_row(row, self.choices().font.as_ref(), p, theme);
                 }
             }
@@ -312,13 +365,32 @@ impl View for Editor {
                 let said = Spoken::new(name.copied().unwrap_or_default());
                 said.role(Role::Choice(self.choices().badge == badge))
             }
+            EditorCommand::Figure(figure) => {
+                let at = Figure::ALL.iter().position(|f| *f == figure);
+                let name = at.and_then(|i| words::FIGURES.get(i));
+                let said = Spoken::new(name.copied().unwrap_or_default());
+                said.role(Role::Choice(self.choices().figure == figure))
+            }
+            EditorCommand::Filled => {
+                Spoken::new(words::FILLED).role(Role::Switch(self.choices().is_filled))
+            }
+            EditorCommand::Icon(icon) => {
+                let said = Spoken::new(icon_name(icon));
+                said.role(Role::Choice(self.choices().icon == Some(icon)))
+            }
+            EditorCommand::Icons => {
+                let now = self.choices().icon.unwrap_or_default();
+                Spoken::new(words::ICONS_TIP).hint(icon_name(now))
+            }
             EditorCommand::Fonts => {
                 Spoken::named(&words::font(self.font_name())).hint(words::FONT_TIP)
             }
             EditorCommand::Font(row) => {
                 let now = self.choices().font.as_ref();
-                let said = self.fonts.as_ref().map(|fonts| fonts.spoken(row, now));
-                said.unwrap_or_else(|| Spoken::named(""))
+                match &self.popup {
+                    Some(Popup::Fonts(fonts)) => fonts.spoken(row, now),
+                    _ => Spoken::named(""),
+                }
             }
             EditorCommand::Lose => Spoken::new(lose),
             EditorCommand::Keep => Spoken::new(keep),
@@ -353,8 +425,8 @@ impl View for Editor {
             let [question, ..] = self.question();
             return vec![question.to_owned()];
         }
-        if let Some(font) = self.fonts.as_ref().and_then(FontList::news) {
-            return vec![font.to_owned()];
+        if let Some(chosen) = self.popup.as_ref().and_then(Popup::news) {
+            return vec![chosen.to_owned()];
         }
         match self.done {
             Some((Done::Copied, _)) => vec![words::COPIED.to_owned()],
@@ -465,15 +537,12 @@ impl Editor {
 
     /// The name of the font, and a sign that a list opens.
     fn paint_font_button(&self, r: DipRect, p: &Painter, theme: &Theme) {
-        const ARROW: f32 = 16.0;
         let style = Type::regular(16.0);
-        let w = r.w - ARROW - 3.0 * 10.0;
+        let w = r.w - OPENS - 3.0 * 10.0;
         let name = p.fitted(self.font_name(), style, w);
         let place = DipRect::new(r.x + 10.0, r.y, w, r.h);
         p.text(&name, place, style, Align::Left, theme.ink);
-        let arrow = DipRect::new(r.right() - 10.0 - ARROW, r.y, ARROW, r.h);
-        let arrow = centred(arrow, ARROW);
-        p.icon(icons::DOWN, icons::VIEW, arrow, 2.6, theme.muted);
+        paint_opens(r, p, theme);
     }
 
     /// How large the picture is now, or will be after the crop that people are drawing.
@@ -730,13 +799,17 @@ impl Editor {
     }
 }
 
-/// One of several things of which people have one.
-fn choice(is_on: bool, command: EditorCommand, place: DipRect) -> Control<EditorCommand> {
-    if is_on {
-        Control::main(command, place)
-    } else {
-        Control::plain(command, place)
-    }
+/// A sign at the right end of a button that it opens something.
+fn paint_opens(r: DipRect, p: &Painter, theme: &Theme) {
+    let arrow = DipRect::new(r.right() - 10.0 - OPENS, r.y, OPENS, r.h);
+    let arrow = centred(arrow, OPENS);
+    p.icon(icons::DOWN, icons::VIEW, arrow, 2.6, theme.muted);
+}
+
+fn icon_name(icon: Icon) -> &'static str {
+    let at = Icon::all().position(|i| i == icon);
+    let name = at.and_then(|i| words::ICONS.get(i));
+    name.copied().unwrap_or_default()
 }
 
 /// The badge as it will be, only smaller, around the first number.

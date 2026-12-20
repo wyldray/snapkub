@@ -620,6 +620,47 @@ impl Painter<'_> {
         }
     }
 
+    /// A closed figure with straight sides. Full of colour, or a line of this `width`.
+    pub fn polygon(&self, corners: &[DipPoint], width: Option<f32>, colour: Colour) {
+        let sides = corners.iter().enumerate().map(|(i, p)| match i {
+            0 => Step::Move(p.x, p.y),
+            _ => Step::Line(p.x, p.y),
+        });
+        let steps: Vec<Step> = sides.chain([Step::Close]).collect();
+        let (Some(b), Ok(path)) = (self.brush(colour), self.studio.path(&steps)) else {
+            return;
+        };
+        let (target, style) = (&self.studio.target, &self.studio.round);
+        // SAFETY: as in `fill`.
+        unsafe {
+            match width {
+                Some(width) => target.DrawGeometry(&path, &b, width, style),
+                None => target.FillGeometry(&path, &b, None),
+            }
+        }
+    }
+
+    /// An ellipse that fills `r`. Full of colour, or a line of this `width`.
+    pub fn oval(&self, r: DipRect, width: Option<f32>, colour: Colour) {
+        let Some(b) = self.brush(colour) else {
+            return;
+        };
+        let centre = r.centre();
+        let shape = D2D1_ELLIPSE {
+            point: Vector2::new(centre.x, centre.y),
+            radiusX: r.w / 2.0,
+            radiusY: r.h / 2.0,
+        };
+        let target = &self.studio.target;
+        // SAFETY: as in `fill`.
+        unsafe {
+            match width {
+                Some(width) => target.DrawEllipse(&shape, &b, width, None::<&ID2D1StrokeStyle>),
+                None => target.FillEllipse(&shape, &b),
+            }
+        }
+    }
+
     pub fn dot(&self, centre: DipPoint, radius: f32, colour: Colour) {
         if let Some(b) = self.brush(colour) {
             let shape = D2D1_ELLIPSE {

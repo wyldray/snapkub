@@ -8,7 +8,7 @@ use std::{
 };
 
 use domain::{
-    document::{Document, PicRect, Shape, Swatch},
+    document::{Document, Figure, PicRect, Shape, Swatch},
     geometry::{PxRect, PxSize},
     picture::Picture,
 };
@@ -46,7 +46,15 @@ fn an_export_holds_one_picture_besides_the_original() {
     let plain = Document::new(Picture::new(size, vec![0xFF80_8080; area]).unwrap());
     let rect = PicRect::new(10.5, 10.5, 300.0, 40.0);
     let colour = Swatch::Blue;
-    let framed = plain.with_mark(Shape::Frame { rect, colour }).unwrap().0;
+    let framed = plain
+        .with_mark(Shape::Figure {
+            rect,
+            colour,
+            figure: Figure::Box,
+            is_filled: false,
+        })
+        .unwrap()
+        .0;
     let covered = framed.with_mark(Shape::Cover { rect }).unwrap().0;
     let cropped = covered.with_crop(Some(PxRect::new(1, 1, 3838, 2158)));
     let cropped = cropped.unwrap();

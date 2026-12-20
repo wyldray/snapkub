@@ -1,11 +1,16 @@
 //! What people chose last for marks that can look one way or another. The next mark begins with it, on
 //! the next picture too.
 
-use super::{badge::Badge, mark::FontName};
+use super::{badge::Badge, figure::Figure, icon::Icon, mark::FontName};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choices {
     /// `None` is the app's own font.
     pub font: Option<FontName>,
     pub badge: Badge,
+    pub figure: Figure,
+    /// Whether figures are full of colour, or only a line.
+    pub is_filled: bool,
+    /// `None` until people choose one for the first time.
+    pub icon: Option<Icon>,
 }

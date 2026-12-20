@@ -2,9 +2,9 @@
 //! Sizes are the design's. `density` is how many picture pixels one of its units takes.
 
 use super::badge::BADGE_TIP;
-use super::geom::{Circle, PicPoint, PicRect, distance_to_outline, distance_to_segment};
+use super::geom::{Circle, PicPoint, PicRect, distance_to_segment};
 use super::mark::{
-    ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_RADIUS, FRAME_WIDTH, PEN_WIDTH, Shape,
+    ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_RADIUS, FIGURE_WIDTH, PEN_WIDTH, Shape,
     Swatch, TEXT_SIZE, Text,
 };
 use super::stroke::Stroke;
@@ -96,7 +96,8 @@ impl Shape {
             Self::Pen { colour, .. }
             | Self::Highlighter { colour, .. }
             | Self::Arrow { colour, .. }
-            | Self::Frame { colour, .. }
+            | Self::Figure { colour, .. }
+            | Self::Icon { colour, .. }
             | Self::Text { colour, .. }
             | Self::Step { colour, .. } => Some(*colour),
             Self::Cover { .. } => None,
@@ -110,7 +111,8 @@ impl Shape {
             Self::Pen { colour: c, .. }
             | Self::Highlighter { colour: c, .. }
             | Self::Arrow { colour: c, .. }
-            | Self::Frame { colour: c, .. }
+            | Self::Figure { colour: c, .. }
+            | Self::Icon { colour: c, .. }
             | Self::Text { colour: c, .. }
             | Self::Step { colour: c, .. } => *c = colour,
             Self::Cover { .. } => return None,
@@ -123,9 +125,10 @@ impl Shape {
         match self {
             Self::Pen { stroke, .. } => stroke.extent(),
             Self::Arrow { from, to, .. } => PicRect::between(*from, *to),
-            Self::Frame { rect, .. } | Self::Highlighter { rect, .. } | Self::Cover { rect } => {
-                *rect
-            }
+            Self::Figure { rect, .. }
+            | Self::Highlighter { rect, .. }
+            | Self::Icon { rect, .. }
+            | Self::Cover { rect } => *rect,
             Self::Text { at, .. } | Self::Step { at, .. } => PicRect::between(*at, *at),
         }
     }
@@ -154,8 +157,10 @@ impl Shape {
                 };
                 PicRect::between(*at, *at).grow(reach * density + margin)
             }
-            Self::Highlighter { rect, .. } | Self::Cover { rect } => rect.grow(margin),
-            Self::Pen { .. } | Self::Frame { .. } => {
+            Self::Highlighter { rect, .. } | Self::Icon { rect, .. } | Self::Cover { rect } => {
+                rect.grow(margin)
+            }
+            Self::Pen { .. } | Self::Figure { .. } => {
                 self.extent().grow(self.half_width(density) + margin)
             }
         }
@@ -185,7 +190,7 @@ impl Shape {
             })
     }
 
-    /// Whether a point, give or take `tolerance`, is on the mark. Open spaces inside frames are not.
+    /// Whether a point, give or take `tolerance`, is on the mark. The open space inside a figure is not.
     pub fn is_under(&self, p: PicPoint, tolerance: f32, density: f32) -> bool {
         match self {
             Self::Pen { stroke, .. } => near_line(stroke, p, self.half_width(density) + tolerance),
@@ -196,10 +201,16 @@ impl Shape {
                     .iter()
                     .any(|(s, e)| distance_to_segment(p, *s, *e) <= reach)
             }
-            Self::Frame { rect, .. } => {
-                distance_to_outline(p, *rect) <= self.half_width(density) + tolerance
+            Self::Figure {
+                rect,
+                figure,
+                is_filled,
+                ..
+            } => {
+                let reach = self.half_width(density) + tolerance;
+                figure.is_under(*rect, *is_filled, p, reach)
             }
-            Self::Highlighter { rect, .. } | Self::Cover { rect } => {
+            Self::Highlighter { rect, .. } | Self::Icon { rect, .. } | Self::Cover { rect } => {
                 rect.grow(tolerance).contains(p)
             }
             Self::Step { at, badge, aim, .. } => {
@@ -226,7 +237,10 @@ impl Shape {
                 *from = from.offset(dx, dy);
                 *to = to.offset(dx, dy);
             }
-            Self::Frame { rect, .. } | Self::Highlighter { rect, .. } | Self::Cover { rect } => {
+            Self::Figure { rect, .. }
+            | Self::Highlighter { rect, .. }
+            | Self::Icon { rect, .. }
+            | Self::Cover { rect } => {
                 *rect = rect.moved(dx, dy);
             }
             Self::Text { at, .. } | Self::Step { at, .. } => *at = at.offset(dx, dy),
@@ -239,8 +253,9 @@ impl Shape {
         let width = match self {
             Self::Pen { .. } => PEN_WIDTH,
             Self::Arrow { .. } => ARROW_WIDTH,
-            Self::Frame { .. } => FRAME_WIDTH,
+            Self::Figure { .. } => FIGURE_WIDTH,
             Self::Highlighter { .. }
+            | Self::Icon { .. }
             | Self::Text { .. }
             | Self::Step { .. }
             | Self::Cover { .. } => 0.0,
@@ -285,6 +300,7 @@ fn highest_pile(text: &str) -> usize {
 mod tests {
     use super::*;
     use crate::document::badge::{Badge, DOWN};
+    use crate::document::figure::Figure;
 
     fn pt(x: f32, y: f32) -> PicPoint {
         PicPoint::new(x, y)
@@ -322,9 +338,11 @@ mod tests {
         };
         // Half of 4 px plus the soft-edge margin.
         assert_eq!(pen.outer_bounds(1.0), PicRect::new(7.0, 7.0, 53.0, 33.0));
-        let frame = Shape::Frame {
+        let frame = Shape::Figure {
             rect: PicRect::new(10.0, 10.0, 20.0, 20.0),
             colour: Swatch::Green,
+            figure: Figure::Box,
+            is_filled: false,
         };
         assert_eq!(frame.outer_bounds(1.0), PicRect::new(7.0, 7.0, 23.0, 23.0));
         let marker = Shape::Highlighter {
@@ -404,9 +422,11 @@ mod tests {
 
     #[test]
     fn frames_are_hit_on_the_line_and_not_in_the_open_middle() {
-        let frame = Shape::Frame {
+        let frame = Shape::Figure {
             rect: PicRect::new(10.0, 10.0, 110.0, 110.0),
             colour: Swatch::Orange,
+            figure: Figure::Box,
+            is_filled: false,
         };
         assert!(frame.is_under(pt(10.0, 60.0), 0.0, 1.0));
         assert!(frame.is_under(pt(13.0, 60.0), 1.5, 1.0));

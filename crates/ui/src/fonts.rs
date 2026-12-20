@@ -190,13 +190,14 @@ mod tests {
 
     #[test]
     fn a_name_is_the_same_face_every_time() {
+        // Names that no font has: the faces are known to all tests.
         let face = |named: &str| Face::named(&name(named), || 50.0);
-        let tahoma = face("Tahoma");
-        assert_eq!(tahoma, face("Tahoma"));
-        assert_ne!(tahoma, face("Arial"));
+        let vast = face("Vast");
+        assert_eq!(vast, face("Vast"));
+        assert_ne!(vast, face("Vaster"));
         // Whatever a font says about itself, its letters stay in bounds.
-        assert_eq!(face("Vast").grown(1.0), MAX_FONT_GROWTH);
-        assert_ne!(tahoma, Face::OWN);
+        assert_eq!(vast.grown(1.0), MAX_FONT_GROWTH);
+        assert_ne!(vast, Face::OWN);
     }
 
     #[test]

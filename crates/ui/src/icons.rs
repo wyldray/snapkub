@@ -33,7 +33,11 @@ pub const REDO: &str = "M15 14l4-4-4-4M19 10H9a4.5 4.5 0 0 0 0 9h2";
 pub const HIGHLIGHTER: &str =
     "M3 19h4L17.5 8.5a2.8 2.8 0 1 0-4-4L3 15v4M12.5 5.5l4 4M4.5 13.5l4 4M21 15v4h-8l4-4z";
 pub const ARROW: &str = "M17 7L6 18M8 7h9v9";
-pub const FRAME: &str = "M5 6a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z";
+pub const FIGURE: &str = "M5 6a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z";
+/// The lower half of the figure, cut from corner to corner.
+pub const HALF: &str = "M19 6v12a1 1 0 0 1-1 1H6z";
+pub const SMILE: &str =
+    "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M8.8 9.8v.01M15.2 9.8v.01M8 14a4.8 4.8 0 0 0 8 0";
 pub const TEXT: &str = "M6 8V5h12v3M12 5v14M9 19h6";
 pub const STEP: &str = "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M10 10l2-2v8";
 pub const COVER: &str = "M4 5h10M4 10h16v4H4zM4 19h7";

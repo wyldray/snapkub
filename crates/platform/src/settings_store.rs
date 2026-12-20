@@ -9,7 +9,7 @@ use std::{
 
 use application::ports::{PortError, SettingsStore};
 use domain::{
-    document::{Badge, Choices, FontName},
+    document::{Badge, Choices, Figure, FontName, Icon},
     settings::{Settings, TIPS_AT_FIRST},
 };
 use serde_json::{Value, json};
@@ -81,6 +81,7 @@ impl SettingsStore for JsonFile {
 fn parse(v: &Value) -> Settings {
     let usual = Settings::default();
     let flag = |name: &str, otherwise| v[name].as_bool().unwrap_or(otherwise);
+    let word = |name: &str| v[name].as_str();
     Settings {
         hotkey: v["hotkey"]
             .as_str()
@@ -93,11 +94,13 @@ fn parse(v: &Value) -> Settings {
             .unwrap_or(usual.tips_left),
         welcomed: flag("welcomed", usual.welcomed),
         choices: Choices {
-            font: v["textFont"].as_str().and_then(FontName::new),
-            badge: v["badge"]
-                .as_str()
-                .and_then(Badge::from_key)
+            font: word("textFont").and_then(FontName::new),
+            badge: word("badge").and_then(Badge::from_key).unwrap_or_default(),
+            figure: word("figure")
+                .and_then(Figure::from_key)
                 .unwrap_or_default(),
+            is_filled: flag("filled", false),
+            icon: word("icon").and_then(Icon::from_key),
         },
     }
 }
@@ -109,6 +112,9 @@ fn to_json(s: &Settings) -> Value {
         "welcomed": s.welcomed,
         "textFont": s.choices.font.as_ref().map(FontName::as_str),
         "badge": s.choices.badge.key(),
+        "figure": s.choices.figure.key(),
+        "filled": s.choices.is_filled,
+        "icon": s.choices.icon.map(Icon::key),
     })
 }
 
@@ -129,6 +135,9 @@ mod tests {
             choices: Choices {
                 font: FontName::new("TH Sarabun New"),
                 badge: Badge::Sign,
+                figure: Figure::Star,
+                is_filled: true,
+                icon: Some(Icon::Bulb),
             },
         };
         assert_eq!(parse(&to_json(&s)), s);
@@ -137,7 +146,7 @@ mod tests {
     #[test]
     fn one_bad_value_costs_only_itself() {
         let s = read(
-            r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"textFont":"a\u0000b","badge":"cloud"}"#,
+            r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"textFont":"a\u0000b","badge":"cloud","figure":7,"filled":"yes","icon":""}"#,
         );
         assert_eq!(
             s,

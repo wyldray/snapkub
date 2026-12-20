@@ -184,19 +184,6 @@ pub fn distance_to_segment(p: PicPoint, a: PicPoint, b: PicPoint) -> f32 {
     p.distance(PicPoint::new(a.x + along * dx, a.y + along * dy))
 }
 
-/// How far a point is from the line a rectangle is drawn with, inside or out.
-pub fn distance_to_outline(p: PicPoint, r: PicRect) -> f32 {
-    let outside_x = (r.left - p.x).max(p.x - r.right).max(0.0);
-    let outside_y = (r.top - p.y).max(p.y - r.bottom).max(0.0);
-    if outside_x > 0.0 || outside_y > 0.0 {
-        return outside_x.hypot(outside_y);
-    }
-    (p.x - r.left)
-        .min(r.right - p.x)
-        .min(p.y - r.top)
-        .min(r.bottom - p.y)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,8 +230,5 @@ mod tests {
             distance_to_segment(PicPoint::new(1.0, 1.0), a, a),
             2f32.sqrt()
         );
-        let r = PicRect::new(0.0, 0.0, 10.0, 10.0);
-        assert_eq!(distance_to_outline(PicPoint::new(5.0, 2.0), r), 2.0);
-        assert_eq!(distance_to_outline(PicPoint::new(13.0, 14.0), r), 5.0);
     }
 }

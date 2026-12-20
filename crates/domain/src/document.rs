@@ -8,9 +8,11 @@
 
 mod badge;
 mod choices;
+mod figure;
 mod fit;
 mod geom;
 mod history;
+mod icon;
 mod mark;
 mod redact;
 mod reshape;
@@ -21,11 +23,13 @@ use std::sync::Arc;
 
 pub use badge::{BADGE_TIP, Badge, DOWN};
 pub use choices::Choices;
+pub use figure::{Figure, ROUND_CORNER};
 pub use fit::Fit;
 pub use geom::{Circle, PicPoint, PicRect};
 pub use history::{History, MAX_UNDO_STEPS};
+pub use icon::{ICON_SIZE, Icon};
 pub use mark::{
-    ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_FONT_SIZE, BADGE_RADIUS, FRAME_WIDTH,
+    ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_FONT_SIZE, BADGE_RADIUS, FIGURE_WIDTH,
     FontName, HIGHLIGHTER_ALPHA, MAX_FONT_GROWTH, MAX_FONT_NAME_CHARS, MAX_TEXT_CHARS, Mark,
     MarkId, PEN_WIDTH, Shape, Swatch, TEXT_SIZE, Text,
 };
@@ -71,6 +75,10 @@ pub enum DocumentError {
     NotText,
     #[error("only step numbers have a badge")]
     NotStep,
+    #[error("only figures have another figure in the same box")]
+    NotFigure,
+    #[error("only icons have another icon in the same place")]
+    NotIcon,
     #[error("a cover keeps one colour, so that it always hides")]
     NoColour,
     #[error("this mark cannot be changed from that handle")]
@@ -215,9 +223,7 @@ impl Document {
     /// A step number for what is at `spot`. One that points has its tip there, and hangs where there is
     /// room for it on the part of the picture that is kept.
     pub fn step_at(&self, spot: PicPoint, colour: Swatch, badge: Badge) -> Shape {
-        let crop = PicRect::of_size(self.crop().size());
-        let crop = crop.moved(self.crop().x as f32, self.crop().y as f32);
-        let (hung, aim) = badge::hung_on(spot, crop, self.density);
+        let (hung, aim) = badge::hung_on(spot, self.kept_area(), self.density);
         Shape::Step {
             at: if badge.points() { hung } else { spot },
             colour,
@@ -248,7 +254,43 @@ impl Document {
         }
     }
 
-    /// The box of a frame or a highlight as dragged. With `square` (Shift) the sides are equal.
+    /// An icon as large as usual around `spot`, but all of it on the part of the picture that is kept.
+    pub fn icon_at(&self, spot: PicPoint, colour: Swatch, icon: Icon) -> Shape {
+        let crop = self.kept_area();
+        let side = (ICON_SIZE * self.density)
+            .min(crop.width())
+            .min(crop.height());
+        let kept = |v: f32, low: f32, high: f32| (v - side / 2.0).min(high - side).max(low);
+        let (x, y) = (
+            kept(spot.x, crop.left, crop.right),
+            kept(spot.y, crop.top, crop.bottom),
+        );
+        Shape::Icon {
+            rect: PicRect::new(x, y, x + side, y + side),
+            colour,
+            icon,
+        }
+    }
+
+    /// An icon as large as people drag it, or as usual while they have not gone far.
+    pub fn icon_from_drag(
+        &self,
+        from: PicPoint,
+        to: PicPoint,
+        colour: Swatch,
+        icon: Icon,
+    ) -> Shape {
+        if from.distance(to) <= BADGE_RADIUS * self.density / 2.0 {
+            return self.icon_at(from, colour, icon);
+        }
+        Shape::Icon {
+            rect: self.box_from_drag(from, to, true),
+            colour,
+            icon,
+        }
+    }
+
+    /// The box of a figure or a highlight as dragged. With `square` (Shift) the sides are equal.
     pub fn box_from_drag(&self, a: PicPoint, b: PicPoint, square: bool) -> PicRect {
         let area = self.area();
         if !a.is_finite() || !b.is_finite() {
@@ -408,6 +450,36 @@ impl Document {
         self.replacing(index, shape)
     }
 
+    /// Another figure in the same box.
+    pub fn with_figure(
+        &self,
+        id: MarkId,
+        wanted: Figure,
+        filled: bool,
+    ) -> Result<Self, DocumentError> {
+        let (index, mark) = self.find(id)?;
+        let mut shape = mark.shape.clone();
+        let Shape::Figure {
+            figure, is_filled, ..
+        } = &mut shape
+        else {
+            return Err(DocumentError::NotFigure);
+        };
+        (*figure, *is_filled) = (wanted, filled);
+        self.replacing(index, shape)
+    }
+
+    /// Another icon in the same place.
+    pub fn with_icon(&self, id: MarkId, wanted: Icon) -> Result<Self, DocumentError> {
+        let (index, mark) = self.find(id)?;
+        let mut shape = mark.shape.clone();
+        let Shape::Icon { icon, .. } = &mut shape else {
+            return Err(DocumentError::NotIcon);
+        };
+        *icon = wanted;
+        self.replacing(index, shape)
+    }
+
     /// Keeps only `wanted` (in picture pixels), cut to the picture. `None` keeps all of it again.
     /// A box dragged backwards is the same box. Smaller than `MIN_CROP_SIDE` after cutting is refused.
     pub fn with_crop(&self, wanted: Option<PxRect>) -> Result<Self, DocumentError> {
@@ -430,6 +502,11 @@ impl Document {
         };
         next.output_size()?;
         Ok(next)
+    }
+
+    fn kept_area(&self) -> PicRect {
+        let crop = self.crop();
+        PicRect::of_size(crop.size()).moved(crop.x as f32, crop.y as f32)
     }
 
     fn area(&self) -> PicRect {
@@ -505,13 +582,33 @@ impl Document {
                 }
                 Shape::Arrow { from, to, colour }
             }
-            Shape::Frame { rect, colour } => {
-                let rect = self.fitted_rect(rect)?;
+            Shape::Figure {
+                rect,
+                colour,
+                figure,
+                is_filled,
+            } => {
+                let rect = if is_filled {
+                    self.fitted_area(rect)?
+                } else {
+                    self.fitted_rect(rect)?
+                };
+                // A line can be seen even where the box is flat.
                 if rect.width().max(rect.height()) < MIN_DRAG {
                     return Err(DocumentError::TooSmall);
                 }
-                Shape::Frame { rect, colour }
+                Shape::Figure {
+                    rect,
+                    colour,
+                    figure,
+                    is_filled,
+                }
             }
+            Shape::Icon { rect, colour, icon } => Shape::Icon {
+                rect: self.fitted_area(rect)?,
+                colour,
+                icon,
+            },
             Shape::Highlighter { rect, colour } => Shape::Highlighter {
                 rect: self.fitted_area(rect)?,
                 colour,
@@ -620,9 +717,11 @@ mod tests {
     }
 
     fn frame(l: f32, t: f32, r: f32, b: f32) -> Shape {
-        Shape::Frame {
+        Shape::Figure {
             rect: PicRect::new(l, t, r, b),
             colour: Swatch::Blue,
+            figure: Figure::Box,
+            is_filled: false,
         }
     }
 
@@ -995,9 +1094,11 @@ mod tests {
         );
         let arrow = d.arrow_from_drag(pt(nan, 0.0), pt(10.0, 10.0), Swatch::Blue, true);
         assert_eq!(d.with_mark(arrow).unwrap_err(), DocumentError::NotFinite);
-        let square = Shape::Frame {
+        let square = Shape::Figure {
             rect: d.box_from_drag(pt(0.0, 0.0), pt(nan, 10.0), true),
             colour: Swatch::Blue,
+            figure: Figure::Box,
+            is_filled: false,
         };
         assert_eq!(d.with_mark(square).unwrap_err(), DocumentError::NotFinite);
     }

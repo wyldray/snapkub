@@ -7,7 +7,7 @@ use std::{
 
 use application::edit::{Editing, Tool};
 use domain::{
-    document::{Badge, Swatch},
+    document::{Badge, Figure, Icon, Swatch},
     geometry::{PxPoint, PxSize, Scale},
 };
 use ui::{
@@ -81,7 +81,7 @@ impl<'a> Desk<'a> {
             &[(430.0, 300.0), (330.0, 180.0)],
         );
         self.drag(
-            Tool::Frame,
+            Tool::Figure,
             Swatch::Black,
             &[(360.0, 100.0), (560.0, 160.0)],
         );
@@ -185,6 +185,35 @@ pub fn editors(studio: &Studio, dir: &Path) {
         shot(studio, dir, name, &badges.editor, dark, 144, rest);
     }
 
+    let mut figures = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
+    for (i, figure) in Figure::ALL.into_iter().chain(Figure::ALL).enumerate() {
+        figures.choose(Command::Tool(Tool::Figure));
+        if i == 8 {
+            figures.choose(Command::Filled);
+        }
+        figures.choose(Command::Figure(figure));
+        let (x, y) = (30.0 + 70.0 * (i % 8) as f32, 110.0 + 110.0 * (i / 8) as f32);
+        let colour = Swatch::ALL[[0, 2, 3, 4, 5][i % 5]];
+        figures.drag(Tool::Figure, colour, &[(x, y), (x + 54.0, y + 54.0)]);
+    }
+    for (name, dark) in [("editor-figures", false), ("editor-figures-dark", true)] {
+        shot(studio, dir, name, &figures.editor, dark, 144, rest);
+    }
+
+    let mut icons = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
+    for (i, icon) in Icon::all().enumerate() {
+        icons.choose(Command::Tool(Tool::Icon));
+        icons.choose(Command::Icon(icon));
+        let at = (70.0 + 80.0 * (i % 7) as f32, 40.0 + 68.0 * (i / 7) as f32);
+        let colour = Swatch::ALL[[0, 3, 4, 5][i % 4]];
+        icons.drag(Tool::Icon, colour, &[at]);
+    }
+    shot(studio, dir, "editor-icons", &icons.editor, false, 144, rest);
+    icons.choose(Command::Icons);
+    for (name, dark) in [("editor-icon-grid", false), ("editor-icon-grid-dark", true)] {
+        shot(studio, dir, name, &icons.editor, dark, 144, rest);
+    }
+
     for (name, dark) in [("editor-fonts", false), ("editor-fonts-dark", true)] {
         shot(studio, dir, name, &desk.editor, dark, 144, rest);
     }
@@ -214,6 +243,6 @@ pub fn editors(studio: &Studio, dir: &Path) {
     shot(studio, dir, "editor-small", &desk.editor, false, 120, rest);
     let dense = PxSize::new(1920, 984);
     let mut desk = Desk::new(studio, (40.0, 16.0), Home::Clipboard, 192, dense);
-    desk.choose(Command::Tool(Tool::Frame));
+    desk.choose(Command::Tool(Tool::Figure));
     shot(studio, dir, "editor-tiny", &desk.editor, true, 192, rest);
 }
