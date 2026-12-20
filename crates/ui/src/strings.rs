@@ -276,6 +276,12 @@ pub mod editor {
     ];
     pub const FILLED: &str = "ระบายสีเต็มรูป";
 
+    pub const LINES_TIP: &str = "ปรับเส้น";
+    /// In the order of `LineWidth::ALL`.
+    pub const WIDTHS: [&str; 4] = ["เส้นบาง", "เส้นหนาปกติ", "เส้นหนา", "เส้นหนามาก"];
+    /// In the order of `Dash::ALL`.
+    pub const DASHES: [&str; 3] = ["เส้นทึบ", "เส้นประ", "เส้นจุด"];
+
     pub const ICONS_TIP: &str = "เลือกไอคอน";
     /// In the order of `Icon::all`.
     pub const ICONS: [&str; 35] = [

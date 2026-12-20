@@ -242,6 +242,7 @@ mod tests {
     use crate::document::badge::{Badge, DOWN};
     use crate::document::figure::Figure;
     use crate::document::icon::Icon;
+    use crate::document::line::Line;
     use crate::document::mark::Swatch;
     use crate::document::stroke::Stroke;
     use crate::geometry::PxSize;
@@ -257,6 +258,7 @@ mod tests {
         Shape::Figure {
             rect: PicRect::new(l, t, r, b),
             colour: Swatch::Orange,
+            line: Line::default(),
             figure: Figure::Box,
             is_filled: false,
         }
@@ -382,6 +384,7 @@ mod tests {
             from: pt(100.0, 100.0),
             to: pt(200.0, 100.0),
             colour: Swatch::Blue,
+            line: Line::default(),
         };
         let moved = a
             .reshaped(Handle::End, pt(230.0, 40.0), false, AREA)
@@ -403,6 +406,7 @@ mod tests {
         let s = Shape::Pen {
             stroke: Stroke::new(&[pt(100.0, 100.0), pt(150.0, 140.0), pt(200.0, 100.0)]).unwrap(),
             colour: Swatch::Black,
+            line: Line::default(),
         };
         let bigger = s
             .reshaped(Handle::BottomRight, pt(300.0, 180.0), false, AREA)
@@ -420,6 +424,7 @@ mod tests {
         let icon = Shape::Icon {
             rect: PicRect::new(100.0, 100.0, 150.0, 150.0),
             colour: Swatch::Orange,
+            line: Line::default(),
             icon: Icon::Heart,
         };
         assert_eq!(icon.handles(1.0).len(), 4);

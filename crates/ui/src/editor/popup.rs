@@ -1,4 +1,4 @@
-//! What opens above the bar: the list of fonts or the icons.
+//! What opens above the bar: the list of fonts, the icons or the lines.
 
 use std::time::Instant;
 
@@ -8,6 +8,7 @@ use super::{
     EditorCommand,
     font_list::{self, FontList},
     icon_grid::{self, IconGrid},
+    line_menu::{self, LineMenu},
     plan::{Plan, Tray},
 };
 use crate::{inbox::KeyPress, painter::Painter, panel::Control, theme::Theme};
@@ -42,14 +43,19 @@ pub enum Answer {
 pub enum Popup {
     Fonts(FontList),
     Icons(IconGrid),
+    Lines(LineMenu),
 }
 
 impl Popup {
-    /// The window has changed under it.
-    pub fn lay(&mut self, plan: &Plan) {
+    /// The window has changed under it, and shows this `tray`.
+    pub fn lay(&mut self, plan: &Plan, tray: Tray) {
         match self {
-            Self::Fonts(list) => list.lay(plan.popup(Tray::Font, font_list::SIZE)),
-            Self::Icons(grid) => grid.lay(plan.popup(Tray::Icon, icon_grid::SIZE)),
+            Self::Fonts(list) => list.lay(plan.popup(plan.tray(tray), font_list::SIZE)),
+            Self::Icons(grid) => grid.lay(plan.popup(plan.icons_button(), icon_grid::SIZE)),
+            Self::Lines(menu) => {
+                let size = line_menu::size(menu.has_dashes());
+                menu.lay(plan.popup(plan.line_button(tray), size));
+            }
         }
     }
 
@@ -57,6 +63,7 @@ impl Popup {
         match self {
             Self::Fonts(list) => list.contains(at),
             Self::Icons(grid) => grid.contains(at),
+            Self::Lines(menu) => menu.contains(at),
         }
     }
 
@@ -64,6 +71,7 @@ impl Popup {
         match self {
             Self::Fonts(list) => list.key(key),
             Self::Icons(grid) => grid.key(key),
+            Self::Lines(menu) => menu.key(key),
         }
     }
 
@@ -77,7 +85,7 @@ impl Popup {
     pub fn step(&mut self, now: Instant, calm: bool) -> (bool, bool) {
         match self {
             Self::Fonts(list) => list.step(now, calm),
-            Self::Icons(_) => (false, false),
+            Self::Icons(_) | Self::Lines(_) => (false, false),
         }
     }
 
@@ -85,6 +93,7 @@ impl Popup {
         match self {
             Self::Fonts(list) => list.controls().collect(),
             Self::Icons(grid) => grid.controls().collect(),
+            Self::Lines(menu) => menu.controls().collect(),
         }
     }
 
@@ -92,6 +101,7 @@ impl Popup {
         match self {
             Self::Fonts(list) => list.paint(p, theme),
             Self::Icons(grid) => grid.paint(p, theme),
+            Self::Lines(menu) => menu.paint(p, theme),
         }
     }
 
@@ -100,6 +110,7 @@ impl Popup {
         match self {
             Self::Fonts(list) => list.news(),
             Self::Icons(grid) => grid.news(),
+            Self::Lines(menu) => menu.news(),
         }
     }
 }

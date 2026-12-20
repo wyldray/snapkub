@@ -6,8 +6,8 @@
 
 use domain::{
     document::{
-        Badge, Choices, Document, DocumentError, Figure, FontName, Handle, History, Icon, Mark,
-        MarkId, PicPoint, PicRect, Shape, StrokeBuilder, Swatch, Text,
+        Badge, Choices, Document, DocumentError, Figure, FontName, Handle, History, Icon, Line,
+        Mark, MarkId, PicPoint, PicRect, Shape, StrokeBuilder, Swatch, Text,
     },
     picture::Picture,
 };
@@ -73,7 +73,7 @@ enum Grip {
         from: PicPoint,
         /// What the pen has drawn. Every other tool only needs `from` and where the pointer is now, so it
         /// collects nothing.
-        line: Option<StrokeBuilder>,
+        points: Option<StrokeBuilder>,
     },
     Holding {
         before: Document,
@@ -269,6 +269,12 @@ impl Editing {
         self.change_picked(|now, id| now.with_figure(id, figure, is_filled));
     }
 
+    /// The line of what is drawn next, and for what was touched last.
+    pub fn choose_line(&mut self, line: Line) {
+        self.choices.line = line;
+        self.change_picked(|now, id| now.with_line(id, line));
+    }
+
     /// The icon that is placed next, and for the one that was touched last.
     pub fn choose_icon(&mut self, icon: Icon) {
         self.choices.icon = Some(icon);
@@ -352,6 +358,7 @@ impl Editing {
         self.picked = Picked::Mark(mark);
         let shape = self.document().mark(mark).map(|m| &m.shape);
         let colour = shape.and_then(Shape::colour);
+        let line = shape.and_then(Shape::line);
         match shape {
             Some(Shape::Text { font, .. }) => self.choices.font = font.clone(),
             Some(Shape::Step { badge, .. }) => self.choices.badge = *badge,
@@ -363,6 +370,9 @@ impl Editing {
         }
         if let Some(colour) = colour {
             self.colour = colour;
+        }
+        if let Some(line) = line {
+            self.choices.line = line;
         }
         self.history.begin_drag();
         self.grip = Some(Grip::Holding {
@@ -385,29 +395,30 @@ impl Editing {
                 self.history.begin_drag();
                 let before = self.document().clone();
                 // It is there at once, and turns or grows if people go on to drag.
+                let icon = self.choices.icon.unwrap_or_default();
                 self.add(match self.tool {
                     Tool::Step => before.step_at(at, self.colour, self.choices.badge),
-                    _ => before.icon_at(at, self.colour, self.choices.icon.unwrap_or_default()),
+                    _ => before.icon_at(at, self.colour, self.choices.line, icon),
                 });
                 self.grip = Some(Grip::Drawing {
                     before,
                     from: at,
-                    line: None,
+                    points: None,
                 });
             }
             Tool::Crop => self.grip = Some(Grip::Cropping { from: at, to: at }),
             Tool::Pen | Tool::Highlighter | Tool::Arrow | Tool::Figure | Tool::Cover => {
                 self.history.begin_drag();
                 let before = self.document().clone();
-                let line = (self.tool == Tool::Pen).then(|| {
-                    let mut line = before.stroke_builder();
-                    line.push(at);
-                    line
+                let points = (self.tool == Tool::Pen).then(|| {
+                    let mut points = before.stroke_builder();
+                    points.push(at);
+                    points
                 });
                 self.grip = Some(Grip::Drawing {
                     before,
                     from: at,
-                    line,
+                    points,
                 });
             }
         }
@@ -417,7 +428,7 @@ impl Editing {
     /// The pointer moved with the button down. `constrain` is Shift: what points turns in steps
     /// of 45 degrees and boxes are square.
     pub fn drag(&mut self, at: PicPoint, constrain: bool) {
-        let (tool, colour) = (self.tool, self.colour);
+        let (tool, colour, line) = (self.tool, self.colour, self.choices.line);
         let next = match &mut self.grip {
             None => return,
             Some(Grip::Cropping { to, .. }) => {
@@ -441,12 +452,20 @@ impl Editing {
                     None => before.with_moved(*mark, at.x - from.x, at.y - from.y),
                 }
             }
-            Some(Grip::Drawing { before, from, line }) => {
-                if let Some(line) = line {
-                    line.push(at);
+            Some(Grip::Drawing {
+                before,
+                from,
+                points,
+            }) => {
+                if let Some(points) = points {
+                    points.push(at);
                 }
-                let shape = match line {
-                    Some(line) => line.stroke().map(|stroke| Shape::Pen { stroke, colour }),
+                let shape = match points {
+                    Some(points) => points.stroke().map(|stroke| Shape::Pen {
+                        stroke,
+                        colour,
+                        line,
+                    }),
                     None => drawn(
                         before,
                         tool,
@@ -642,20 +661,24 @@ fn drawn(
     (from, to): (PicPoint, PicPoint),
     constrain: bool,
 ) -> Option<Shape> {
+    let line = choices.line;
     Some(match tool {
         Tool::Highlighter => Shape::Highlighter {
             rect: document.box_from_drag(from, to, constrain),
             colour,
         },
-        Tool::Arrow => document.arrow_from_drag(from, to, colour, constrain),
+        Tool::Arrow => document.arrow_from_drag(from, to, colour, line, constrain),
         Tool::Figure => Shape::Figure {
             rect: document.box_from_drag(from, to, constrain),
             colour,
+            line,
             figure: choices.figure,
             is_filled: choices.is_filled,
         },
         Tool::Step => document.step_from_drag(from, to, colour, choices.badge, constrain),
-        Tool::Icon => document.icon_from_drag(from, to, colour, choices.icon.unwrap_or_default()),
+        Tool::Icon => {
+            document.icon_from_drag(from, to, colour, line, choices.icon.unwrap_or_default())
+        }
         Tool::Cover => Shape::Cover {
             rect: PicRect::between(from, to),
         },
@@ -666,7 +689,7 @@ fn drawn(
 #[cfg(test)]
 mod tests {
     use domain::{
-        document::{DOWN, MAX_MARKS, MAX_STROKE_POINTS},
+        document::{DOWN, Dash, LineWidth, MAX_MARKS, MAX_STROKE_POINTS},
         geometry::{PxRect, PxSize},
     };
 
@@ -1136,6 +1159,37 @@ mod tests {
     }
 
     #[test]
+    fn a_line_goes_to_what_comes_next_and_to_what_was_touched_last() {
+        let mut e = editing();
+        let dotted = Line {
+            width: LineWidth::Thick,
+            dash: Dash::Dotted,
+        };
+        e.take(Tool::Arrow);
+        e.choose_line(dotted);
+        drag(&mut e, pt(20.0, 20.0), pt(120.0, 20.0));
+        e.take(Tool::Figure);
+        e.choose_line(Line::default());
+        drag(&mut e, pt(20.0, 60.0), pt(120.0, 120.0));
+        let lines = |e: &Editing| shapes(e).iter().map(Shape::line).collect::<Vec<_>>();
+        assert_eq!(lines(&e), [Some(dotted), Some(Line::default())]);
+
+        // Touched again, the arrow brings its line along, and takes another one in one step.
+        e.take(Tool::Arrow);
+        drag(&mut e, pt(60.0, 20.0), pt(60.0, 30.0));
+        assert_eq!(e.choices().line, dotted);
+        e.choose_line(dotted);
+        let dashed = Line {
+            dash: Dash::Dashed,
+            ..dotted
+        };
+        e.choose_line(dashed);
+        assert_eq!(lines(&e)[0], Some(dashed));
+        assert!(e.undo());
+        assert_eq!(lines(&e)[0], Some(dotted));
+    }
+
+    #[test]
     fn an_icon_is_placed_by_a_click_and_sized_by_a_drag() {
         let boxes = |e: &Editing| -> Vec<PicRect> {
             let icons = shapes(e).into_iter().filter_map(|shape| match shape {
@@ -1321,7 +1375,13 @@ mod tests {
                 e.drag(pt(20.0 + i as f32 * 0.3, 20.0 + i as f32 * 0.2), false);
             }
             let drawing = matches!(e.grip, Some(Grip::Drawing { .. }));
-            let collected = matches!(e.grip, Some(Grip::Drawing { line: Some(_), .. }));
+            let collected = matches!(
+                e.grip,
+                Some(Grip::Drawing {
+                    points: Some(_),
+                    ..
+                })
+            );
             assert!(drawing, "{tool:?}");
             assert_eq!(collected, collects, "{tool:?}");
             e.release();

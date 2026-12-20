@@ -10,7 +10,7 @@ use std::{
 
 use application::ports::PortError;
 use domain::{
-    document::FontName,
+    document::{Dash, FontName},
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, Trace},
     scaling::{fit, scaled},
@@ -30,13 +30,13 @@ use windows::{
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
                 D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
                 D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
-                D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES,
-                D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap,
-                ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry, ID2D1PathGeometry,
-                ID2D1SolidColorBrush, ID2D1StrokeStyle,
+                D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+                D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND,
+                D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
+                D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry,
+                ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
             },
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -115,6 +115,31 @@ impl Type {
     }
 }
 
+/// What a line is drawn with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Nib {
+    pub width: f32,
+    pub dash: Dash,
+}
+
+impl From<f32> for Nib {
+    /// Without gaps.
+    fn from(width: f32) -> Self {
+        let dash = Dash::Solid;
+        Self { width, dash }
+    }
+}
+
+/// How long a dash and the gap after it are, in line widths. Round ends make each dash one width longer
+/// and the gap as much shorter.
+fn pattern(dash: Dash) -> Option<[f32; 2]> {
+    match dash {
+        Dash::Solid => None,
+        Dash::Dashed => Some([2.2, 2.6]),
+        Dash::Dotted => Some([0.0, 2.0]),
+    }
+}
+
 /// Everything drawing needs. Made when the first window opens and dropped with the last one.
 pub struct Studio {
     factory: ID2D1Factory,
@@ -165,6 +190,17 @@ pub struct Painter<'a> {
     studio: &'a Studio,
 }
 
+/// Lines end and turn softly, as drawn by hand.
+const ROUND: D2D1_STROKE_STYLE_PROPERTIES = D2D1_STROKE_STYLE_PROPERTIES {
+    startCap: D2D1_CAP_STYLE_ROUND,
+    endCap: D2D1_CAP_STYLE_ROUND,
+    dashCap: D2D1_CAP_STYLE_ROUND,
+    lineJoin: D2D1_LINE_JOIN_ROUND,
+    miterLimit: 10.0,
+    dashStyle: D2D1_DASH_STYLE_SOLID,
+    dashOffset: 0.0,
+};
+
 const PIXELS: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT {
     format: DXGI_FORMAT_B8G8R8A8_UNORM,
     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
@@ -190,12 +226,6 @@ impl Studio {
             pixelFormat: PIXELS,
             ..Default::default()
         };
-        let round = D2D1_STROKE_STYLE_PROPERTIES {
-            startCap: D2D1_CAP_STYLE_ROUND,
-            endCap: D2D1_CAP_STYLE_ROUND,
-            lineJoin: D2D1_LINE_JOIN_ROUND,
-            ..Default::default()
-        };
         // SAFETY: ordinary COM calls on live objects. The font data is part of the program, so it
         // is valid for as long as anything can read it; DirectWrite also takes its own copy.
         unsafe {
@@ -216,7 +246,7 @@ impl Studio {
             let fonts = write.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?;
             Ok(Self {
                 target: factory.CreateDCRenderTarget(&properties)?,
-                round: factory.CreateStrokeStyle(&round, None)?,
+                round: factory.CreateStrokeStyle(&ROUND, None)?,
                 factory,
                 write,
                 fonts,
@@ -521,6 +551,22 @@ fn cut_short(start: &str) -> String {
     format!("{}…", start.trim_end())
 }
 
+/// How exactly the way around a figure is measured, in drawing units.
+const LENGTH_TOLERANCE: f32 = 0.25;
+
+/// `dash` stretched a little, so that it fits a whole number of times into `length`.
+fn closed_up(dash: [f32; 2], length: f32) -> [f32; 2] {
+    let one = dash[0] + dash[1];
+    let times = (length / one).round().max(1.0);
+    let stretch = length / (one * times);
+    // A figure can be so small that there is no way around it.
+    if stretch.is_finite() && stretch > 0.0 {
+        dash.map(|v| v * stretch)
+    } else {
+        dash
+    }
+}
+
 fn area(r: DipRect) -> D2D_RECT_F {
     D2D_RECT_F {
         left: r.x,
@@ -628,7 +674,20 @@ impl Painter<'_> {
     }
 
     /// A line around `r`, centred on its edge.
-    pub fn outline(&self, r: DipRect, radius: f32, width: f32, colour: Colour) {
+    pub fn outline(&self, r: DipRect, radius: f32, nib: impl Into<Nib>, colour: Colour) {
+        let nib = nib.into();
+        if nib.dash != Dash::Solid {
+            // SAFETY: as in `fill`.
+            let shape = unsafe {
+                let factory = &self.studio.factory;
+                factory.CreateRoundedRectangleGeometry(&rounded(r, radius))
+            };
+            if let Ok(shape) = shape {
+                self.trace(&shape.into(), nib, colour, true);
+            }
+            return;
+        }
+        let width = nib.width;
         if let Some(b) = self.brush(colour) {
             // SAFETY: as in `fill`.
             unsafe {
@@ -643,7 +702,7 @@ impl Painter<'_> {
     }
 
     /// A line through all of `points`. Where it crosses itself it is no darker.
-    pub fn line(&self, points: &[DipPoint], width: f32, colour: Colour) {
+    pub fn line(&self, points: &[DipPoint], nib: impl Into<Nib>, colour: Colour) {
         let steps: Vec<Step> = points
             .iter()
             .enumerate()
@@ -652,11 +711,37 @@ impl Painter<'_> {
                 _ => Step::Line(p.x, p.y),
             })
             .collect();
-        let style = &self.studio.round;
-        if let (Some(b), Ok(path)) = (self.brush(colour), self.studio.path(&steps)) {
-            // SAFETY: as in `fill`.
-            unsafe { self.studio.target.DrawGeometry(&path, &b, width, style) };
+        if let Ok(path) = self.studio.path(&steps) {
+            self.trace(&path.into(), nib.into(), colour, false);
         }
+    }
+
+    /// Draws along the edge of `shape` with round ends and corners. Where `is_closed`, the gaps become a
+    /// little wider or narrower, so that the last one ends where the first dash begins. A line that
+    /// people are still drawing has to keep its dashes where they are.
+    fn trace(&self, shape: &ID2D1Geometry, nib: Nib, colour: Colour, is_closed: bool) {
+        let Some(b) = self.brush(colour) else {
+            return;
+        };
+        let (factory, width) = (&self.studio.factory, nib.width);
+        let style = pattern(nib.dash).and_then(|dash| {
+            let dash = if is_closed {
+                // SAFETY: as in `fill`.
+                let length = unsafe { shape.ComputeLength(None, LENGTH_TOLERANCE) };
+                closed_up(dash, length.ok()? / width)
+            } else {
+                dash
+            };
+            let properties = D2D1_STROKE_STYLE_PROPERTIES {
+                dashStyle: D2D1_DASH_STYLE_CUSTOM,
+                ..ROUND
+            };
+            // SAFETY: the description outlives the call.
+            unsafe { factory.CreateStrokeStyle(&properties, Some(&dash)) }.ok()
+        });
+        let style = style.as_ref().unwrap_or(&self.studio.round);
+        // SAFETY: as in `fill`.
+        unsafe { self.studio.target.DrawGeometry(shape, &b, width, style) };
     }
 
     /// A dashed box. `dash` is how long a dash and a gap are.
@@ -720,28 +805,26 @@ impl Painter<'_> {
         }
     }
 
-    /// A closed figure with straight sides. Full of colour, or a line of this `width`.
-    pub fn polygon(&self, corners: &[DipPoint], width: Option<f32>, colour: Colour) {
+    /// A closed figure with straight sides. Full of colour, or only a line.
+    pub fn polygon(&self, corners: &[DipPoint], nib: Option<Nib>, colour: Colour) {
         let sides = corners.iter().enumerate().map(|(i, p)| match i {
             0 => Step::Move(p.x, p.y),
             _ => Step::Line(p.x, p.y),
         });
         let steps: Vec<Step> = sides.chain([Step::Close]).collect();
-        let (Some(b), Ok(path)) = (self.brush(colour), self.studio.path(&steps)) else {
+        let Ok(path) = self.studio.path(&steps) else {
             return;
         };
-        let (target, style) = (&self.studio.target, &self.studio.round);
-        // SAFETY: as in `fill`.
-        unsafe {
-            match width {
-                Some(width) => target.DrawGeometry(&path, &b, width, style),
-                None => target.FillGeometry(&path, &b, None),
-            }
+        match (nib, self.brush(colour)) {
+            (Some(nib), _) => self.trace(&path.into(), nib, colour, true),
+            // SAFETY: as in `fill`.
+            (None, Some(b)) => unsafe { self.studio.target.FillGeometry(&path, &b, None) },
+            (None, None) => {}
         }
     }
 
-    /// An ellipse that fills `r`. Full of colour, or a line of this `width`.
-    pub fn oval(&self, r: DipRect, width: Option<f32>, colour: Colour) {
+    /// An ellipse that fills `r`. Full of colour, or only a line.
+    pub fn oval(&self, r: DipRect, nib: Option<Nib>, colour: Colour) {
         let Some(b) = self.brush(colour) else {
             return;
         };
@@ -751,13 +834,14 @@ impl Painter<'_> {
             radiusX: r.w / 2.0,
             radiusY: r.h / 2.0,
         };
-        let target = &self.studio.target;
+        let Some(nib) = nib else {
+            // SAFETY: as in `fill`.
+            unsafe { self.studio.target.FillEllipse(&shape, &b) };
+            return;
+        };
         // SAFETY: as in `fill`.
-        unsafe {
-            match width {
-                Some(width) => target.DrawEllipse(&shape, &b, width, None::<&ID2D1StrokeStyle>),
-                None => target.FillEllipse(&shape, &b),
-            }
+        if let Ok(shape) = unsafe { self.studio.factory.CreateEllipseGeometry(&shape) } {
+            self.trace(&shape.into(), nib, colour, true);
         }
     }
 

@@ -3,6 +3,7 @@
 
 mod font_list;
 mod icon_grid;
+mod line_menu;
 mod look;
 mod plan;
 mod popup;
@@ -20,8 +21,8 @@ use application::{
 };
 use domain::{
     document::{
-        Badge, Choices, Document, DocumentError, Figure, Fit, FontName, Handle, Icon, Mark, MarkId,
-        PicRect, Swatch, TEXT_SIZE,
+        Badge, Choices, Dash, Document, DocumentError, Figure, Fit, FontName, Handle, Icon, Line,
+        LineWidth, Mark, MarkId, PicRect, Swatch, TEXT_SIZE,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     motion::{self, Motion, mix},
@@ -39,6 +40,7 @@ use crate::{
 };
 use font_list::FontList;
 use icon_grid::IconGrid;
+use line_menu::LineMenu;
 use plan::{Plan, Tray};
 use popup::{Answer, Popup};
 
@@ -113,6 +115,10 @@ pub enum EditorCommand {
     /// Opens or closes the icons.
     Icons,
     Icon(Icon),
+    /// Opens or closes the lines.
+    Lines,
+    Width(LineWidth),
+    Dash(Dash),
     /// Chooses a picture from a file to put on this one.
     Browse,
     /// Answers to the question before closing.
@@ -334,8 +340,9 @@ impl Editor {
         self.plan = Plan::new(self.document(), scale, free);
         self.under = None;
         self.lay_field(studio);
+        let tray = self.tray();
         if let Some(popup) = &mut self.popup {
-            popup.lay(&self.plan);
+            popup.lay(&self.plan, tray);
         }
     }
 
@@ -365,6 +372,7 @@ impl Editor {
             Tool::Step => Tray::Badges,
             Tool::Figure => Tray::Figures,
             Tool::Icon => Tray::Icon,
+            Tool::Pen | Tool::Arrow => Tray::Line,
             _ => Tray::Nothing,
         }
     }
@@ -453,10 +461,19 @@ impl Editor {
                 } = *self.choices();
                 self.editing.choose_figure(figure, !is_filled);
             }
-            EditorCommand::Icons if popup.is_none() => self.open_icons(),
+            EditorCommand::Icons if !matches!(popup, Some(Popup::Icons(_))) => self.open_icons(),
             EditorCommand::Icon(icon) => self.editing.choose_icon(icon),
             EditorCommand::Fonts if popup.is_none() => self.open_fonts(studio),
-            EditorCommand::Fonts | EditorCommand::Icons => {}
+            EditorCommand::Lines if !matches!(popup, Some(Popup::Lines(_))) => self.open_lines(),
+            EditorCommand::Fonts | EditorCommand::Icons | EditorCommand::Lines => {}
+            EditorCommand::Width(width) => {
+                let line = self.choices().line;
+                self.use_line(Line { width, ..line }, popup);
+            }
+            EditorCommand::Dash(dash) => {
+                let line = self.choices().line;
+                self.use_line(Line { dash, ..line }, popup);
+            }
             EditorCommand::Font(row) => {
                 if let Some(Popup::Fonts(list)) = popup
                     && let Some(font) = list.font(row)
@@ -506,13 +523,35 @@ impl Editor {
         self.popup = Some(Popup::Fonts(FontList::new(
             studio.installed_fonts(),
             self.choices().font.as_ref(),
-            self.plan.popup(Tray::Font, font_list::SIZE),
+            self.plan.popup(self.plan.tray(Tray::Font), font_list::SIZE),
         )));
     }
 
     fn open_icons(&mut self) {
-        let place = self.plan.popup(Tray::Icon, icon_grid::SIZE);
+        let place = self.plan.popup(self.plan.icons_button(), icon_grid::SIZE);
         self.popup = Some(Popup::Icons(IconGrid::new(self.choices().icon, place)));
+    }
+
+    fn open_lines(&mut self) {
+        let has_dashes = self.editing.tool() != Tool::Icon;
+        let button = self.plan.line_button(self.tray());
+        let place = self.plan.popup(button, line_menu::size(has_dashes));
+        let menu = LineMenu::new(self.choices().line, has_dashes, place);
+        self.popup = Some(Popup::Lines(menu));
+    }
+
+    /// For the mark that was touched last, and for what comes next. `popup` was open and stays so.
+    fn use_line(&mut self, line: Line, mut popup: Option<Popup>) {
+        self.editing.choose_line(line);
+        if let Some(Popup::Lines(menu)) = &mut popup {
+            menu.show(line);
+        }
+        self.popup = popup;
+    }
+
+    /// What is full of colour has no line.
+    fn has_line(&self) -> bool {
+        self.editing.tool() != Tool::Figure || !self.choices().is_filled
     }
 
     /// For the text that was touched last, and for what comes next.

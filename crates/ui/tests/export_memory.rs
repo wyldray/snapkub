@@ -8,7 +8,7 @@ use std::{
 };
 
 use domain::{
-    document::{Document, Figure, PicRect, Shape, Swatch},
+    document::{Document, Figure, Line, PicRect, Shape, Swatch},
     geometry::{PxRect, PxSize},
     picture::Picture,
 };
@@ -50,6 +50,7 @@ fn an_export_holds_one_picture_besides_the_original() {
         .with_mark(Shape::Figure {
             rect,
             colour,
+            line: Line::default(),
             figure: Figure::Box,
             is_filled: false,
         })

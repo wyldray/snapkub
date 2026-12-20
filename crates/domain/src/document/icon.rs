@@ -2,6 +2,9 @@
 
 /// How large an icon is after a click, in design units.
 pub const ICON_SIZE: f32 = 48.0;
+/// How thick the usual line of an icon is, if the icon is 1 wide. A little stronger than on a button,
+/// because it has to stand out on a picture.
+pub const ICON_LINE: f32 = 0.1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Icon {

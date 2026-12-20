@@ -4,8 +4,8 @@
 
 use domain::{
     document::{
-        Badge, Document, Figure, Handle, Icon, MarkId, PicPoint, PicRect, Shape, Stroke, Swatch,
-        Text,
+        Badge, Document, Figure, Handle, Icon, Line, MarkId, PicPoint, PicRect, Shape, Stroke,
+        Swatch, Text,
     },
     geometry::{PxPoint, PxRect, PxSize},
     picture::Picture,
@@ -47,6 +47,7 @@ impl Dice {
             0 => Shape::Pen {
                 stroke: stroke()?,
                 colour,
+                line: Line::default(),
             },
             1 => Shape::Highlighter {
                 rect: PicRect::between(from, to),
@@ -67,12 +68,14 @@ impl Dice {
             4 => Shape::Figure {
                 rect: PicRect::between(from, to),
                 colour,
+                line: Line::default(),
                 figure: Figure::ALL[self.below(8) as usize],
                 is_filled: self.below(2) == 0,
             },
             5 => Shape::Icon {
                 rect: PicRect::between(from, from.offset(40.0, 40.0)),
                 colour,
+                line: Line::default(),
                 icon: Icon::Info,
             },
             6 => Shape::Picture {

@@ -13,6 +13,7 @@ mod fit;
 mod geom;
 mod history;
 mod icon;
+mod line;
 mod mark;
 mod redact;
 mod reshape;
@@ -27,7 +28,8 @@ pub use figure::{Figure, ROUND_CORNER};
 pub use fit::Fit;
 pub use geom::{Circle, PicPoint, PicRect};
 pub use history::{History, MAX_UNDO_STEPS};
-pub use icon::{ICON_SIZE, Icon};
+pub use icon::{ICON_LINE, ICON_SIZE, Icon};
+pub use line::{Dash, Line, LineWidth};
 pub use mark::{
     ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_FONT_SIZE, BADGE_RADIUS, FIGURE_WIDTH,
     FontName, HIGHLIGHTER_ALPHA, MAX_FONT_GROWTH, MAX_FONT_NAME_CHARS, MAX_TEXT_CHARS, Mark,
@@ -84,6 +86,8 @@ pub enum DocumentError {
     NotFigure,
     #[error("only icons have another icon in the same place")]
     NotIcon,
+    #[error("this mark is not drawn with a line")]
+    NoLine,
     #[error("a cover keeps one colour, so that it always hides")]
     NoColour,
     #[error("this mark cannot be changed from that handle")]
@@ -214,15 +218,26 @@ impl Document {
         from: PicPoint,
         to: PicPoint,
         colour: Swatch,
+        line: Line,
         snap: bool,
     ) -> Shape {
         let area = self.area();
         if snap && from.is_finite() && to.is_finite() {
             let from = area.clamp_point(from);
             let to = snap_to_45(from, area.clamp_point(to), area);
-            return Shape::Arrow { from, to, colour };
+            return Shape::Arrow {
+                from,
+                to,
+                colour,
+                line,
+            };
         }
-        Shape::Arrow { from, to, colour }
+        Shape::Arrow {
+            from,
+            to,
+            colour,
+            line,
+        }
     }
 
     /// A step number for what is at `spot`. One that points has its tip there, and hangs where there is
@@ -260,7 +275,7 @@ impl Document {
     }
 
     /// An icon as large as usual around `spot`, but all of it on the part of the picture that is kept.
-    pub fn icon_at(&self, spot: PicPoint, colour: Swatch, icon: Icon) -> Shape {
+    pub fn icon_at(&self, spot: PicPoint, colour: Swatch, line: Line, icon: Icon) -> Shape {
         let crop = self.kept_area();
         let side = (ICON_SIZE * self.density)
             .min(crop.width())
@@ -273,6 +288,7 @@ impl Document {
         Shape::Icon {
             rect: PicRect::new(x, y, x + side, y + side),
             colour,
+            line,
             icon,
         }
     }
@@ -311,14 +327,16 @@ impl Document {
         from: PicPoint,
         to: PicPoint,
         colour: Swatch,
+        line: Line,
         icon: Icon,
     ) -> Shape {
         if from.distance(to) <= BADGE_RADIUS * self.density / 2.0 {
-            return self.icon_at(from, colour, icon);
+            return self.icon_at(from, colour, line, icon);
         }
         Shape::Icon {
             rect: self.box_from_drag(from, to, true),
             colour,
+            line,
             icon,
         }
     }
@@ -452,6 +470,13 @@ impl Document {
             .shape
             .recoloured(colour)
             .ok_or(DocumentError::NoColour)?;
+        self.replacing(index, shape)
+    }
+
+    /// The mark drawn with another line. Refused for marks without one.
+    pub fn with_line(&self, id: MarkId, line: Line) -> Result<Self, DocumentError> {
+        let (index, mark) = self.find(id)?;
+        let shape = mark.shape.relined(line).ok_or(DocumentError::NoLine)?;
         self.replacing(index, shape)
     }
 
@@ -609,20 +634,36 @@ impl Document {
     fn fitted(&self, shape: Shape) -> Result<Shape, DocumentError> {
         let area = self.area();
         Ok(match shape {
-            Shape::Pen { stroke, colour } => Shape::Pen {
+            Shape::Pen {
+                stroke,
+                colour,
+                line,
+            } => Shape::Pen {
                 stroke: stroke.clamped_to(area).ok_or(DocumentError::TooSmall)?,
                 colour,
+                line,
             },
-            Shape::Arrow { from, to, colour } => {
+            Shape::Arrow {
+                from,
+                to,
+                colour,
+                line,
+            } => {
                 let (from, to) = (self.fitted_point(from)?, self.fitted_point(to)?);
                 if from.distance(to) < MIN_DRAG {
                     return Err(DocumentError::TooSmall);
                 }
-                Shape::Arrow { from, to, colour }
+                Shape::Arrow {
+                    from,
+                    to,
+                    colour,
+                    line,
+                }
             }
             Shape::Figure {
                 rect,
                 colour,
+                line,
                 figure,
                 is_filled,
             } => {
@@ -638,13 +679,20 @@ impl Document {
                 Shape::Figure {
                     rect,
                     colour,
+                    line,
                     figure,
                     is_filled,
                 }
             }
-            Shape::Icon { rect, colour, icon } => Shape::Icon {
+            Shape::Icon {
+                rect,
+                colour,
+                line,
+                icon,
+            } => Shape::Icon {
                 rect: self.fitted_area(rect)?,
                 colour,
+                line,
                 icon,
             },
             Shape::Picture { rect, picture } => Shape::Picture {
@@ -774,6 +822,7 @@ mod tests {
         Shape::Figure {
             rect: PicRect::new(l, t, r, b),
             colour: Swatch::Blue,
+            line: Line::default(),
             figure: Figure::Box,
             is_filled: false,
         }
@@ -789,6 +838,7 @@ mod tests {
         Shape::Pen {
             stroke: Stroke::new(points).unwrap(),
             colour: Swatch::Black,
+            line: Line::default(),
         }
     }
 
@@ -884,6 +934,7 @@ mod tests {
                 from: pt(10.0, 10.0),
                 to: pt(40.0, 30.0),
                 colour: Swatch::Green,
+                line: Line::default(),
             },
             frame(10.0, 10.0, 40.0, 30.0),
             Shape::Text {
@@ -956,7 +1007,13 @@ mod tests {
 
         let (d, a) = add(
             &d,
-            d.arrow_from_drag(pt(20.0, 150.0), pt(80.0, 150.0), Swatch::Blue, false),
+            d.arrow_from_drag(
+                pt(20.0, 150.0),
+                pt(80.0, 150.0),
+                Swatch::Blue,
+                Line::default(),
+                false,
+            ),
         );
         let turned = d
             .with_reshaped(a, Handle::End, pt(80.0, 100.0), false)
@@ -1114,6 +1171,7 @@ mod tests {
                 from: pt(nan, 0.0),
                 to: pt(50.0, 50.0),
                 colour: Swatch::Blue,
+                line: Line::default(),
             },
             Shape::Text {
                 at: pt(nan, nan),
@@ -1146,11 +1204,18 @@ mod tests {
             d.with_moved(p, 0.0, f32::INFINITY).unwrap_err(),
             DocumentError::NotFinite
         );
-        let arrow = d.arrow_from_drag(pt(nan, 0.0), pt(10.0, 10.0), Swatch::Blue, true);
+        let arrow = d.arrow_from_drag(
+            pt(nan, 0.0),
+            pt(10.0, 10.0),
+            Swatch::Blue,
+            Line::default(),
+            true,
+        );
         assert_eq!(d.with_mark(arrow).unwrap_err(), DocumentError::NotFinite);
         let square = Shape::Figure {
             rect: d.box_from_drag(pt(0.0, 0.0), pt(nan, 10.0), true),
             colour: Swatch::Blue,
+            line: Line::default(),
             figure: Figure::Box,
             is_filled: false,
         };
@@ -1175,6 +1240,7 @@ mod tests {
             from: pt(5.0, 5.0),
             to: pt(5.5, 5.5),
             colour: Swatch::Blue,
+            line: Line::default(),
         });
         assert_eq!(dot.unwrap_err(), DocumentError::TooSmall);
         // A frame or a cover dragged right off the picture has nothing left.
@@ -1189,7 +1255,13 @@ mod tests {
         let d = blank(400, 300);
         let (d, a) = add(
             &d,
-            d.arrow_from_drag(pt(100.0, 100.0), pt(260.0, 112.0), Swatch::Orange, true),
+            d.arrow_from_drag(
+                pt(100.0, 100.0),
+                pt(260.0, 112.0),
+                Swatch::Orange,
+                Line::default(),
+                true,
+            ),
         );
         let flat = d.mark(a).unwrap();
         assert!(matches!(flat.shape, Shape::Arrow { from, to, .. } if from.y == to.y));
@@ -1233,6 +1305,7 @@ mod tests {
             Shape::Pen {
                 stroke: Stroke::new(&raw).unwrap(),
                 colour: Swatch::Blue,
+                line: Line::default(),
             },
         );
         let kept = stroke_points(&d, id);

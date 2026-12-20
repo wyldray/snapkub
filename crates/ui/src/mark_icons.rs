@@ -1,10 +1,12 @@
 //! What the icons look like that people put on a picture. Drawn with a line, for a square of
 //! `icons::VIEW`, like the app's own icons.
 
-use domain::document::Icon;
+use domain::document::{ICON_LINE, Icon};
 
-/// A little stronger than on a button, because it has to stand out on a picture.
-pub const STROKE: f32 = 2.4;
+use crate::icons;
+
+/// The usual line, for a square of `icons::VIEW`.
+pub const STROKE: f32 = ICON_LINE * icons::VIEW;
 
 pub fn path(icon: Icon) -> &'static str {
     match icon {

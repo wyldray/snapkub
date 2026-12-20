@@ -7,7 +7,7 @@ use std::{
 
 use application::edit::{Editing, Tool};
 use domain::{
-    document::{Badge, Figure, Icon, Swatch},
+    document::{Badge, Dash, Figure, Icon, LineWidth, Swatch},
     geometry::{DipPoint, DipRect, PxPoint, PxSize, Scale},
     picture::Picture,
 };
@@ -230,6 +230,42 @@ pub fn editors(studio: &Studio, dir: &Path) {
     }
     for (name, dark) in [("editor-figures", false), ("editor-figures-dark", true)] {
         shot(studio, dir, name, &figures.editor, dark, 144, rest);
+    }
+
+    let mut lines = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
+    let widths = || LineWidth::ALL.into_iter().zip(0i16..);
+    for (dash, column) in Dash::ALL.into_iter().zip(0i16..) {
+        for (width, row) in widths() {
+            lines.choose(Command::Dash(dash));
+            lines.choose(Command::Width(width));
+            let (x, y) = (f32::from(40 + column * 190), f32::from(36 + row * 62));
+            let colour = [Swatch::Orange, Swatch::Blue, Swatch::Yellow, Swatch::Green]
+                [usize::from(row.unsigned_abs())];
+            lines.drag(Tool::Arrow, colour, &[(x, y + 34.0), (x + 60.0, y)]);
+            let figure =
+                [Figure::Box, Figure::Ellipse, Figure::Star][usize::from(column.unsigned_abs())];
+            lines.choose(Command::Tool(Tool::Figure));
+            lines.choose(Command::Figure(figure));
+            lines.drag(
+                Tool::Figure,
+                colour,
+                &[(x + 84.0, y - 4.0), (x + 144.0, y + 38.0)],
+            );
+        }
+    }
+    for (width, row) in widths() {
+        lines.choose(Command::Tool(Tool::Icon));
+        lines.choose(Command::Icon(Icon::Warning));
+        lines.choose(Command::Width(width));
+        let at = (f32::from(70 + row * 80), 320.0);
+        lines.drag(Tool::Icon, Swatch::Orange, &[at]);
+    }
+    lines.choose(Command::Tool(Tool::Arrow));
+    lines.choose(Command::Width(LineWidth::Thick));
+    lines.choose(Command::Dash(Dash::Dashed));
+    lines.choose(Command::Lines);
+    for (name, dark) in [("editor-lines", false), ("editor-lines-dark", true)] {
+        shot(studio, dir, name, &lines.editor, dark, 144, rest);
     }
 
     let mut icons = Desk::new(studio, PIECE, Home::Clipboard, 144, free);

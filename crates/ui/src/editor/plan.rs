@@ -57,6 +57,8 @@ const NAME_FROM: f32 = 740.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tray {
     Nothing,
+    /// Only the button for lines, which figures and icons have too.
+    Line,
     /// The button that opens the list of fonts.
     Font,
     /// The kinds of badges for step numbers.
@@ -69,6 +71,9 @@ pub enum Tray {
 
 /// Small buttons next to each other, such as those for the badges.
 const SMALL: f32 = 38.0;
+/// The button that opens the lines, at the end of the tray.
+const LINE_BUTTON: f32 = 90.0;
+const ICONS_BUTTON: f32 = 168.0;
 /// Between them and a button that does something else.
 const APART: f32 = 10.0;
 
@@ -76,10 +81,11 @@ impl Tray {
     fn width(self) -> f32 {
         let inside = match self {
             Self::Nothing => return 0.0,
+            Self::Line => LINE_BUTTON,
             Self::Font => 188.0,
             Self::Badges => Badge::ALL.len() as f32 * SMALL,
-            Self::Figures => Figure::ALL.len() as f32 * SMALL + APART + BUTTON,
-            Self::Icon => 168.0,
+            Self::Figures => Figure::ALL.len() as f32 * SMALL + APART + BUTTON + LINE_BUTTON,
+            Self::Icon => ICONS_BUTTON + LINE_BUTTON,
         };
         TRAY_BEFORE + inside + TRAY_AFTER
     }
@@ -229,10 +235,22 @@ impl Plan {
         DipRect::new(r.x + index as f32 * SMALL, r.y, SMALL, r.h)
     }
 
-    /// The button that is alone at the end of the tray.
-    pub fn at_the_end(&self, tray: Tray) -> DipRect {
+    /// Whether figures are filled.
+    pub fn filled(&self) -> DipRect {
+        let line = self.line_button(Tray::Figures);
+        DipRect::new(line.x - BUTTON, line.y, BUTTON, line.h)
+    }
+
+    /// The button that opens the icons.
+    pub fn icons_button(&self) -> DipRect {
+        let r = self.tray(Tray::Icon);
+        DipRect::new(r.x, r.y, ICONS_BUTTON, r.h)
+    }
+
+    /// The button that opens the lines. Only in trays that have one.
+    pub fn line_button(&self, tray: Tray) -> DipRect {
         let r = self.tray(tray);
-        DipRect::new(r.right() - BUTTON, r.y, BUTTON, r.h)
+        DipRect::new(r.right() - LINE_BUTTON, r.y, LINE_BUTTON, r.h)
     }
 
     /// The line between the colours and the tray.
@@ -241,11 +259,11 @@ impl Plan {
         DipRect::new(r.x - TRAY_BEFORE, r.y + 8.0, 1.0, r.h - 16.0)
     }
 
-    /// What opens above the tray, as large as `size` if the window is high enough.
-    pub fn popup(&self, tray: Tray, size: DipSize) -> DipRect {
-        let bottom = self.bar(tray).y - ABOVE_BAR;
+    /// What opens above `button`, as large as `size` if the window is high enough.
+    pub fn popup(&self, button: DipRect, size: DipSize) -> DipRect {
+        let bottom = self.below(COLOURS, EDGE).y - ABOVE_BAR;
         let h = size.h.min(bottom - HEADER - ABOVE_BAR);
-        let x = self.tray(tray).x.min(self.canvas().right() - EDGE - size.w);
+        let x = button.x.min(self.canvas().right() - EDGE - size.w);
         DipRect::new(x, bottom - h, size.w, h)
     }
 
@@ -378,8 +396,17 @@ mod tests {
             assert!(tray.x > plan.colour(Tray::Font, 5).right(), "{plan:?}");
             assert!(tray.right() < bar.right(), "{plan:?}");
             assert!(bar.right() <= plan.size.w - EDGE + 0.01, "{plan:?}");
+            for tray in [Tray::Line, Tray::Figures, Tray::Icon] {
+                let (bar, line) = (plan.bar(tray), plan.line_button(tray));
+                assert!(line.x > plan.colour(tray, 5).right(), "{plan:?}");
+                assert!(line.right() < bar.right(), "{plan:?}");
+                assert!(bar.right() <= plan.size.w - EDGE + 0.01, "{plan:?}");
+                assert!(bar.x > plan.tools_pane().right(), "{plan:?}");
+            }
+            let figures = plan.small(Tray::Figures, Figure::ALL.len() - 1);
+            assert!(figures.right() < plan.filled().x);
             let size = DipSize { w: 320.0, h: 400.0 };
-            let popup = plan.popup(Tray::Font, size);
+            let popup = plan.popup(tray, size);
             assert!(popup.y > HEADER && popup.bottom() < bar.y, "{plan:?}");
             assert!(popup.right() <= plan.size.w - EDGE, "{plan:?}");
         }

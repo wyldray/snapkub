@@ -8,8 +8,8 @@ use application::{
 };
 use domain::{
     document::{
-        BACKGROUND_CORNER, BADGE_RADIUS, BADGE_TIP, Badge, DOWN, Figure, FontName, Icon, PicPoint,
-        PicRect, Shape, Swatch,
+        BACKGROUND_CORNER, BADGE_RADIUS, BADGE_TIP, Badge, DOWN, Dash, Figure, FontName, Icon,
+        Line, LineWidth, PicPoint, PicRect, Shape, Swatch,
     },
     geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
     picture::{Picture, cut},
@@ -17,7 +17,7 @@ use domain::{
 };
 
 use super::{
-    Bar, Done, Editor, EditorCommand, Home, centred, choice,
+    Bar, Done, Editor, EditorCommand, Home, centred, choice, line_menu,
     plan::{self, Tray},
     popup::Popup,
 };
@@ -132,13 +132,19 @@ impl View for Editor {
                             let place = self.plan.small(tray, i);
                             choice(is_on, EditorCommand::Figure(figure), place).tip(name)
                         }));
-                        let (is_on, place) = (self.choices().is_filled, self.plan.at_the_end(tray));
+                        let (is_on, place) = (self.choices().is_filled, self.plan.filled());
                         all.push(choice(is_on, EditorCommand::Filled, place).tip(words::FILLED));
                     }
                     Tray::Icon => {
-                        let place = self.plan.tray(tray);
+                        let place = self.plan.icons_button();
                         all.push(Control::plain(EditorCommand::Icons, place));
                     }
+                    Tray::Line => {}
+                }
+                if matches!(tray, Tray::Line | Tray::Figures | Tray::Icon) {
+                    let place = self.plan.line_button(tray);
+                    let button = Control::plain(EditorCommand::Lines, place).tip(words::LINES_TIP);
+                    all.push(or_off(self.has_line(), button));
                 }
             }
             Bar::Question => all.extend([
@@ -284,8 +290,8 @@ impl View for Editor {
             EditorCommand::Figure(figure) => {
                 let r = centred(c.place, TOOL_ICON);
                 let r = DipRect::new(r.x + 2.0, r.y + 3.0, r.w - 4.0, r.h - 6.0);
-                let width = (!self.choices().is_filled).then_some(icons::STROKE);
-                sheet::paint_figure(p, figure, r, 0.4, width, ink);
+                let nib = (!self.choices().is_filled).then(|| icons::STROKE.into());
+                sheet::paint_figure(p, figure, r, 0.4, nib, ink);
             }
             EditorCommand::Filled => {
                 let r = centred(c.place, ICON);
@@ -315,6 +321,23 @@ impl View for Editor {
                     ink,
                 );
                 paint_opens(r, p, theme);
+            }
+            EditorCommand::Lines => {
+                let r = c.place;
+                let sample = DipRect::new(r.x, r.y, r.w - OPENS - 4.0, r.h);
+                let line = match self.editing.tool() {
+                    Tool::Icon => Line {
+                        dash: Dash::Solid,
+                        ..self.choices().line
+                    },
+                    _ => self.choices().line,
+                };
+                // Smaller, so that there is room for more than one dash.
+                line_menu::paint_sample(p, sample, line, 0.6, ink);
+                paint_opens(r, p, theme);
+            }
+            EditorCommand::Width(_) | EditorCommand::Dash(_) => {
+                line_menu::paint_choice(c, p, ink);
             }
             EditorCommand::Fonts => self.paint_font_button(c.place, p, theme),
             EditorCommand::Font(row) => {
@@ -392,6 +415,22 @@ impl View for Editor {
                 let now = self.choices().icon.unwrap_or_default();
                 Spoken::new(words::ICONS_TIP).hint(icon_name(now))
             }
+            EditorCommand::Lines => {
+                let Line { width, dash } = self.choices().line;
+                let now = match self.editing.tool() {
+                    Tool::Icon => width_name(width).to_owned(),
+                    _ => format!("{} {}", width_name(width), dash_name(dash)),
+                };
+                Spoken::new(words::LINES_TIP).hint(&now)
+            }
+            EditorCommand::Width(width) => {
+                let is_on = self.choices().line.width == width;
+                Spoken::new(width_name(width)).role(Role::Choice(is_on))
+            }
+            EditorCommand::Dash(dash) => {
+                let is_on = self.choices().line.dash == dash;
+                Spoken::new(dash_name(dash)).role(Role::Choice(is_on))
+            }
             EditorCommand::Fonts => {
                 Spoken::named(&words::font(self.font_name())).hint(words::FONT_TIP)
             }
@@ -459,10 +498,6 @@ impl Editor {
         let icons = self.out_icons();
         let steps = self.plan.steps_pane(icons);
         let out = self.plan.out_pane(icons);
-        let or_off = |is_on: bool, c: Control<EditorCommand>| Control {
-            kind: if is_on { c.kind } else { Kind::Off },
-            ..c
-        };
         let plain = Control::<EditorCommand>::plain;
         let main = Control::main(EditorCommand::Main, self.plan.main());
         let mut all = vec![
@@ -822,6 +857,26 @@ fn paint_opens(r: DipRect, p: &Painter, theme: &Theme) {
     let arrow = DipRect::new(r.right() - 10.0 - OPENS, r.y, OPENS, r.h);
     let arrow = centred(arrow, OPENS);
     p.icon(icons::DOWN, icons::VIEW, arrow, 2.6, theme.muted);
+}
+
+/// The same button, which can be pressed only if `is_on`.
+fn or_off(is_on: bool, c: Control<EditorCommand>) -> Control<EditorCommand> {
+    Control {
+        kind: if is_on { c.kind } else { Kind::Off },
+        ..c
+    }
+}
+
+fn width_name(width: LineWidth) -> &'static str {
+    let at = LineWidth::ALL.iter().position(|w| *w == width);
+    let name = at.and_then(|i| words::WIDTHS.get(i));
+    name.copied().unwrap_or_default()
+}
+
+fn dash_name(dash: Dash) -> &'static str {
+    let at = Dash::ALL.iter().position(|d| *d == dash);
+    let name = at.and_then(|i| words::DASHES.get(i));
+    name.copied().unwrap_or_default()
 }
 
 fn icon_name(icon: Icon) -> &'static str {

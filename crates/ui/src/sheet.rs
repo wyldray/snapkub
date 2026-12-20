@@ -5,8 +5,8 @@ use application::ports::PortError;
 use domain::{
     document::{
         ARROW_WIDTH, BACKGROUND_CORNER, Document, FIGURE_WIDTH, Figure, FontName,
-        HIGHLIGHTER_ALPHA, Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, ROUND_CORNER, Shape, Stroke,
-        Swatch, TEXT_LINE_HEIGHT, TEXT_SIZE, Text, arrow_head,
+        HIGHLIGHTER_ALPHA, Line, Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, ROUND_CORNER, Shape,
+        Stroke, Swatch, TEXT_LINE_HEIGHT, TEXT_SIZE, Text, arrow_head,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, checked_area},
@@ -16,7 +16,7 @@ use platform::dib::Dib;
 use crate::{
     fonts::Face,
     icons, mark_icons,
-    painter::{Align, Painter, Studio, Type, Weight},
+    painter::{Align, Nib, Painter, Studio, Type, Weight},
     step_badge,
     surface::{Surface, over},
     theme::Colour,
@@ -56,8 +56,12 @@ pub fn draw_marks(p: &Painter, document: &Document, but: Option<MarkId>) {
 fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
     let density = document.density();
     match &mark.shape {
-        Shape::Pen { stroke, colour: c } => {
-            p.line(&points(stroke), PEN_WIDTH * density, colour(*c));
+        Shape::Pen {
+            stroke,
+            colour: c,
+            line,
+        } => {
+            p.line(&points(stroke), nib(*line, PEN_WIDTH, density), colour(*c));
         }
         Shape::Highlighter { rect, colour: c } => {
             p.fill(dip_rect(*rect), 0.0, colour(*c).alpha(HIGHLIGHTER_ALPHA));
@@ -66,27 +70,32 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
             from,
             to,
             colour: c,
+            line,
         } => {
-            let [a, b] = arrow_head(*from, *to, density);
-            let width = ARROW_WIDTH * density;
-            p.line(&[dip(*from), dip(*to)], width, colour(*c));
-            p.line(&[dip(a), dip(*to), dip(b)], width, colour(*c));
+            let [a, b] = arrow_head(*from, *to, line.width, density);
+            let nib = nib(*line, ARROW_WIDTH, density);
+            p.line(&[dip(*from), dip(*to)], nib, colour(*c));
+            // The head shows the way, so it never has gaps.
+            p.line(&[dip(a), dip(*to), dip(b)], nib.width, colour(*c));
         }
         Shape::Figure {
             rect,
             colour: c,
+            line,
             figure,
             is_filled,
         } => {
-            let width = (!is_filled).then_some(FIGURE_WIDTH * density);
-            paint_figure(p, *figure, dip_rect(*rect), density, width, colour(*c));
+            let nib = (!is_filled).then(|| nib(*line, FIGURE_WIDTH, density));
+            paint_figure(p, *figure, dip_rect(*rect), density, nib, colour(*c));
         }
         Shape::Icon {
             rect,
             colour: c,
+            line,
             icon,
         } => {
-            let (path, stroke) = (mark_icons::path(*icon), mark_icons::STROKE);
+            let stroke = mark_icons::STROKE * line.width.times_in_icon();
+            let path = mark_icons::path(*icon);
             p.icon(path, icons::VIEW, dip_rect(*rect), stroke, colour(*c));
         }
         Shape::Picture { rect, picture } => p.picture(picture, dip_rect(*rect)),
@@ -131,27 +140,35 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
     }
 }
 
-/// Full of colour, or a line of this `width`. `unit` is how large a design unit is.
+/// What draws a line that is usually `width` design units wide.
+fn nib(line: Line, width: f32, density: f32) -> Nib {
+    Nib {
+        width: width * line.width.times() * density,
+        dash: line.dash,
+    }
+}
+
+/// Full of colour, or only a line. `unit` is how large a design unit is.
 pub fn paint_figure(
     p: &Painter,
     figure: Figure,
     r: DipRect,
     unit: f32,
-    width: Option<f32>,
+    nib: Option<Nib>,
     colour: Colour,
 ) {
     let radius = match figure {
         Figure::Box => 0.0,
         Figure::Round => (ROUND_CORNER * unit).min(r.w / 2.0).min(r.h / 2.0),
-        Figure::Ellipse => return p.oval(r, width, colour),
+        Figure::Ellipse => return p.oval(r, nib, colour),
         _ => {
             let place = PicRect::new(r.x, r.y, r.right(), r.bottom());
             let corners: Vec<DipPoint> = figure.corners(place).into_iter().map(dip).collect();
-            return p.polygon(&corners, width, colour);
+            return p.polygon(&corners, nib, colour);
         }
     };
-    match width {
-        Some(width) => p.outline(r, radius, width, colour),
+    match nib {
+        Some(nib) => p.outline(r, radius, nib, colour),
         None => p.fill(r, radius, colour),
     }
 }
@@ -356,7 +373,7 @@ fn pieces(size: PxSize) -> impl Iterator<Item = PxRect> {
 
 #[cfg(test)]
 mod tests {
-    use domain::document::{Badge, COVER_ARGB, DOWN, Icon};
+    use domain::document::{Badge, COVER_ARGB, DOWN, Dash, Icon, LineWidth};
 
     use super::*;
     use crate::theme::SHADOW;
@@ -432,6 +449,7 @@ mod tests {
             Shape::Figure {
                 rect: PicRect::new(100.0, 50.0, 200.0, 150.0),
                 colour: Swatch::Blue,
+                line: Line::default(),
                 figure: Figure::Box,
                 is_filled: false,
             },
@@ -551,24 +569,87 @@ mod tests {
     }
 
     #[test]
-    fn figures_and_icons_stay_inside_the_bounds_that_are_repainted_for_them() {
+    fn gaps_go_evenly_around_a_figure_and_leave_the_picture_to_see() {
+        let studio = Studio::new().unwrap();
+        let blank = Picture::new(PxSize::new(200, 200), vec![0xFFFF_FFFF; 40_000]).unwrap();
+        for dash in [Dash::Dashed, Dash::Dotted] {
+            let document = with(
+                &Document::new(blank.clone()),
+                Shape::Figure {
+                    rect: PicRect::new(40.0, 40.0, 161.0, 157.0),
+                    colour: Swatch::Black,
+                    line: Line {
+                        width: LineWidth::Normal,
+                        dash,
+                    },
+                    figure: Figure::Ellipse,
+                    is_filled: false,
+                },
+            );
+            let out = finished(&studio, &document).unwrap();
+            // Along the line, how long every stretch of the same kind is.
+            let centre = (100.5, 98.5);
+            let is_ink: Vec<bool> = (0..3600u16)
+                .map(|i| f32::from(i).to_radians() / 10.0)
+                .map(|a| (centre.0 + 60.5 * a.cos(), centre.1 + 58.5 * a.sin()))
+                .map(|(x, y)| out.pixel(PxPoint::new(x as i32, y as i32)))
+                .map(|pixel| pixel.is_some_and(|p| p & 0xff < 0x90))
+                .collect();
+            let first = (1..3600).find(|i| is_ink[*i] != is_ink[i - 1]).unwrap();
+            let around: Vec<bool> = is_ink[first..]
+                .iter()
+                .chain(&is_ink[..first])
+                .copied()
+                .collect();
+            let runs: Vec<(bool, usize)> = around
+                .chunk_by(|a, b| a == b)
+                .map(|r| (r[0], r.len()))
+                .collect();
+            assert!(runs.len() > 30, "{dash:?}: {runs:?}");
+            for kind in [true, false] {
+                let lengths = || runs.iter().filter(|r| r.0 == kind).map(|r| r.1);
+                let (least, most) = (lengths().min().unwrap(), lengths().max().unwrap());
+                assert!(most - least < 30, "{dash:?} {kind}: {least} to {most}");
+            }
+        }
+    }
+
+    #[test]
+    fn lines_of_every_kind_stay_inside_the_bounds_that_are_repainted_for_them() {
         let studio = Studio::new().unwrap();
         let size = PxSize::new(200, 200);
         let colour = Swatch::Blue;
+        let lines = || {
+            let widths = LineWidth::ALL.into_iter();
+            widths.flat_map(|width| Dash::ALL.map(|dash| Line { width, dash }))
+        };
         let figures = Figure::ALL.into_iter().flat_map(|figure| {
-            [(false, 60.0), (true, 60.0), (false, 110.0)].map(|(is_filled, bottom)| Shape::Figure {
-                rect: PicRect::new(40.0, 50.0, 160.0, bottom),
-                colour,
-                figure,
-                is_filled,
+            let boxes = [(false, 60.0), (true, 60.0), (false, 110.0)];
+            boxes.into_iter().flat_map(move |(is_filled, bottom)| {
+                lines().map(move |line| Shape::Figure {
+                    rect: PicRect::new(40.0, 50.0, 160.0, bottom),
+                    colour,
+                    line,
+                    figure,
+                    is_filled,
+                })
             })
         });
-        let icons = Icon::all().map(|icon| Shape::Icon {
-            rect: PicRect::new(50.0, 50.0, 150.0, 150.0),
-            colour,
-            icon,
+        let icons = Icon::all().flat_map(|icon| {
+            lines().map(move |line| Shape::Icon {
+                rect: PicRect::new(50.0, 50.0, 150.0, 150.0),
+                colour,
+                line,
+                icon,
+            })
         });
-        for shape in figures.chain(icons) {
+        let arrows = lines().map(|line| Shape::Arrow {
+            from: pt(60.0, 140.0),
+            to: pt(150.0, 100.0),
+            colour,
+            line,
+        });
+        for shape in figures.chain(icons).chain(arrows) {
             let bounds = shape.outer_bounds(2.0).pixels();
             let blank = Picture::new(size, vec![0xFFFF_FFFF; 40_000]).unwrap();
             let document = with(&Document::new(blank).at_density(2.0), shape.clone());

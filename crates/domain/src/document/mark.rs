@@ -7,6 +7,7 @@ use super::figure::Figure;
 use super::geom::PicPoint;
 use super::geom::PicRect;
 use super::icon::Icon;
+use super::line::Line;
 use super::stroke::Stroke;
 use crate::picture::Picture;
 use crate::typing::{is_unseen, is_unwanted};
@@ -57,6 +58,7 @@ pub enum Shape {
     Pen {
         stroke: Stroke,
         colour: Swatch,
+        line: Line,
     },
     Highlighter {
         rect: PicRect,
@@ -66,10 +68,13 @@ pub enum Shape {
         from: PicPoint,
         to: PicPoint,
         colour: Swatch,
+        line: Line,
     },
     Figure {
         rect: PicRect,
         colour: Swatch,
+        /// Of no use while it is filled.
+        line: Line,
         figure: Figure,
         /// Full of colour, or only a line.
         is_filled: bool,
@@ -78,6 +83,8 @@ pub enum Shape {
     Icon {
         rect: PicRect,
         colour: Swatch,
+        /// Icons have no gaps in their lines: they are too small to be known with them.
+        line: Line,
         icon: Icon,
     },
     /// Another picture, whose colours are `Picture::weakened`.

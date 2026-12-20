@@ -9,7 +9,7 @@ use super::*;
 use crate::{
     face::{Face, Touch},
     heard::{assert_named, named, names},
-    panel::View,
+    panel::{Kind, View},
     theme::Theme,
     voice::Role,
 };
@@ -386,6 +386,56 @@ fn row(desk: &Desk, name: &str) -> usize {
         None => *row > 2_000,
     });
     found.unwrap_or_default()
+}
+
+#[test]
+fn the_lines_stay_open_while_people_choose_and_change_what_was_touched_last() {
+    let mut desk = Desk::new(Home::Clipboard);
+    let kind = |desk: &Desk, command| {
+        let controls = desk.editor.controls();
+        controls
+            .iter()
+            .find(|c| c.command == command)
+            .map(|c| c.kind)
+    };
+    let line = |desk: &Desk| {
+        let last = desk.editor.document().marks().last();
+        last.and_then(|mark| mark.shape.line())
+    };
+    desk.tool(Tool::Arrow);
+    desk.drag((100, 100), (200, 100));
+    desk.drag((150, 100), (150, 140));
+    desk.choose(EditorCommand::Lines);
+    assert_named(&desk.editor, "lines");
+    desk.choose(EditorCommand::Width(LineWidth::Heavy));
+    desk.choose(EditorCommand::Dash(Dash::Dashed));
+    let wanted = Line {
+        width: LineWidth::Heavy,
+        dash: Dash::Dashed,
+    };
+    assert_eq!(line(&desk), Some(wanted));
+    assert_eq!(
+        kind(&desk, EditorCommand::Dash(Dash::Dashed)),
+        Some(Kind::Main)
+    );
+    assert!(desk.editor.popup.is_some());
+    assert_eq!(desk.key(ESCAPE, false), None);
+    assert!(desk.editor.popup.is_none());
+    desk.choose(EditorCommand::Lines);
+    desk.choose(EditorCommand::Lines);
+    assert!(desk.editor.popup.is_none());
+
+    // Icons have widths only, and what is full of colour has no line at all.
+    desk.tool(Tool::Icon);
+    desk.choose(EditorCommand::Lines);
+    assert!(kind(&desk, EditorCommand::Width(LineWidth::Thin)).is_some());
+    assert!(kind(&desk, EditorCommand::Dash(Dash::Solid)).is_none());
+    desk.tool(Tool::Figure);
+    assert_eq!(kind(&desk, EditorCommand::Lines), Some(Kind::Plain));
+    desk.choose(EditorCommand::Filled);
+    assert_eq!(kind(&desk, EditorCommand::Lines), Some(Kind::Off));
+    desk.tool(Tool::Highlighter);
+    assert_eq!(kind(&desk, EditorCommand::Lines), None);
 }
 
 fn fonts(desk: &Desk) -> Vec<Option<String>> {
