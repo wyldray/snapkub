@@ -69,8 +69,11 @@ impl Layer {
         } else {
             WS_POPUP
         };
+        // What is only there to be seen or to be passed through has no name, or a screen reader
+        // reads it out as another window of the app.
+        let title = if nature.ghost { w!("") } else { w!("SnapKub") };
         let window = Window::new(
-            w!("SnapKub"),
+            title,
             style,
             frame,
             place,
