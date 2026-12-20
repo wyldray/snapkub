@@ -16,15 +16,24 @@ windows = { workspace = true, features = [
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# Already part of `windows`. The macro that makes COM objects asks for it by name.
+windows-core.workspace = true
 windows-numerics.workspace = true
 
 [dev-dependencies]
+platform = { workspace = true, features = ["stage"] }
 windows = { workspace = true, features = [
     "Win32_Security",
+    "Win32_System_ProcessStatus",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",

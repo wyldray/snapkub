@@ -5,6 +5,17 @@
 pub const APP: &str = "SnapKub";
 pub const TRAY_TIP: &str = "SnapKub แคปจอ";
 
+/// How keys are called, for people who hear which key does the same as a button.
+pub mod keys {
+    pub const COPY: &str = "Ctrl+C";
+    pub const SAVE: &str = "Ctrl+S";
+    pub const UNDO: &str = "Ctrl+Z";
+    pub const ENTER: &str = "Enter";
+    pub const ESC: &str = "Esc";
+    pub const PLUS: &str = "+";
+    pub const MINUS: &str = "-";
+}
+
 pub mod menu {
     pub const CAPTURE: &str = "แคปจอ";
     pub const LATEST: &str = "เปิดภาพล่าสุด";
@@ -26,6 +37,12 @@ pub mod settings {
     pub const AUTOSTART: &str = "เปิดเองเมื่อเปิดเครื่อง";
     pub const TRY: &str = "ลองแคปเลย";
     pub const WHERE: &str = "เปิดหน้านี้ได้อีกจากกรรไกรข้างนาฬิกา";
+    pub const CLOSE: &str = "ปิด (Esc)";
+
+    /// The button that starts listening, with the key that is used now.
+    pub fn change_key(key: &str) -> String {
+        format!("เปลี่ยนปุ่มแคป ตอนนี้คือ {key}")
+    }
 
     pub fn key_taken(key: &str) -> String {
         format!("แอปอื่นใช้ {key} อยู่ ลองปุ่มอื่น")
@@ -33,6 +50,7 @@ pub mod settings {
 }
 
 pub mod card {
+    pub const TITLE: &str = "ภาพที่แคป";
     pub const COPIED: &str = "คัดลอกแล้ว วางได้เลย";
     pub const COPY_AGAIN: &str = "ยังไม่ได้คัดลอก กดเพื่อคัดลอก";
     pub const EDIT: &str = "แก้ไข";
@@ -54,6 +72,8 @@ pub mod card {
 }
 
 pub mod pin {
+    pub const TITLE: &str = "ภาพปัก";
+    pub const STRIP_TITLE: &str = "ปุ่มของภาพปัก";
     pub const SHRINK: &str = "ย่อ";
     pub const GROW: &str = "ขยาย";
     pub const EDIT: &str = "แก้ไข";
@@ -80,6 +100,7 @@ pub mod set {
     pub const STEPS: &str = "ใส่เลขขั้นตอน";
     pub const JOINED: &str = "ต่อเป็นภาพเดียว";
     pub const JOINED_FOR: &str = "สำหรับแอปที่วางได้ทีละภาพ";
+    pub const PICTURE_HINT: &str = "กด Enter เพื่อแก้ไข กด Delete เพื่อเอาออก กด Alt กับลูกศรเพื่อสลับลำดับ";
 
     pub fn count(n: usize) -> String {
         format!("{n} ภาพ")
@@ -101,6 +122,11 @@ pub mod set {
         format!("เอาภาพที่ {step} ออกแล้ว")
     }
 
+    /// The button on the picture at this step.
+    pub fn take_out(step: usize) -> String {
+        format!("เอาภาพที่ {step} ออก")
+    }
+
     /// The line before each picture in a document.
     pub fn heading(step: usize) -> String {
         format!("ขั้นที่ {step}")
@@ -108,6 +134,7 @@ pub mod set {
 }
 
 pub mod editor {
+    pub const TITLE: &str = "แก้ไขภาพ";
     pub const UNDO: &str = "เลิกทำ (Ctrl+Z)";
     pub const REDO: &str = "ทำซ้ำ (Ctrl+Y)";
     pub const READ: &str = "ดึงข้อความ";
@@ -156,6 +183,8 @@ pub mod editor {
 
 pub mod text {
     pub const TITLE: &str = "ข้อความในภาพ";
+    /// What holds the lines.
+    pub const LINES: &str = "ข้อความทีละบรรทัด";
     pub const CLOSE: &str = "ปิด (Esc)";
     pub const READING: &str = "กำลังอ่านข้อความ";
     pub const COPY_ALL: &str = "คัดลอกทั้งหมด";
@@ -167,6 +196,10 @@ pub mod text {
     pub const FAILED: &str = "อ่านข้อความไม่ได้";
     pub const FAILED_HINT: &str = "ลองอีกครั้ง หรือปิดแอปที่ไม่ได้ใช้ก่อน";
     pub const TRY_AGAIN: &str = "ลองอีกครั้ง";
+
+    pub fn ready(lines: usize) -> String {
+        format!("ได้ข้อความแล้ว {lines} บรรทัด")
+    }
 }
 
 pub mod notice {
@@ -198,8 +231,8 @@ pub mod notice {
 }
 
 pub mod overlay {
-    /// Nobody sees this. It is what a screen reader says when the screen freezes.
-    pub const TITLE: &str = "แคปจอ กด Enter เพื่อแคปทั้งจอ หรือ Esc เพื่อยกเลิก";
+    /// What a capture screen is called.
+    pub const TITLE: &str = "เลือกส่วนที่จะแคป กด Enter เอาทั้งจอ กด Esc ยกเลิก";
     pub const DRAG: &str = "ลากเลือก";
     pub const CLICK: &str = "คลิกเอาทั้งหน้าต่าง";
     pub const ENTER: &str = "Enter";

@@ -25,10 +25,15 @@ use crate::{
     panel::Hand,
     text_field::{Look, PAD, TextField, Wish},
     theme::{SNAP, Theme, corner},
+    voice::Note,
 };
 
 /// Most characters in one line. What is longer goes on in the next one.
 pub const MOST_TYPED: usize = 2_000;
+/// What a screen reader is told of the lines at one time. All of them would cost more than they
+/// are worth, and nobody listens to thousands of lines in a row.
+const MOST_SPOKEN_LINES: usize = 256;
+const MOST_SPOKEN_BYTES: usize = 96 * 1024;
 
 /// How tall a line is.
 pub const ROW: f32 = 38.0;
@@ -228,6 +233,56 @@ impl Page {
 
     pub fn has_caret(&self) -> bool {
         self.caret.is_some()
+    }
+
+    // For people who hear the lines
+
+    /// The lines around the one with the caret, or around the first one in sight, for as many as
+    /// may be told at once. The cost does not grow with the number of lines.
+    pub fn notes(&self) -> Vec<Note> {
+        let all = self.rows.len();
+        let Some(last) = all.checked_sub(1) else {
+            return Vec::new();
+        };
+        let caret = self.caret.as_ref().map(|caret| caret.row);
+        let middle = caret.unwrap_or(self.in_sight().start).min(last);
+        let told = self.told_around(middle);
+        told.filter_map(|i| {
+            let row = self.rows.get(i)?;
+            let place = self.row_place(i);
+            let line = Note::line(i, all, &row.line.text, place, self.list);
+            Some(line.caret(caret == Some(i)))
+        })
+        .collect()
+    }
+
+    /// The lines that are told: `middle` and as many around it as fit, one line after it and one
+    /// before it in turn. `middle` is always one of them.
+    fn told_around(&self, middle: usize) -> Range<usize> {
+        let size = |i: usize| self.rows.get(i).map(|row| row.line.text.len());
+        let (mut from, mut to) = (middle, middle + 1);
+        let mut bytes = size(middle).unwrap_or(0);
+        let mut after_next = true;
+        while to - from < MOST_SPOKEN_LINES {
+            let fits = |len: Option<usize>| len.filter(|len| bytes + len <= MOST_SPOKEN_BYTES);
+            let after = fits(size(to));
+            let before = fits(from.checked_sub(1).and_then(size));
+            let (len, goes_after) = match (after, before) {
+                (None, None) => break,
+                (Some(len), None) => (len, true),
+                (None, Some(len)) => (len, false),
+                (Some(len), Some(_)) if after_next => (len, true),
+                (Some(_), Some(len)) => (len, false),
+            };
+            bytes += len;
+            if goes_after {
+                to += 1;
+            } else {
+                from -= 1;
+            }
+            after_next = !after_next;
+        }
+        from..to
     }
 
     /// Puts the caret behind the last letter of a line. A line that cannot be laid out stays as it

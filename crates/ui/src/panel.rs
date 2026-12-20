@@ -3,6 +3,7 @@
 //! so nothing next to a panel ever becomes hard to reach.
 
 use std::{
+    borrow::Cow,
     ops::RangeInclusive,
     rc::Rc,
     time::{Duration, Instant},
@@ -28,9 +29,11 @@ use crate::{
     inbox::{Cursor, Inbox, Input, KeyPress, is_shift_down},
     layer::{Deaf, Layer, Nature},
     painter::Painter,
+    strings,
     surface::Surface,
     theme::{Skin, Theme, corner},
     tip::{self, Tip},
+    voice::{self, Ground, Note, Numbers, Request, Scene, Spoken},
 };
 
 /// A press on something that can be carried becomes a carry after this many design units.
@@ -90,6 +93,25 @@ pub trait View {
     }
     fn skin(&self, theme: &Theme) -> Skin {
         theme.panel
+    }
+
+    // For people who hear the panel instead of seeing it
+
+    /// What the panel is called.
+    fn title(&self) -> Cow<'_, str> {
+        strings::APP.into()
+    }
+    /// A button in words: what it says, or what its tip says when it shows only an icon.
+    fn spoken(&self, c: &Control<Self::Command>) -> Spoken {
+        Spoken::new(c.tip.unwrap_or_default())
+    }
+    /// The words that are on no button.
+    fn notes(&self) -> Vec<Note> {
+        Vec::new()
+    }
+    /// What others notice without looking for it. Each is told once, as long as it stays true.
+    fn news(&self) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -306,6 +328,8 @@ pub struct Panel<V: View> {
     stale: bool,
     /// What looks different while not everything is stale. These never overlap.
     stale_parts: Vec<PxRect>,
+    /// Names the buttons for screen readers.
+    numbers: Numbers<V::Command>,
     /// Why people should not sign out now.
     objection: Option<Objection>,
     /// Another window of ours is about to come up in the place of this one.
@@ -400,13 +424,16 @@ impl<V: View> Panel<V> {
             grip: None,
             stale: true,
             stale_parts: Vec::new(),
+            numbers: Numbers::default(),
             objection: None,
             hands_on: false,
             again_at: None,
         };
+        voice::expect_screen_reader();
         let now = Instant::now();
         let (pose, moving) = panel.step_phase(now, panel.kit.preferences.calm);
         panel.draw(pose, moving)?;
+        panel.speak();
         panel.shade.reveal();
         panel.layer.reveal();
         if stand.keyboard == Keyboard::AtOnce {
@@ -476,6 +503,8 @@ impl<V: View> Panel<V> {
         if !self.is_closing() {
             self.tip = None;
             self.phase = Phase::Closing(Instant::now());
+            // Without animations there is no other frame to say it in.
+            self.speak();
         }
     }
 
@@ -716,7 +745,50 @@ impl<V: View> Panel<V> {
             Input::Wheel(notches) => Some(PanelEvent::Wheel(notches)),
             // Only the next `tick` has to come, for what looks different in an active window.
             Input::Activated | Input::RightClick => None,
+            Input::Asked(request) => self.grant(request),
         }
+    }
+
+    /// Does what a screen reader asked for, as a press of the mouse or the Tab key would. It may have
+    /// asked a while ago: if the button is gone or off by now, nothing happens.
+    fn grant(&mut self, request: Request) -> Option<PanelEvent<V::Command>> {
+        let (Request::Press(number) | Request::Focus(number)) = request;
+        let command = self.numbers.command(number)?;
+        let controls = self.view.controls();
+        let at = controls
+            .iter()
+            .position(|c| c.command == command && c.kind != Kind::Off)?;
+        match request {
+            Request::Press(_) => self.chosen(at),
+            Request::Focus(_) => {
+                let is_never = self.stand.keyboard == Keyboard::Never;
+                let is_closed_to_keys = is_never || controls.get(at)?.mouse_only;
+                (!is_closed_to_keys).then(|| self.focus_at(at)).flatten()
+            }
+        }
+    }
+
+    /// Writes down what is on the panel, for people who hear it. Does nothing while nobody listens.
+    fn speak(&mut self) {
+        let Some(voice) = self.inbox.voice().filter(|voice| voice.is_wanted()) else {
+            return;
+        };
+        let place = place_of(&self.view, &self.stand);
+        let (scene, news) = if self.is_closing() {
+            // Nobody can press a button any more.
+            (Scene::bare(&self.view.title(), place), Vec::new())
+        } else {
+            let ground = Ground {
+                place,
+                scale: self.stand.scale,
+                takes_keyboard: self.stand.keyboard != Keyboard::Never,
+                is_active: self.is_active(),
+                focused: self.focused(),
+            };
+            let scene = Scene::new(&self.view, &mut self.numbers, &ground);
+            (scene, self.view.news())
+        };
+        voice.show(self.layer.handle(), scene, news);
     }
 
     /// While the panel grows in, its window is smaller than the panel.
@@ -1005,6 +1077,7 @@ impl<V: View> Panel<V> {
         if self.again_at.is_none() && self.draw(pose, moving).is_err() {
             self.again_at = Some(now + TRY_AGAIN);
         }
+        self.speak();
         if pressing || moving {
             return Next::Frame;
         }

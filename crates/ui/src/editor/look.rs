@@ -1,5 +1,7 @@
 //! What the editor looks like.
 
+use std::borrow::Cow;
+
 use application::{
     edit::{Picked, Tool},
     ports::PortError,
@@ -19,10 +21,11 @@ use crate::{
     painter::{Align, Painter, Type},
     panel::{Control, Kind, View},
     sheet,
-    strings::{self, editor as words},
+    strings::{self, editor as words, keys},
     surface::Surface,
     text_field::Look,
     theme::{Colour, DARK_INK, DIM, SHADOW, SNAP, Theme, WHITE, corner},
+    voice::{Note, Role, Spoken},
 };
 
 const GRID: f32 = 20.0;
@@ -41,6 +44,10 @@ const SWATCH: f32 = 28.0;
 pub(super) const GRIP: f32 = 10.0;
 const CROP_LINE: f32 = 2.5;
 const CROP_DASH: [f32; 2] = [8.0, 6.0];
+/// Numbers of the notes. A number is never used for another note.
+const NOTE_QUESTION: u32 = 1;
+const NOTE_HINT: u32 = 2;
+const NOTE_SIZE: u32 = 3;
 
 /// The buttons of the tools, from top to bottom: what they do, what they are called and their icon.
 const TOOL_BUTTONS: [(EditorCommand, [&str; 2], &str); plan::TOOLS] = [
@@ -155,13 +162,10 @@ impl View for Editor {
     fn paint(&self, p: &Painter, theme: &Theme) {
         self.paint_work(p, theme);
         self.paint_hint(p, theme);
-        let size = self.size_shown();
-        let size = words::size(size.w, size.h);
         let style = Type::regular(15.0);
-        let place = self.plan.measure();
-        // In a narrow window the question needs the room.
-        if !self.is_asking || place.x >= self.plan.question().right() {
-            p.text(&size, place, style, Align::Right, theme.muted);
+        if self.shows_size() {
+            let place = self.plan.measure();
+            p.text(&self.size_words(), place, style, Align::Right, theme.muted);
         }
         if self.is_asking {
             let bar = self.plan.question();
@@ -226,6 +230,80 @@ impl View for Editor {
             }
         }
     }
+
+    fn title(&self) -> Cow<'_, str> {
+        words::TITLE.into()
+    }
+
+    fn spoken(&self, c: &Control<EditorCommand>) -> Spoken {
+        let [_, lose, keep] = self.question();
+        let done = self.done.map(|(done, _)| done);
+        match c.command {
+            EditorCommand::Undo => Spoken::new(words::UNDO),
+            EditorCommand::Redo => Spoken::new(words::REDO),
+            EditorCommand::Read => Spoken::new(words::READ),
+            EditorCommand::Pin => Spoken::new(words::PIN),
+            EditorCommand::Close => Spoken::new(words::CLOSE),
+            EditorCommand::Save if done == Some(Done::Saved) => {
+                Spoken::new(words::SAVED).key(keys::SAVE)
+            }
+            EditorCommand::Save => Spoken::new(words::SAVE_TIP),
+            EditorCommand::Main => self.spoken_main(done),
+            EditorCommand::Tool(_) | EditorCommand::Backdrop => {
+                let known = TOOL_BUTTONS.iter().find(|t| t.0 == c.command);
+                let [name, hint] = known.map_or(["", ""], |(_, words, _)| *words);
+                let said = Spoken::new(name).hint(hint);
+                match c.command {
+                    // Pressed again, it goes.
+                    EditorCommand::Backdrop => {
+                        said.role(Role::Switch(self.document().background().is_some()))
+                    }
+                    EditorCommand::Tool(tool) => {
+                        said.role(Role::Choice(self.editing.tool() == tool))
+                    }
+                    _ => said,
+                }
+            }
+            EditorCommand::Colour(colour) => {
+                let at = Swatch::ALL.iter().position(|s| *s == colour);
+                let name = at.and_then(|i| words::COLOURS.get(i));
+                let said = Spoken::new(name.copied().unwrap_or_default());
+                said.role(Role::Choice(self.editing.colour() == colour))
+            }
+            EditorCommand::Lose => Spoken::new(lose),
+            EditorCommand::Keep => Spoken::new(keep),
+        }
+    }
+
+    /// The question, the words of the tool in the hand that replace what it does, and how large the
+    /// finished picture is.
+    fn notes(&self) -> Vec<Note> {
+        let mut notes = Vec::new();
+        if self.is_asking {
+            let [question, ..] = self.question();
+            let place = self.plan.question();
+            notes.push(Note::new(NOTE_QUESTION, question, place));
+        } else {
+            // What the tool does is on the tool's button.
+            let [_, hint] = self.hint();
+            if hint == words::WRITING || hint == words::PICKED {
+                let [_, place] = self.plan.hint();
+                notes.push(Note::new(NOTE_HINT, hint, place));
+            }
+        }
+        if self.shows_size() {
+            let place = self.plan.measure();
+            notes.push(Note::new(NOTE_SIZE, self.size_words(), place));
+        }
+        notes
+    }
+
+    fn news(&self) -> Vec<String> {
+        match self.done {
+            Some((Done::Copied, _)) => vec![words::COPIED.to_owned()],
+            _ => Vec::new(),
+        }
+    }
 }
 
 impl Editor {
@@ -277,6 +355,22 @@ impl Editor {
         all
     }
 
+    /// The main button says what it does with the picture, or that the picture was copied.
+    fn spoken_main(&self, done: Option<Done>) -> Spoken {
+        let (is_copied, to_clipboard) = (done == Some(Done::Copied), self.home == Home::Clipboard);
+        let said = match (is_copied, to_clipboard) {
+            (true, _) => Spoken::new(words::COPIED),
+            (false, true) => Spoken::new(words::COPY_TIP),
+            (false, false) => Spoken::new(words::DONE),
+        };
+        match self.home {
+            Home::Clipboard if is_copied => said.key(keys::COPY),
+            Home::Clipboard => said,
+            Home::Set => said.hint(words::DONE_SET),
+            Home::Pin => said.hint(words::DONE_PIN),
+        }
+    }
+
     /// The question before closing, and what its two buttons say.
     fn question(&self) -> [&'static str; 3] {
         let [question, lose, keep] = match self.home {
@@ -290,6 +384,17 @@ impl Editor {
             question
         };
         [question, lose, keep]
+    }
+
+    /// How large the finished picture is, in words.
+    fn size_words(&self) -> String {
+        let size = self.size_shown();
+        words::size(size.w, size.h)
+    }
+
+    /// In a narrow window the question needs the room.
+    fn shows_size(&self) -> bool {
+        !self.is_asking || self.plan.measure().x >= self.plan.question().right()
     }
 
     /// How large the picture is now, or will be after the crop that people are drawing.

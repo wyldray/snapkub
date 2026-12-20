@@ -1,7 +1,7 @@
 //! All pictures of the set on one board: to put them in order, take some out, and choose how they
 //! are pasted.
 
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{borrow::Cow, cell::RefCell, rc::Rc, time::Instant};
 
 use application::{ports::PortError, shelf::Shelf};
 use domain::{
@@ -18,9 +18,10 @@ use crate::{
     icons, menu,
     painter::{Align, Painter, Type},
     panel::{Control, Kind, Stage, View},
-    strings::set as words,
+    strings::{card, keys, set as words},
     switch::Switch,
     theme::{SHADOW, SNAP, Theme, WHITE, corner},
+    voice::{Note, Role, Spoken},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +119,12 @@ const MAIN: f32 = 52.0;
 const BELOW_GRID: f32 = HINT + 1.0 + STEPS_ROW + 1.0 + JOINED_ROW + MAIN_GAP + MAIN + SIDE;
 const STATUS_STYLE: Type = Type::regular(15.0);
 const LOUD_STYLE: Type = Type::medium(15.0);
+/// Numbers of the notes. A number is never used for another note.
+const NOTE_STATUS: u32 = 1;
+const NOTE_EMPTY: u32 = 2;
+const NOTE_EMPTY_HINT: u32 = 3;
+const NOTE_TAKEN_OUT: u32 = 4;
+const NOTE_ORDER: u32 = 5;
 const SHEET_SHADOW: Drop = Drop {
     down: 2.0,
     blur: 8.0,
@@ -576,18 +583,28 @@ impl SetBoard {
         p.text(&self.status(), r, STATUS_STYLE, Align::Left, theme.ink);
     }
 
-    fn paint_empty(&self, p: &Painter, theme: &Theme) {
+    /// Where the two lines of an empty board are.
+    fn empty_lines() -> (DipRect, DipRect) {
         let line = |y, h| DipRect::new(SIDE + 6.0, STATUS.y + y, INNER - 6.0, h);
-        let (title, hint) = (line(14.0, 27.0), line(41.0, 24.0));
+        (line(14.0, 27.0), line(41.0, 24.0))
+    }
+
+    fn paint_empty(&self, p: &Painter, theme: &Theme) {
+        let (title, hint) = Self::empty_lines();
         let style = Type::medium(18.0);
         p.text(words::EMPTY, title, style, Align::Left, theme.ink);
         let style = Type::regular(16.0);
         p.text(words::EMPTY_HINT, hint, style, Align::Left, theme.muted);
     }
 
-    fn paint_hint(&self, p: &Painter, theme: &Theme) {
+    /// Where the line below the pictures is written.
+    fn hint_line(&self) -> DipRect {
         let row = self.hint_row();
-        let row = DipRect::new(row.x + INDENT, row.y, row.w - INDENT, row.h);
+        DipRect::new(row.x + INDENT, row.y, row.w - INDENT, row.h)
+    }
+
+    fn paint_hint(&self, p: &Painter, theme: &Theme) {
+        let row = self.hint_line();
         let style = Type::regular(14.0);
         if let Some(step) = self.taken_out {
             p.text(&words::taken_out(step), row, style, Align::Left, theme.ink);
@@ -785,6 +802,56 @@ impl View for SetBoard {
             C::More => self.paint_more(r, p),
         }
     }
+
+    fn title(&self) -> Cow<'_, str> {
+        words::TITLE.into()
+    }
+
+    fn spoken(&self, c: &Control<BoardCommand>) -> Spoken {
+        use BoardCommand as C;
+        // The number on the picture, as people read it.
+        let step = |id| self.index_of(id).map_or(0, |i| i + 1);
+        match c.command {
+            C::Shrink => Spoken::new(words::SHRINK),
+            C::End => Spoken::new(words::END),
+            C::CopyAgain => Spoken::new(&words::copy_again(self.len())),
+            C::Picture(id) => Spoken::new(&card::number(step(id))).hint(words::PICTURE_HINT),
+            C::Remove(id) => Spoken::new(&words::take_out(step(id))),
+            C::BringBack => Spoken::new(words::BRING_BACK).key(keys::UNDO),
+            C::Steps => Spoken::new(words::STEPS).role(Role::Switch(self.steps.is_on())),
+            C::Joined => Spoken::new(words::JOINED)
+                .hint(words::JOINED_FOR)
+                .role(Role::Switch(self.joined.is_on())),
+            C::More => Spoken::new(words::MORE).key(&self.hotkey),
+        }
+    }
+
+    /// The words that are on no button: what would be pasted, and what to do with the pictures.
+    fn notes(&self) -> Vec<Note> {
+        let mut notes = Vec::new();
+        if self.is_empty() {
+            let (title, hint) = Self::empty_lines();
+            notes.push(Note::new(NOTE_EMPTY, words::EMPTY, title));
+            notes.push(Note::new(NOTE_EMPTY_HINT, words::EMPTY_HINT, hint));
+        } else if self.is_copied {
+            notes.push(Note::new(NOTE_STATUS, self.status(), STATUS));
+        }
+        if let Some(step) = self.taken_out {
+            let words = words::taken_out(step);
+            notes.push(Note::new(NOTE_TAKEN_OUT, words, self.hint_line()));
+        } else if self.len() > 1 {
+            notes.push(Note::new(NOTE_ORDER, words::ORDER, self.hint_line()));
+        }
+        notes
+    }
+
+    fn news(&self) -> Vec<String> {
+        match self.len() {
+            0 => Vec::new(),
+            _ if self.is_copied => vec![self.status()],
+            n => vec![words::copy_again(n)],
+        }
+    }
 }
 
 #[cfg(test)]
@@ -797,6 +864,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::heard::{assert_named, named, names};
 
     fn board(count: usize) -> SetBoard {
         let mut set = PictureSet::new();
@@ -966,5 +1034,61 @@ mod tests {
         assert_eq!(removes(&b), 3);
         carry(&mut b, 0, 1);
         assert_eq!(removes(&b), 0);
+    }
+    #[test]
+    fn every_state_of_the_board_has_names_for_what_it_shows() {
+        for count in [0, 1, 2, 5, MAX_PICTURES] {
+            for (is_copied, taken_out, is_set_up) in [
+                (true, None, false),
+                (false, None, false),
+                (true, Some(2), true),
+                (false, Some(1), true),
+            ] {
+                let mut b = board(count);
+                b.is_copied = is_copied;
+                b.taken_out = taken_out;
+                b.steps.turn(is_set_up);
+                b.joined.turn(is_set_up);
+                let state = format!("{count} pictures, {is_copied}, {taken_out:?}, {is_set_up}");
+                let scene = assert_named(&b, &state);
+                assert_eq!(scene.title, words::TITLE);
+                let said = names(&scene);
+                for step in 1..=count {
+                    let (picture, take_out) = (card::number(step), words::take_out(step));
+                    assert!(said.contains(&picture.as_str()), "{state}: {picture}");
+                    assert!(said.contains(&take_out.as_str()), "{state}: {take_out}");
+                }
+                if count > 0 {
+                    assert_eq!(named(&scene, "ภาพที่ 1").hint, words::PICTURE_HINT);
+                }
+                let looks = |name: &str| named(&scene, name).role;
+                assert_eq!(looks(words::STEPS), Role::Switch(is_set_up), "{state}");
+                assert_eq!(looks(words::JOINED), Role::Switch(is_set_up), "{state}");
+                assert_eq!(said.contains(&words::BRING_BACK), taken_out.is_some());
+                assert_eq!(said.contains(&words::EMPTY), count == 0, "{state}");
+                // Without a copy the button that copies says what is not yet there.
+                let again = words::copy_again(count);
+                assert_eq!(said.contains(&again.as_str()), !is_copied && count > 0);
+                assert_eq!(b.news().len(), usize::from(count > 0), "{state}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_buttons_that_take_pictures_out_are_named_by_the_number_on_the_picture() {
+        let mut b = board(3);
+        let second = b.tiles[1].id;
+        // The number is where the picture is, not what it was called.
+        b.show(
+            b.tiles
+                .iter()
+                .rev()
+                .map(|tile| (tile.id, None))
+                .collect::<Vec<_>>(),
+        );
+        let scene = assert_named(&b, "turned");
+        let name = |id| words::take_out(b.index_of(id).unwrap() + 1);
+        assert_eq!(name(second), "เอาภาพที่ 2 ออก");
+        assert!(names(&scene).contains(&name(second).as_str()));
     }
 }

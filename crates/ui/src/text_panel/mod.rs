@@ -9,6 +9,7 @@ mod page;
 mod tests;
 
 use std::{
+    borrow::Cow,
     cell::Cell,
     time::{Duration, Instant},
 };
@@ -32,9 +33,10 @@ use crate::{
     inbox::{Cursor, KeyPress},
     painter::{Align, Painter, Studio, Type},
     panel::{Control, Hand, Kind, Stage, View},
-    strings::text as words,
+    strings::{keys, text as words},
     text_field::PAD,
     theme::{Colour, SHADOW, SNAP, Theme, WHITE, corner},
+    voice::{Note, Role, Spoken},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +154,11 @@ const BLANKS: [f32; MOST_ROWS] = [0.46, 0.72, 0.58, 0.8, 0.5, 0.66];
 const BLANK_HEIGHT: f32 = 14.0;
 /// For things that are not there yet, or not now.
 const FAINT: f32 = 0.07;
+/// Numbers of the notes. A number is never used for another note.
+const NOTE_READING: u32 = 1;
+const NOTE_PARTIAL: u32 = 2;
+const NOTE_SAYING: u32 = 3;
+const NOTE_SAYING_HINT: u32 = 4;
 
 impl TextPanel {
     /// Comes up while the text is read. `scale` is that of the screen it will stand on.
@@ -523,13 +530,24 @@ fn paint_box(p: &Painter, r: DipRect, fill: f32, line: f32) {
     }
 }
 
+/// Where what happened and what people can do about it are.
+fn saying_lines() -> (DipRect, DipRect) {
+    let line = |y, h| DipRect::new(SAYING.x, SAYING.y + y, SAYING.w, h);
+    (line(0.0, 27.0), line(27.0, 24.0))
+}
+
 /// What happened, and what people can do about it.
 fn paint_saying(title: &str, hint: &str, p: &Painter, theme: &Theme) {
-    let line = |y, h| DipRect::new(SAYING.x, SAYING.y + y, SAYING.w, h);
+    let (first, second) = saying_lines();
     let style = Type::medium(18.0);
-    p.text(title, line(0.0, 27.0), style, Align::Left, theme.ink);
+    p.text(title, first, style, Align::Left, theme.ink);
     let style = Type::regular(16.0);
-    p.text(hint, line(27.0, 24.0), style, Align::Left, theme.muted);
+    p.text(hint, second, style, Align::Left, theme.muted);
+}
+
+/// Where the words about missing text are.
+fn partial_place() -> DipRect {
+    DipRect::new(SIDE + PAD, LIST_TOP, INNER - PAD, ROW)
 }
 
 /// An icon and words, together in the middle of a button.
@@ -633,9 +651,14 @@ impl View for TextPanel {
             State::Read(page) => {
                 self.paint_touched(page, p);
                 if page.is_partial {
-                    let note = DipRect::new(SIDE + PAD, LIST_TOP, INNER - PAD, ROW);
                     let style = Type::regular(15.0);
-                    p.text(words::PARTIAL, note, style, Align::Left, theme.muted);
+                    p.text(
+                        words::PARTIAL,
+                        partial_place(),
+                        style,
+                        Align::Left,
+                        theme.muted,
+                    );
                 }
                 page.paint(p, theme);
             }
@@ -669,6 +692,67 @@ impl View for TextPanel {
                 let square = c.place.inset(11.0);
                 p.icon(icons::CLOSE, icons::VIEW, square, icons::STROKE, theme.ink);
             }
+        }
+    }
+
+    fn title(&self) -> Cow<'_, str> {
+        words::TITLE.into()
+    }
+
+    fn spoken(&self, c: &Control<TextCommand>) -> Spoken {
+        match c.command {
+            TextCommand::Lines => Spoken::new(words::LINES).role(Role::Lines),
+            TextCommand::CopyAll if self.page().is_some_and(|page| page.is_copied) => {
+                Spoken::new(words::COPIED).key(keys::COPY)
+            }
+            TextCommand::CopyAll => Spoken::new(words::COPY_TIP),
+            TextCommand::TryAgain => Spoken::new(words::TRY_AGAIN),
+            TextCommand::Close => Spoken::new(words::CLOSE),
+        }
+    }
+
+    /// What the panel says besides its buttons, and the lines, as many as can be told at once.
+    fn notes(&self) -> Vec<Note> {
+        let saying = |title, hint| {
+            let (first, second) = saying_lines();
+            vec![
+                Note::new(NOTE_SAYING, title, first),
+                Note::new(NOTE_SAYING_HINT, hint, second),
+            ]
+        };
+        match &self.state {
+            State::Reading { .. } => {
+                vec![Note::new(NOTE_READING, words::READING, self.main_place())]
+            }
+            State::Read(page) => {
+                let mut notes = Vec::new();
+                if page.is_partial {
+                    notes.push(Note::new(NOTE_PARTIAL, words::PARTIAL, partial_place()));
+                }
+                notes.extend(page.notes());
+                notes
+            }
+            State::Nothing => saying(words::NOTHING, words::NOTHING_HINT),
+            State::Failed => saying(words::FAILED, words::FAILED_HINT),
+        }
+    }
+
+    /// How the reading ended: with text, with no text, or not at all. And whether it was copied.
+    fn news(&self) -> Vec<String> {
+        match &self.state {
+            State::Reading { .. } => Vec::new(),
+            State::Read(page) => {
+                let mut news = vec![words::ready(page.len())];
+                if page.is_partial {
+                    news.push(words::PARTIAL.to_owned());
+                }
+                if page.is_copied {
+                    news.push(words::COPIED.to_owned());
+                }
+                news
+            }
+            State::Nothing => vec![words::NOTHING.to_owned()],
+            State::Failed => vec![words::FAILED.to_owned()],
         }
     }
 }

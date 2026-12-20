@@ -17,6 +17,7 @@ use crate::{
     strings::settings as words,
     switch::Switch,
     theme::{DARK_INK, KEY_SKIN, SNAP, Theme, WHITE, corner},
+    voice::{Note, Role, Spoken},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +58,11 @@ const ROW: f32 = 62.0;
 const INDENT: f32 = 10.0;
 const KEY_SIZE: DipSize = DipSize { w: 260.0, h: 96.0 };
 const FIRST_ROW: f32 = STAGE.y + STAGE.h;
+/// Numbers of the notes. A number is never used for another note.
+const NOTE_KEY: u32 = 1;
+const NOTE_SNIPPING_TOOL: u32 = 2;
+const NOTE_WHERE: u32 = 3;
+const NOTE_WELCOME: u32 = 4;
 const WAVES: [&str; 3] = [
     "M-20 150C70 60 150 190 240 110S380 20 450 70",
     "M-20 90C70 0 150 130 240 50S380 -40 450 10",
@@ -112,6 +118,12 @@ impl SettingsPage {
 
     fn autostart_row(&self) -> DipRect {
         Self::row(1 + usize::from(self.snipping_tool))
+    }
+
+    /// Where the words about the way back are, on the welcome.
+    fn where_place(&self) -> DipRect {
+        let r = self.autostart_row();
+        DipRect::new(SIDE, r.bottom() + 62.0, WIDTH - 2.0 * SIDE, 46.0)
     }
 
     fn hint(&self) -> (Cow<'static, str>, bool) {
@@ -222,9 +234,14 @@ impl View for SettingsPage {
         let style = Type::medium(17.0);
         p.text(words::AUTOSTART, r, style, Align::Left, theme.ink);
         if self.welcome {
-            let r = DipRect::new(SIDE, r.bottom() + 62.0, WIDTH - 2.0 * SIDE, 46.0);
             let style = Type::regular(14.0);
-            p.text(words::WHERE, r, style, Align::Centre, theme.muted);
+            p.text(
+                words::WHERE,
+                self.where_place(),
+                style,
+                Align::Centre,
+                theme.muted,
+            );
         }
     }
 
@@ -261,6 +278,49 @@ impl View for SettingsPage {
             }
         }
     }
+
+    fn title(&self) -> Cow<'_, str> {
+        words::TITLE.into()
+    }
+
+    fn spoken(&self, c: &Control<SettingsCommand>) -> Spoken {
+        match c.command {
+            SettingsCommand::Close => Spoken::new(words::CLOSE),
+            SettingsCommand::ChangeKey if self.is_listening() => Spoken::new(words::KEY_LISTEN),
+            SettingsCommand::ChangeKey => Spoken::new(&words::change_key(&self.hotkey.to_string())),
+            SettingsCommand::OpenWindowsSettings => Spoken::new(words::OPEN_WINDOWS),
+            SettingsCommand::ToggleAutostart => {
+                Spoken::new(words::AUTOSTART).role(Role::Switch(self.autostart.is_on()))
+            }
+            SettingsCommand::TryNow => Spoken::new(words::TRY),
+        }
+    }
+
+    /// The line next to the key says why a key was refused. The first time, the page also greets.
+    fn notes(&self) -> Vec<Note> {
+        let mut notes = Vec::new();
+        if self.welcome {
+            let header = DipRect::new(SIDE + INDENT, TOP, 340.0, HEADER);
+            notes.push(Note::new(NOTE_WELCOME, words::FIRST_TITLE, header));
+        }
+        let key = Self::row(0);
+        let right = DipRect::new(key.x, key.y, key.w - INDENT, key.h);
+        notes.push(Note::new(NOTE_KEY, self.hint().0, right));
+        if self.snipping_tool {
+            let place = Self::row(1);
+            notes.push(Note::new(NOTE_SNIPPING_TOOL, words::SNIPPING_TOOL, place));
+        }
+        if self.welcome {
+            notes.push(Note::new(NOTE_WHERE, words::WHERE, self.where_place()));
+        }
+        notes
+    }
+
+    /// People who pressed a key that cannot be used have to hear that.
+    fn news(&self) -> Vec<String> {
+        let (words, is_problem) = self.hint();
+        is_problem.then(|| words.into_owned()).into_iter().collect()
+    }
 }
 
 impl SettingsPage {
@@ -282,6 +342,7 @@ impl SettingsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::heard::{assert_named, named, names};
 
     fn page() -> SettingsPage {
         SettingsPage {
@@ -327,5 +388,66 @@ mod tests {
             p.hear(key(0x44, true)).map(|h| h.to_string()).as_deref(),
             Some("Ctrl + D")
         );
+    }
+
+    #[test]
+    fn every_state_of_the_page_names_the_key_button_and_says_why_a_key_was_refused() {
+        let states = [
+            KeyState::Resting,
+            KeyState::Listening,
+            KeyState::Refused(HotkeyError::UnknownKey),
+            KeyState::Refused(HotkeyError::NeedsModifier),
+            KeyState::Refused(HotkeyError::UsedEverywhere),
+            KeyState::Taken(Hotkey::PRINT_SCREEN),
+        ];
+        for key_state in states {
+            for (welcome, snipping_tool, is_on) in [
+                (true, true, false),
+                (true, false, true),
+                (false, true, true),
+                (false, false, false),
+            ] {
+                let page = SettingsPage {
+                    hotkey: Hotkey::PRINT_SCREEN,
+                    key_state,
+                    snipping_tool,
+                    autostart: Switch::new(is_on),
+                    welcome,
+                };
+                let state = format!("{key_state:?} {welcome} {snipping_tool} {is_on}");
+                let scene = assert_named(&page, &state);
+                assert_eq!(scene.title, words::TITLE);
+                let said = names(&scene);
+                // While it listens the button asks for a key, and otherwise it names the one in use.
+                let key = if page.is_listening() {
+                    words::KEY_LISTEN.to_owned()
+                } else {
+                    words::change_key(&Hotkey::PRINT_SCREEN.to_string())
+                };
+                assert!(said.contains(&key.as_str()), "{state}");
+                let (hint, is_problem) = page.hint();
+                assert!(said.contains(&&*hint), "{state}");
+                // A key that cannot be used is told at once.
+                assert_eq!(
+                    page.news().contains(&hint.into_owned()),
+                    is_problem,
+                    "{state}"
+                );
+                assert_eq!(said.contains(&words::FIRST_TITLE), welcome, "{state}");
+                assert_eq!(said.contains(&words::TRY), welcome, "{state}");
+                assert_eq!(
+                    said.contains(&words::OPEN_WINDOWS),
+                    snipping_tool,
+                    "{state}"
+                );
+                assert_eq!(
+                    said.contains(&words::SNIPPING_TOOL),
+                    snipping_tool,
+                    "{state}"
+                );
+                let autostart = named(&scene, words::AUTOSTART);
+                assert_eq!(autostart.role, Role::Switch(is_on), "{state}");
+            }
+        }
     }
 }

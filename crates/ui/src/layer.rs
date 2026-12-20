@@ -69,8 +69,11 @@ impl Layer {
         } else {
             WS_POPUP
         };
+        // What is only there to be seen or to be passed through has no name, or a screen reader
+        // reads it out as another window of the app.
+        let title = if nature.ghost { w!("") } else { w!("SnapKub") };
         let window = Window::new(
-            w!("SnapKub"),
+            title,
             style,
             frame,
             place,
@@ -241,7 +244,7 @@ impl Handler for Deaf {
 #[allow(clippy::unwrap_used, clippy::undocumented_unsafe_blocks)]
 mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GW_HWNDNEXT, GWL_EXSTYLE, GetWindow, GetWindowLongW,
+        GW_HWNDNEXT, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowTextW,
     };
 
     use super::*;
@@ -275,5 +278,26 @@ mod tests {
         assert!(!is_on_top(&board) && lies_below(&board, &editor));
         board.go_on_top();
         assert!(is_on_top(&board) && lies_below(&editor, &board));
+    }
+
+    fn title_of(layer: &Layer) -> String {
+        let mut text = [0u16; 32];
+        let length = unsafe { GetWindowTextW(layer.handle(), &mut text) };
+        String::from_utf16_lossy(&text[..usize::try_from(length).unwrap()])
+    }
+
+    #[test]
+    fn shadows_and_tips_have_no_name_but_panels_do() {
+        let nature = |ghost| Nature {
+            ghost,
+            quiet: true,
+            ..Nature::default()
+        };
+        let made = |ghost| {
+            let place = PxRect::new(0, 0, 8, 8);
+            Layer::new(place, nature(ghost), None, Rc::new(Deaf)).unwrap()
+        };
+        assert_eq!(title_of(&made(false)), "SnapKub");
+        assert_eq!(title_of(&made(true)), "");
     }
 }

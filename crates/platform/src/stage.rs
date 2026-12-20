@@ -52,6 +52,12 @@ impl Stage {
         Ok(Self(taken))
     }
 
+    /// For another thread that has to find what stands on the stage. Has to come before anything
+    /// that opens a window on it.
+    pub fn visit() -> Result<(), PortError> {
+        join(desktop()?)
+    }
+
     /// The window of this thread that the taskbar shows.
     pub fn listed(&self) -> Option<Actor> {
         self.shown().into_iter().find(|actor| actor.is_listed())
@@ -221,6 +227,11 @@ impl Actor {
     pub fn minimise(self) {
         // SAFETY: a window that is gone by now only gives `false`.
         let _ = unsafe { ShowWindow(self.0, SW_MINIMIZE) };
+    }
+
+    /// The handle as a number, so that it can go to another thread or program.
+    pub fn number(self) -> usize {
+        self.0.0 as usize
     }
 
     /// Where it is on the desk. Far outside while it is minimised.

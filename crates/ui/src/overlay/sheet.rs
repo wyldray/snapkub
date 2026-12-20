@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
     inbox::{Cursor, Inbox, Queue},
-    strings::overlay as words,
+    strings,
     surface::Surface,
 };
 
@@ -56,7 +56,8 @@ impl Sheet {
     pub fn new(screen: Screen, picture: Picture, queue: Rc<Queue>) -> Result<Self, PortError> {
         let origin = screen.place.origin();
         let inbox = Rc::new(Inbox::sharing(queue, origin, Cursor::Cross, true));
-        let title = HSTRING::from(words::TITLE);
+        // Only the text of the window is needed while it is made.
+        let title = HSTRING::from(strings::overlay::TITLE);
         let window = Window::new(
             PCWSTR(title.as_ptr()),
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
