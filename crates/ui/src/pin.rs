@@ -295,7 +295,10 @@ impl View for Strip {
 
 #[cfg(test)]
 mod tests {
+    use platform::codec::PngCodec;
+
     use super::*;
+    use crate::heard::{assert_named, named, names, scene_of};
 
     const FREE: PxRect = PxRect::new(0, 0, 2560, 1392);
     const SCALE: f32 = 1.5;
@@ -329,6 +332,45 @@ mod tests {
         ] {
             let strip = place(pin);
             assert_eq!(strip.intersect(FREE), Some(strip));
+        }
+    }
+    #[test]
+    fn a_pin_is_called_what_it_is_and_has_no_buttons_of_its_own() {
+        let size = PxSize::new(40, 30);
+        let picture = Picture::new(size, vec![0xFF20_4060; 1200]).unwrap();
+        let shelf = Shelf::new(Rc::new(PngCodec), picture);
+        let pin = Pinned::new(shelf, size, Scale::ONE);
+        let scene = scene_of(&pin);
+        assert_eq!(scene.title, words::TITLE);
+        assert!(scene.things.is_empty());
+    }
+
+    #[test]
+    fn every_state_of_the_strip_names_its_buttons_and_the_size() {
+        for (percent, can_shrink, can_grow) in
+            [(100, true, true), (25, false, true), (400, true, false)]
+        {
+            for copied in [false, true] {
+                let strip = Strip {
+                    percent,
+                    can_shrink,
+                    can_grow,
+                    copied,
+                };
+                let state = format!("{percent}%, copied: {copied}");
+                let scene = assert_named(&strip, &state);
+                assert_eq!(scene.title, words::STRIP_TITLE);
+                let copy = if copied { words::COPIED } else { words::COPY };
+                let all = [words::SHRINK, words::GROW, words::EDIT, copy, words::UNPIN];
+                let said = names(&scene);
+                // The size is read first, as it is drawn. A button that does nothing now says so.
+                assert_eq!(said[0], format!("{percent}%"), "{state}");
+                assert_eq!(said[1..], all, "{state}");
+                assert_eq!(named(&scene, words::SHRINK).works, can_shrink, "{state}");
+                assert_eq!(named(&scene, words::GROW).works, can_grow, "{state}");
+                assert_eq!(named(&scene, copy).shortcut, "Ctrl+C", "{state}");
+                assert_eq!(strip.news().len(), usize::from(copied), "{state}");
+            }
         }
     }
 }

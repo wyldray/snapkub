@@ -336,6 +336,7 @@ impl SettingsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::heard::{assert_named, named, names};
 
     fn page() -> SettingsPage {
         SettingsPage {
@@ -381,5 +382,58 @@ mod tests {
             p.hear(key(0x44, true)).map(|h| h.to_string()).as_deref(),
             Some("Ctrl + D")
         );
+    }
+    #[test]
+    fn every_state_of_the_page_names_the_key_button_and_says_why_a_key_was_refused() {
+        let states = [
+            KeyState::Resting,
+            KeyState::Listening,
+            KeyState::Refused(HotkeyError::UnknownKey),
+            KeyState::Refused(HotkeyError::NeedsModifier),
+            KeyState::Refused(HotkeyError::UsedEverywhere),
+            KeyState::Taken,
+        ];
+        for key_state in states {
+            for (welcome, snipping_tool, is_on) in [
+                (true, true, false),
+                (true, false, true),
+                (false, true, true),
+                (false, false, false),
+            ] {
+                let page = SettingsPage {
+                    hotkey: Hotkey::PRINT_SCREEN,
+                    key_state,
+                    snipping_tool,
+                    autostart: Switch::new(is_on),
+                    welcome,
+                };
+                let state = format!("{key_state:?} {welcome} {snipping_tool} {is_on}");
+                let scene = assert_named(&page, &state);
+                assert_eq!(scene.title, words::TITLE);
+                let said = names(&scene);
+                // While it listens the button asks for a key, and otherwise it names the one in use.
+                let key = if page.is_listening() {
+                    words::KEY_LISTEN.to_owned()
+                } else {
+                    words::change_key(&Hotkey::PRINT_SCREEN.to_string())
+                };
+                assert!(said.contains(&key.as_str()), "{state}");
+                assert!(said.contains(&page.hint().0), "{state}");
+                assert_eq!(said.contains(&words::FIRST_TITLE), welcome, "{state}");
+                assert_eq!(said.contains(&words::TRY), welcome, "{state}");
+                assert_eq!(
+                    said.contains(&words::OPEN_WINDOWS),
+                    snipping_tool,
+                    "{state}"
+                );
+                assert_eq!(
+                    said.contains(&words::SNIPPING_TOOL),
+                    snipping_tool,
+                    "{state}"
+                );
+                let autostart = named(&scene, words::AUTOSTART);
+                assert_eq!(autostart.role, Role::Switch(is_on), "{state}");
+            }
+        }
     }
 }

@@ -4,6 +4,8 @@ pub mod editor;
 pub mod face;
 pub mod flight;
 pub mod glass;
+#[cfg(test)]
+mod heard;
 pub mod icons;
 pub mod inbox;
 pub mod kit;

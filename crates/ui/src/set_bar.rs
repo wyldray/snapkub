@@ -183,3 +183,32 @@ impl View for SetBar {
         vec![self.state()]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heard::{assert_named, named, names};
+
+    #[test]
+    fn every_state_of_the_bar_has_names_and_says_whether_the_set_can_be_pasted() {
+        let studio = Studio::new().unwrap();
+        for count in [0, 1, 3] {
+            for is_copied in [true, false] {
+                let bar = SetBar::new(None, count, is_copied, &studio);
+                let state = format!("{count} pictures, copied: {is_copied}");
+                let scene = assert_named(&bar, &state);
+                assert_eq!(scene.title, words::TITLE);
+                let all = if is_copied {
+                    words::SEE_ALL
+                } else {
+                    words::AGAIN
+                };
+                assert_eq!(names(&scene), [all, words::MORE, words::END], "{state}");
+                // The two lines on the big button are told as they are.
+                let lines = words::count(count);
+                assert!(named(&scene, all).hint.starts_with(&lines), "{state}");
+                assert_eq!(bar.news().len(), usize::from(count > 0), "{state}");
+            }
+        }
+    }
+}

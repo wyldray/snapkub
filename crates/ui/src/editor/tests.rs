@@ -8,8 +8,10 @@ use domain::{
 use super::*;
 use crate::{
     face::{Face, Touch},
+    heard::{assert_named, named, names},
     panel::View,
     theme::Theme,
+    voice::Role,
 };
 
 const DPI: u32 = 144;
@@ -501,4 +503,124 @@ fn closing_from_outside_takes_the_words_along_and_asks() {
     // The question does not blink away while the window closes after the answer.
     assert_eq!(desk.choose(EditorCommand::Lose), Some(Want::Close));
     assert!(desk.editor.is_asking());
+}
+
+/// What a tool is called, without its key.
+fn called(words: [&str; 2]) -> &str {
+    words[0].split(" (").next().unwrap_or_default()
+}
+
+#[test]
+fn every_tool_in_every_state_of_the_editor_has_names_for_all_that_is_shown() {
+    type Setup = fn(&mut Desk, Tool);
+    /// An arrow was drawn, and now people have this tool in hand.
+    fn drew(desk: &mut Desk, tool: Tool) {
+        desk.tool(Tool::Arrow);
+        desk.drag((50, 50), (200, 200));
+        desk.tool(tool);
+    }
+    let states: [(&str, Setup); 9] = [
+        ("fresh", |_, _| {}),
+        ("drew", drew),
+        // Another tool would draw there instead of taking hold of the arrow.
+        ("picked", |desk, _| {
+            drew(desk, Tool::Arrow);
+            desk.click((125, 125));
+        }),
+        ("writing", |desk, _| {
+            desk.tool(Tool::Text);
+            desk.click((100, 100));
+            desk.write("abc");
+        }),
+        ("asking", |desk, tool| {
+            drew(desk, tool);
+            desk.choose(EditorCommand::Close);
+        }),
+        ("asking before the app ends", |desk, tool| {
+            drew(desk, tool);
+            desk.editor.expect(desk.editor.home, true);
+            desk.choose(EditorCommand::Close);
+        }),
+        ("copied", |desk, _| {
+            desk.editor.show_done(Done::Copied, desk.editor.revision());
+        }),
+        ("saved", |desk, _| {
+            desk.editor.show_done(Done::Saved, desk.editor.revision());
+        }),
+        ("with a backdrop", |desk, _| {
+            desk.choose(EditorCommand::Backdrop);
+        }),
+    ];
+    let tools = [
+        (Tool::Pen, words::PEN),
+        (Tool::Highlighter, words::HIGHLIGHTER),
+        (Tool::Arrow, words::ARROW),
+        (Tool::Frame, words::FRAME),
+        (Tool::Text, words::TEXT),
+        (Tool::Step, words::STEP),
+        (Tool::Cover, words::COVER),
+        (Tool::Crop, words::CROP),
+    ];
+    for home in [Home::Clipboard, Home::Set, Home::Pin] {
+        let [question, lose, keep] = match home {
+            Home::Clipboard => words::ASK_COPY,
+            Home::Set => words::ASK_SET,
+            Home::Pin => words::ASK_PIN,
+        };
+        for (tool, _) in tools {
+            for (what, setup) in &states {
+                let mut desk = Desk::new(home);
+                desk.tool(tool);
+                setup(&mut desk, tool);
+                let label = format!("{home:?}, {tool:?}, {what}");
+                let scene = assert_named(&desk.editor, &label);
+                assert_eq!(scene.title, words::TITLE, "{label}");
+                let said = names(&scene);
+                let is = |name: &str| said.contains(&name);
+                for (_, tool_words) in tools.iter().chain(&[(Tool::Pen, words::BACKDROP)]) {
+                    assert!(is(called(*tool_words)), "{label}: {tool_words:?}");
+                }
+                // The tool in the hand is the one that is picked, and the backdrop is a switch.
+                let in_hand = desk.editor.editing.tool();
+                let (_, hand_words) = tools.iter().find(|(t, _)| *t == in_hand).unwrap();
+                let picked = named(&scene, called(*hand_words));
+                assert_eq!(picked.role, Role::Choice(true), "{label}");
+                let has_backdrop = desk.editor.document().background().is_some();
+                let backdrop = named(&scene, called(words::BACKDROP));
+                assert_eq!(backdrop.role, Role::Switch(has_backdrop), "{label}");
+                // Below the picture there are the colours, the question, or nothing.
+                let is_asking = desk.editor.is_asking();
+                assert_eq!(is(lose) && is(keep), is_asking, "{label}");
+                let asked = if desk.editor.ends_app {
+                    words::ASK_ENDS
+                } else {
+                    question
+                };
+                assert_eq!(is(asked), is_asking, "{label}");
+                let colours = words::COLOURS.iter().filter(|c| is(c)).count();
+                let has_no_use = matches!(in_hand, Tool::Cover | Tool::Crop)
+                    && desk.editor.editing.picked() != Picked::Backdrop;
+                let wanted = if is_asking || has_no_use { 0 } else { 6 };
+                assert_eq!(colours, wanted, "{label}");
+                if colours > 0 {
+                    let ring = words::COLOURS
+                        .iter()
+                        .filter(|c| named(&scene, c).role == Role::Choice(true));
+                    assert_eq!(ring.count(), 1, "{label}");
+                }
+                // What the main button says now.
+                let main = match (home, *what) {
+                    (_, "copied") => words::COPIED,
+                    (Home::Clipboard, _) => words::COPY,
+                    (_, _) => words::DONE,
+                };
+                assert!(is(main), "{label}: {main}");
+                // The words that replace what the tool does.
+                assert_eq!(is(words::WRITING), *what == "writing", "{label}");
+                assert_eq!(is(words::PICKED), *what == "picked", "{label}");
+                let news = desk.editor.news();
+                assert_eq!(news.len(), usize::from(*what == "copied"), "{label}");
+            }
+        }
+    }
 }

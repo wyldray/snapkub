@@ -397,6 +397,7 @@ pub fn pile(p: &Painter, sheet: DipRect, step: f32, theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::heard::{assert_named, names};
 
     fn picture(w: i32, h: i32) -> Picture {
         let size = PxSize::new(w, h);
@@ -424,5 +425,44 @@ mod tests {
         assert_eq!(card.number, None);
         // The card keeps its size, so that it stays where it is.
         assert_eq!(card.size(), size);
+    }
+    #[test]
+    fn every_state_of_the_card_has_names_for_all_it_shows() {
+        let studio = Studio::new().unwrap();
+        let big = picture(800, 600);
+        for number in [None, Some(2)] {
+            for copied in [Copied::Picture, Copied::Set(1), Copied::Set(3), Copied::No] {
+                for saved in [None, Some(1.0)] {
+                    let mut card = Card::new(&big, number, copied, Scale::ONE, &studio).unwrap();
+                    card.saved = saved;
+                    let state = format!("{number:?} {copied:?} {saved:?}");
+                    let scene = assert_named(&card, &state);
+                    assert_eq!(scene.title, words::TITLE);
+                    let said = names(&scene);
+                    for name in ["แก้ไข", "ปัก", "ดึงข้อความ", "แคปต่อ"]
+                    {
+                        assert!(said.contains(&name), "{state}: no {name}");
+                    }
+                    let save = if saved.is_some() {
+                        "เซฟแล้ว"
+                    } else {
+                        "เซฟ"
+                    };
+                    assert!(said.contains(&save), "{state}: no {save}");
+                    // The words on the card that are on no button, and what is news.
+                    let step = said.contains(&"ภาพที่ 2");
+                    assert_eq!(step, number.is_some(), "{state}");
+                    assert_eq!(said.contains(&words::ALONE), number.is_some(), "{state}");
+                    let again = said.contains(&words::COPY_AGAIN);
+                    assert_eq!(again, copied == Copied::No, "{state}");
+                    let status = match copied {
+                        Copied::Set(3) => words::set_copied(3),
+                        Copied::No => words::COPY_AGAIN.to_owned(),
+                        _ => words::COPIED.to_owned(),
+                    };
+                    assert_eq!(card.news(), [status], "{state}");
+                }
+            }
+        }
     }
 }

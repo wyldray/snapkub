@@ -3,7 +3,9 @@ use application::ports::TextLine;
 use super::*;
 use crate::{
     face::{Face, Touch},
+    heard::{assert_named, named, names, scene_of},
     text_field::PAD,
+    voice::{Key, Scene},
 };
 
 const TAB: u16 = 0x09;
@@ -692,4 +694,179 @@ fn what_is_printed_never_shows_the_words() {
         assert!(shown.contains("10 characters"), "{shown}");
         assert!(!shown.contains("secret") && !shown.contains("ลับ"));
     }
+}
+
+// For people who hear the panel
+
+/// The things of a scene that are lines, with the number of the line and of all lines.
+fn told_lines(scene: &Scene) -> Vec<(usize, usize)> {
+    scene.things.iter().filter_map(|t| t.line).collect()
+}
+
+#[test]
+fn every_state_of_the_panel_names_what_it_shows_and_tells_how_the_reading_ended() {
+    let place = PxRect::new(0, 0, 9, 9);
+    let ready = |lines: usize| vec![words::ready(lines)];
+
+    let mut desk = Desk::new();
+    let scene = assert_named(&desk.panel, "reading");
+    assert_eq!(names(&scene), [words::READING, "ปิด"]);
+    assert!(desk.panel.news().is_empty());
+
+    desk.panel.show(&read(vec![line(" ", place)], false));
+    let scene = assert_named(&desk.panel, "nothing found");
+    assert_eq!(names(&scene), [words::NOTHING, words::NOTHING_HINT, "ปิด"]);
+    assert_eq!(desk.panel.news(), [words::NOTHING]);
+
+    desk.panel.fail();
+    let scene = assert_named(&desk.panel, "failed");
+    let said = names(&scene);
+    assert_eq!(
+        said,
+        [words::FAILED, words::FAILED_HINT, words::TRY_AGAIN, "ปิด"]
+    );
+    assert_eq!(desk.panel.news(), [words::FAILED]);
+    desk.panel.read_again();
+    assert!(desk.panel.news().is_empty());
+
+    let mut desk = Desk::with(&["หนึ่ง", "สอง", "สาม"]);
+    let scene = assert_named(&desk.panel, "read");
+    assert_eq!(names(&scene), [words::LINES, "คัดลอกทั้งหมด", "ปิด"]);
+    assert_eq!(named(&scene, words::LINES).role, Role::Lines);
+    assert_eq!(named(&scene, "คัดลอกทั้งหมด").shortcut, "Ctrl+C");
+    assert_eq!(told_lines(&scene), [(1, 3), (2, 3), (3, 3)]);
+    // Each line says which control holds it, and in what order they come.
+    let holder = named(&scene, words::LINES).key;
+    let inside = scene.inside(Some(holder));
+    assert_eq!(
+        inside.map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["หนึ่ง", "สอง", "สาม"]
+    );
+    assert_eq!(desk.panel.news(), ready(3));
+
+    desk.panel.copied();
+    let scene = assert_named(&desk.panel, "copied");
+    assert!(names(&scene).contains(&words::COPIED));
+    assert_eq!(
+        desk.panel.news(),
+        [words::ready(3), words::COPIED.to_owned()]
+    );
+
+    // The caret is in a line, and what people type is what is told.
+    desk.click((1, 20.0));
+    desk.ctrl(A);
+    desk.write("ใหม่");
+    let scene = assert_named(&desk.panel, "typing");
+    assert_eq!(scene.focus, Some(Key::Line(1)));
+    assert!(scene.things.iter().any(|t| t.name == "ใหม่"));
+    assert!(scene.things.iter().all(|t| t.name != "สอง"));
+    assert_eq!(desk.panel.news(), ready(3));
+
+    // Nothing is left to copy: the button is still named, and says that it does nothing.
+    desk.ctrl(A);
+    desk.write("");
+    desk.click((0, 20.0));
+    desk.ctrl(A);
+    desk.write("");
+    desk.click((2, 20.0));
+    desk.ctrl(A);
+    desk.write("");
+    let scene = assert_named(&desk.panel, "all emptied");
+    assert!(!named(&scene, "คัดลอกทั้งหมด").works);
+
+    let mut desk = Desk::new();
+    desk.panel.show(&read(vec![line("x", place); 3_001], false));
+    let scene = assert_named(&desk.panel, "partial");
+    assert!(names(&scene).contains(&words::PARTIAL));
+    assert_eq!(
+        desk.panel.news(),
+        [words::ready(3_000), words::PARTIAL.to_owned()]
+    );
+}
+
+#[test]
+fn a_scene_tells_at_most_256_lines_and_96_kb_around_the_caret_or_the_first_line_in_sight() {
+    const MOST_LINES: usize = 256;
+    const MOST_BYTES: usize = 96 * 1024;
+    let thai = |i: usize| format!("{i:04} {}", "กขค".repeat(50));
+    for (count, text) in [
+        (
+            3_000,
+            Box::new(|i| format!("line {i}")) as Box<dyn Fn(usize) -> String>,
+        ),
+        (1_000, Box::new(thai)),
+    ] {
+        let texts: Vec<String> = (0..count).map(&text).collect();
+        let mut desk = Desk::with(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+        let told = |desk: &Desk| {
+            let scene = scene_of(&desk.panel);
+            let lines: Vec<_> = scene.things.iter().filter(|t| t.line.is_some()).collect();
+            assert!(lines.len() <= MOST_LINES, "{count}: {} lines", lines.len());
+            let bytes: usize = lines.iter().map(|t| t.name.len()).sum();
+            assert!(bytes <= MOST_BYTES, "{count}: {bytes} bytes");
+            assert!(
+                lines
+                    .iter()
+                    .all(|t| t.line.map(|(_, of)| of) == Some(count))
+            );
+            // They follow each other.
+            let numbers: Vec<_> = told_lines(&scene).iter().map(|(n, _)| *n).collect();
+            assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{count}");
+            (scene, numbers)
+        };
+
+        // Nobody is typing: the lines around the first one in sight.
+        let (_, numbers) = told(&desk);
+        assert_eq!(numbers.first(), Some(&1), "{count}");
+        desk.panel.turn_wheel(-(count as f32) / 6.0);
+        desk.settle();
+        let first = desk.first_row();
+        let (_, numbers) = told(&desk);
+        assert!(
+            numbers.contains(&(first + 1)),
+            "{count}: first line in sight {first}"
+        );
+
+        // People type in the line: it is told, and has the caret.
+        desk.click((0, 20.0));
+        let row = desk.caret_row().unwrap();
+        let (scene, numbers) = told(&desk);
+        assert!(numbers.contains(&(row + 1)), "{count}: caret line {row}");
+        assert_eq!(scene.focus, Some(Key::Line(row as u32)), "{count}");
+        // Not at one end: about as many lines come before it as after it.
+        let before = numbers.iter().filter(|n| **n <= row).count();
+        assert!(before.abs_diff(numbers.len() - before) <= 2, "{count}");
+
+        // At either end the window does not leave the lines.
+        desk.ctrl(END);
+        let (scene, numbers) = told(&desk);
+        assert_eq!(numbers.last(), Some(&count), "{count}");
+        assert_eq!(scene.focus, Some(Key::Line(count as u32 - 1)), "{count}");
+        desk.ctrl(HOME);
+        let (_, numbers) = told(&desk);
+        assert_eq!(numbers.first(), Some(&1), "{count}");
+    }
+}
+
+#[test]
+fn a_scene_of_3000_lines_costs_no_more_than_one_of_256() {
+    use std::time::Instant;
+    let best = |count: usize| {
+        let desk = Desk::many(count);
+        let build = || {
+            let start = Instant::now();
+            let scene = scene_of(&desk.panel);
+            let took = start.elapsed();
+            assert!(scene.things.len() <= 256 + 3, "{count}");
+            took
+        };
+        (0..20).map(|_| build()).min().unwrap_or_default()
+    };
+    let (few, many) = (best(256), best(3_000));
+    // Twice as long and a little more for the noise of the machine would still be a build that
+    // does not grow with the lines. Counting them all would take ten times as long.
+    assert!(
+        many <= few * 2 + std::time::Duration::from_micros(100),
+        "{few:?} for 256, {many:?} for 3000"
+    );
 }

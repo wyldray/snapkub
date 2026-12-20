@@ -864,6 +864,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::heard::{assert_named, named, names};
 
     fn board(count: usize) -> SetBoard {
         let mut set = PictureSet::new();
@@ -1033,5 +1034,61 @@ mod tests {
         assert_eq!(removes(&b), 3);
         carry(&mut b, 0, 1);
         assert_eq!(removes(&b), 0);
+    }
+    #[test]
+    fn every_state_of_the_board_has_names_for_what_it_shows() {
+        for count in [0, 1, 2, 5, MAX_PICTURES] {
+            for (is_copied, taken_out, is_set_up) in [
+                (true, None, false),
+                (false, None, false),
+                (true, Some(2), true),
+                (false, Some(1), true),
+            ] {
+                let mut b = board(count);
+                b.is_copied = is_copied;
+                b.taken_out = taken_out;
+                b.steps.turn(is_set_up);
+                b.joined.turn(is_set_up);
+                let state = format!("{count} pictures, {is_copied}, {taken_out:?}, {is_set_up}");
+                let scene = assert_named(&b, &state);
+                assert_eq!(scene.title, words::TITLE);
+                let said = names(&scene);
+                for step in 1..=count {
+                    let (picture, take_out) = (card::number(step), words::take_out(step));
+                    assert!(said.contains(&picture.as_str()), "{state}: {picture}");
+                    assert!(said.contains(&take_out.as_str()), "{state}: {take_out}");
+                }
+                if count > 0 {
+                    assert_eq!(named(&scene, "ภาพที่ 1").hint, words::PICTURE_HINT);
+                }
+                let looks = |name: &str| named(&scene, name).role;
+                assert_eq!(looks(words::STEPS), Role::Switch(is_set_up), "{state}");
+                assert_eq!(looks(words::JOINED), Role::Switch(is_set_up), "{state}");
+                assert_eq!(said.contains(&words::BRING_BACK), taken_out.is_some());
+                assert_eq!(said.contains(&words::EMPTY), count == 0, "{state}");
+                // Without a copy the button that copies says what is not yet there.
+                let again = words::copy_again(count);
+                assert_eq!(said.contains(&again.as_str()), !is_copied && count > 0);
+                assert_eq!(b.news().len(), usize::from(count > 0), "{state}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_buttons_that_take_pictures_out_are_named_by_the_number_on_the_picture() {
+        let mut b = board(3);
+        let second = b.tiles[1].id;
+        // The number is where the picture is, not what it was called.
+        b.show(
+            b.tiles
+                .iter()
+                .rev()
+                .map(|tile| (tile.id, None))
+                .collect::<Vec<_>>(),
+        );
+        let scene = assert_named(&b, "turned");
+        let name = |id| words::take_out(b.index_of(id).unwrap() + 1);
+        assert_eq!(name(second), "เอาภาพที่ 2 ออก");
+        assert!(names(&scene).contains(&name(second).as_str()));
     }
 }

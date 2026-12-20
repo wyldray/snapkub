@@ -114,3 +114,24 @@ pub fn paint_key(p: &Painter, button: DipRect, key: &str, size: f32) {
 fn rest_of(r: DipRect, from: f32) -> DipRect {
     DipRect::new(from, r.y, r.right() - from, r.h)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heard::{assert_named, named, names};
+
+    #[test]
+    fn every_button_of_the_menu_has_a_name() {
+        for has_latest in [false, true] {
+            let menu = Menu {
+                hotkey: "PrtScn".into(),
+                has_latest,
+            };
+            let scene = assert_named(&menu, &format!("latest: {has_latest}"));
+            assert_eq!(names(&scene), ["แคปจอ", "เปิดภาพล่าสุด", "ตั้งค่า", "ปิด SnapKub"]);
+            assert_eq!(named(&scene, "แคปจอ").shortcut, "PrtScn");
+            // A button that is off still has its name, and says that nothing can be done with it.
+            assert_eq!(named(&scene, "เปิดภาพล่าสุด").works, has_latest);
+        }
+    }
+}
