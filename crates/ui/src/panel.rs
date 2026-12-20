@@ -689,7 +689,9 @@ impl<V: View> Panel<V> {
         let (Request::Press(number) | Request::Focus(number)) = request;
         let command = self.numbers.command(number)?;
         let controls = self.view.controls();
-        let at = controls.iter().position(|c| c.command == command)?;
+        let at = controls
+            .iter()
+            .position(|c| c.command == command && c.kind != Kind::Off)?;
         match request {
             Request::Press(_) => self.chosen(at),
             Request::Focus(_) => self.focus_at(at),
