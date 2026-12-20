@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use super::Document;
+use super::{Document, MAX_PLACED_PIXELS, pixels_of};
 
 /// Each step costs a list of pointers (about 4 KB at the most) and the marks it changed, so 200 stay under a megabyte.
 pub const MAX_UNDO_STEPS: usize = 200;
@@ -108,6 +108,13 @@ impl History {
         if self.past.len() > MAX_UNDO_STEPS {
             self.past.pop_front();
         }
+        while self.placed_pixels() > MAX_PLACED_PIXELS && self.past.pop_front().is_some() {}
+    }
+
+    /// What all pictures take that were put on this one, in any step.
+    fn placed_pixels(&self) -> usize {
+        let steps = self.past.iter().chain([&self.present]);
+        pixels_of(steps.flat_map(|step| step.document.placed()))
     }
 
     /// From here until `end_drag`, every `commit` is part of one undo step.
@@ -162,10 +169,13 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::document::DocumentError;
     use crate::document::{Badge, DOWN, PicPoint, Shape, Swatch};
     use crate::geometry::PxSize;
-    use crate::picture::Picture;
+    use crate::picture::{Picture, Pixels};
 
     fn blank() -> Document {
         let size = PxSize::new(100, 100);
@@ -201,6 +211,56 @@ mod tests {
         h.commit(with_step(h.current(), 30.0));
         assert!(!h.can_redo());
         assert_eq!(marks(&h), 2);
+    }
+
+    #[test]
+    fn the_oldest_steps_go_when_the_pictures_in_them_take_too_much() {
+        struct Lent(PxSize, Arc<[u32]>);
+        impl Pixels for Lent {
+            fn size(&self) -> PxSize {
+                self.0
+            }
+            fn argb(&self) -> &[u32] {
+                &self.1
+            }
+        }
+        // Forty million pixels, which exist only once.
+        let size = PxSize::new(8_000, 5_000);
+        let pixels: Arc<[u32]> = vec![0; 40_000_000].into();
+        let large = || Picture::share(Arc::new(Lent(size, pixels.clone()))).unwrap();
+        let place = |h: &mut History, picture: Picture| {
+            let shape = h.current().picture_in_the_middle(picture);
+            h.commit(h.current().with_mark(shape).unwrap().0);
+        };
+        let mut h = History::new(blank());
+        h.commit(with_step(h.current(), 10.0));
+        let first = large();
+        place(&mut h, first.clone());
+        // The same one again costs nothing.
+        place(&mut h, first.clone());
+        place(&mut h, large());
+        let full = h.current().picture_in_the_middle(large());
+        let refused = h.current().with_mark(full).unwrap_err();
+        assert_eq!(refused, DocumentError::TooManyPixels);
+        // Two go, so there is room for one more, but not for the steps that still had both.
+        for _ in 0..2 {
+            let id = h
+                .current()
+                .marks()
+                .iter()
+                .find_map(|mark| match &mark.shape {
+                    Shape::Picture { picture, .. } if *picture == first => Some(mark.id),
+                    _ => None,
+                });
+            h.commit(h.current().without_mark(id.unwrap()).unwrap());
+        }
+        place(&mut h, large());
+        let mut steps = 0;
+        while h.undo() {
+            steps += 1;
+            assert!(h.current().placed().all(|picture| *picture != first));
+        }
+        assert_eq!(steps, 1);
     }
 
     #[test]

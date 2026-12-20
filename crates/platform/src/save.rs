@@ -5,10 +5,8 @@
 //! should stay behind in an app that waits all day, or be able to bring that app down.
 
 use std::{
-    ffi::OsString,
     fs,
     io::{self, Write},
-    os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitCode, Stdio},
     sync::{
@@ -21,16 +19,15 @@ use std::{
 use application::ports::PortError;
 use windows::{
     Win32::{
-        Foundation::{ERROR_CANCELLED, SYSTEMTIME},
+        Foundation::SYSTEMTIME,
         System::{
-            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
             SystemInformation::GetLocalTime,
         },
         UI::{
             Shell::{
-                Common::COMDLG_FILTERSPEC, FOLDERID_Pictures, FOS_FORCEFILESYSTEM,
-                FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog, IShellItem, KF_FLAG_DEFAULT,
-                SHGetKnownFolderItem, SIGDN_FILESYSPATH,
+                Common::COMDLG_FILTERSPEC, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
+                FileSaveDialog, IFileSaveDialog,
             },
             WindowsAndMessaging::AllowSetForegroundWindow,
         },
@@ -41,6 +38,7 @@ use windows::{
 use crate::{
     com::Com,
     error::{Step, told},
+    file_dialog,
     host::Waker,
     pipe::{receive_png, send_png},
     shell,
@@ -192,35 +190,14 @@ impl Dialog {
             let _ = dialog.SetFileTypes(&kinds);
             let _ = dialog.SetDefaultExtension(w!("png"));
             let _ = dialog.SetFileName(&HSTRING::from(file_name(&GetLocalTime())));
-            // Only until people have saved somewhere: after that Windows remembers where.
-            let pictures: Result<IShellItem, _> =
-                SHGetKnownFolderItem(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None);
-            if let Ok(pictures) = pictures {
-                let _ = dialog.SetDefaultFolder(&pictures);
-            }
             dialog
         };
+        file_dialog::begin_in_pictures(&dialog);
         Ok(Self(dialog))
     }
 
-    /// The chosen file, or `None` when people changed their mind.
     fn ask(&self) -> Result<Option<PathBuf>, PortError> {
-        // SAFETY: the dialog is alive. Windows allocates the path, and it is freed once after it
-        // has been copied.
-        unsafe {
-            match self.0.Show(None) {
-                Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
-                shown => shown.step("show the file dialog")?,
-            }
-            let path = self
-                .0
-                .GetResult()
-                .and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH))
-                .step("read the chosen file")?;
-            let chosen = PathBuf::from(OsString::from_wide(path.as_wide()));
-            CoTaskMemFree(Some(path.0.cast()));
-            Ok(Some(chosen))
-        }
+        file_dialog::ask(&self.0)
     }
 }
 

@@ -15,9 +15,12 @@ use std::{
 use application::{
     edit::Tool,
     pictures::{Copied, Tools},
-    ports::{PortError, Screen, ScreenSource, TextLine, TextReading},
+    ports::{PictureCodec, PortError, Screen, ScreenSource, TextLine, TextReading},
 };
-use domain::geometry::{PxPoint, PxSize, Scale};
+use domain::{
+    document::Swatch,
+    geometry::{PxPoint, PxSize, Scale},
+};
 use platform::{
     codec::PngCodec,
     event_loop,
@@ -46,6 +49,10 @@ const X: u16 = 0x58;
 
 const SIZE: PxSize = PxSize::new(300, 200);
 const GREY: u32 = 0xff80_8080;
+
+/// Stands in for the file dialog. It hands over the file next to it as soon as there is one.
+const DIALOG: &str =
+    "@echo off\r\n:on\r\nif not exist \"%~dpn0.bin\" goto on\r\ntype \"%~dpn0.bin\"\r\n";
 
 #[derive(Default)]
 struct Plain {
@@ -88,7 +95,9 @@ struct Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.home);
-        let _ = std::fs::remove_file(self.home.with_extension("cmd"));
+        for end in ["cmd", "open.cmd", "open.bin"] {
+            let _ = std::fs::remove_file(self.home.with_extension(end));
+        }
     }
 }
 
@@ -111,6 +120,8 @@ impl Rig {
         let home = std::env::temp_dir().join(name);
         let slow_reader = home.with_extension("cmd");
         std::fs::write(&slow_reader, "@echo off\r\n:on\r\ngoto on\r\n").unwrap();
+        let dialog = home.with_extension("open.cmd");
+        std::fs::write(&dialog, DIALOG).unwrap();
         let pictures = Pictures::new(Tools {
             codec: Rc::new(PngCodec),
             store: Rc::new(SetFolder::under(home.clone())),
@@ -122,6 +133,8 @@ impl Rig {
             bench: Bench::new(
                 pictures,
                 Saver::new(host.waker()),
+                // Open until a test chooses a picture.
+                Opener::new(host.waker()).with_program(dialog),
                 // Reads until a test says what the picture holds, or that it cannot be read.
                 Reader::new(host.waker()).with_program(slow_reader),
                 kit,
@@ -191,6 +204,22 @@ impl Rig {
         let at = self.editor().button(command).unwrap();
         self.actor().click(at);
         self.run(20);
+    }
+
+    /// People choose this picture in the file dialog.
+    fn choose_file(&mut self, picture: &Picture) {
+        let png = PngCodec.encode(picture).unwrap();
+        let mut sent = (png.len() as u64).to_le_bytes().to_vec();
+        sent.extend_from_slice(&png);
+        // Whole from the first moment at which it can be seen.
+        let made = self.home.with_extension("open.new");
+        std::fs::write(&made, sent).unwrap();
+        std::fs::rename(&made, self.home.with_extension("open.bin")).unwrap();
+        let since = Instant::now();
+        while self.bench.opener.is_asking() {
+            assert!(since.elapsed() < Duration::from_secs(20), "no answer");
+            self.run(20);
+        }
     }
 
     fn on_picture(&self, x: i32, y: i32) -> PxPoint {
@@ -487,6 +516,38 @@ fn an_edit_is_copied_as_soon_as_the_other_program_lets_go_of_the_clipboard() {
     assert_eq!(rig.bench.pictures.copied(), Copied::Set(2));
     // Nobody has to hear about it.
     assert_eq!(rig.asks, [Ask::Capture]);
+}
+
+#[test]
+fn a_picture_from_a_file_lands_on_the_picture_that_is_being_edited() {
+    let mut rig = Rig::new();
+    rig.capture_and_edit();
+    rig.choose(EditorCommand::Tool(Tool::Picture));
+    assert!(rig.bench.opener.is_asking());
+    // One dialog at a time.
+    rig.choose(EditorCommand::Browse);
+    assert_eq!(rig.asks, [Ask::Tell(notice::BROWSE_OPEN.to_owned())]);
+    // Work goes on while it is open.
+    rig.cover();
+    let red = Picture::new(PxSize::new(40, 20), vec![0xFFFF_0000; 800]).unwrap();
+    rig.choose_file(&red);
+    let out = rig.editor().finished().unwrap();
+    assert_eq!(out.pixel(PxPoint::new(150, 100)), Some(0xFFFF_0000));
+    assert_eq!(out.pixel(PxPoint::new(30, 30)), Some(Swatch::Black.argb()));
+    assert_eq!(out.pixel(PxPoint::new(250, 100)), Some(GREY));
+    assert_eq!(rig.asks.len(), 1);
+}
+
+#[test]
+fn the_file_dialog_goes_when_the_editor_goes() {
+    let mut rig = Rig::new();
+    rig.capture_and_edit();
+    rig.choose(EditorCommand::Tool(Tool::Picture));
+    assert!(rig.bench.opener.is_asking());
+    rig.choose(EditorCommand::Close);
+    rig.settle();
+    assert!(!rig.is_editing() && !rig.bench.opener.is_asking());
+    assert_eq!(rig.asks, []);
 }
 
 #[test]

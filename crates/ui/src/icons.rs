@@ -36,6 +36,7 @@ pub const ARROW: &str = "M17 7L6 18M8 7h9v9";
 pub const FIGURE: &str = "M5 6a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z";
 /// The lower half of the figure, cut from corner to corner.
 pub const HALF: &str = "M19 6v12a1 1 0 0 1-1 1H6z";
+pub const FOLDER: &str = "M3 6.5A1.5 1.5 0 0 1 4.5 5h4.7l2.5 2.7h7.8A1.5 1.5 0 0 1 21 9.2v8.3a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z";
 pub const SMILE: &str =
     "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M8.8 9.8v.01M15.2 9.8v.01M8 14a4.8 4.8 0 0 0 8 0";
 pub const TEXT: &str = "M6 8V5h12v3M12 5v14M9 19h6";

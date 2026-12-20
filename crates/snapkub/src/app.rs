@@ -25,6 +25,7 @@ use platform::{
     host::{Host, HostEvent, TRAY_MESSAGE},
     hotkey::HotkeySlot,
     memory,
+    open::Opener,
     preferences::Preferences,
     reading::Reader,
     save::Saver,
@@ -138,6 +139,7 @@ impl App {
             bench: Bench::new(
                 pictures,
                 Saver::new(host.waker()),
+                Opener::new(host.waker()),
                 Reader::new(host.waker()),
                 kit,
             ),

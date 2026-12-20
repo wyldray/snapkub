@@ -20,8 +20,8 @@ use application::{
 };
 use domain::{
     document::{
-        Badge, Choices, Document, Figure, Fit, FontName, Handle, Icon, Mark, MarkId, PicRect,
-        Swatch, TEXT_SIZE,
+        Badge, Choices, Document, DocumentError, Figure, Fit, FontName, Handle, Icon, Mark, MarkId,
+        PicRect, Swatch, TEXT_SIZE,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     motion::{self, Motion, mix},
@@ -113,6 +113,8 @@ pub enum EditorCommand {
     /// Opens or closes the icons.
     Icons,
     Icon(Icon),
+    /// Chooses a picture from a file to put on this one.
+    Browse,
     /// Answers to the question before closing.
     Lose,
     Keep,
@@ -140,6 +142,10 @@ pub enum Want {
     TooLarge,
     /// Say that the picture is full of marks.
     TooMany,
+    /// Let people choose a picture from their files.
+    Browse,
+    /// Say that there is no room for more pictures.
+    TooManyPictures,
 }
 
 impl std::fmt::Debug for Want {
@@ -159,6 +165,8 @@ impl std::fmt::Debug for Want {
             Self::PasteWords => "PasteWords",
             Self::TooLarge => "TooLarge",
             Self::TooMany => "TooMany",
+            Self::Browse => "Browse",
+            Self::TooManyPictures => "TooManyPictures",
         };
         f.write_str(name)
     }
@@ -206,6 +214,8 @@ struct Dressed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Bar {
     Nothing,
+    /// The button for choosing a picture.
+    Pictures,
     Colours(Tray),
     Question,
 }
@@ -335,12 +345,15 @@ impl Editor {
 
     fn bar(&self) -> Bar {
         // A colour would change nothing that people can see.
-        let is_colourless = matches!(self.editing.tool(), Tool::Cover | Tool::Crop)
-            && self.editing.picked() != Picked::Backdrop;
-        match (self.is_asking, is_colourless) {
-            (true, _) => Bar::Question,
-            (false, true) => Bar::Nothing,
-            (false, false) => Bar::Colours(self.tray()),
+        let is_colourless = matches!(
+            self.editing.tool(),
+            Tool::Picture | Tool::Cover | Tool::Crop
+        ) && self.editing.picked() != Picked::Backdrop;
+        match self.editing.tool() {
+            _ if self.is_asking => Bar::Question,
+            Tool::Picture if is_colourless => Bar::Pictures,
+            _ if is_colourless => Bar::Nothing,
+            _ => Bar::Colours(self.tray()),
         }
     }
 
@@ -416,7 +429,12 @@ impl Editor {
                 if tool == Tool::Icon && self.choices().icon.is_none() {
                     self.open_icons();
                 }
+                // The tool has nothing to take hold of before that.
+                if tool == Tool::Picture && !self.has_pictures() {
+                    return Some(Want::Browse);
+                }
             }
+            EditorCommand::Browse => return Some(Want::Browse),
             EditorCommand::Backdrop => {
                 if self.editing.toggle_backdrop().is_err() {
                     return Some(Want::TooLarge);
@@ -457,6 +475,31 @@ impl Editor {
             }
         }
         None
+    }
+
+    fn has_pictures(&self) -> bool {
+        self.document().placed().next().is_some()
+    }
+
+    /// No picture that is put on this one needs to be larger.
+    pub fn picture_size(&self) -> PxSize {
+        self.document().picture().size()
+    }
+
+    /// Puts a picture that people chose on this one. Answers what to say if there is no room for it.
+    pub fn place(&mut self, picture: Picture, studio: &Studio) -> Option<Want> {
+        if let Some(full) = self.finish_writing(studio) {
+            return Some(full);
+        }
+        self.popup = None;
+        self.under = None;
+        // People went on working, so they no longer want to leave.
+        self.is_asking = false;
+        match self.editing.place(picture) {
+            Ok(()) => None,
+            Err(DocumentError::TooManyPixels) => Some(Want::TooManyPictures),
+            Err(_) => Some(Want::TooMany),
+        }
     }
 
     fn open_fonts(&mut self, studio: &Studio) {
@@ -759,6 +802,7 @@ impl Editor {
         let at = self.scale.point_dip(at);
         match self.bar() {
             Bar::Nothing => false,
+            Bar::Pictures => self.plan.browse_bar().contains(at),
             Bar::Colours(tray) => self.plan.bar(tray).contains(at),
             Bar::Question => self.plan.question().contains(at),
         }
@@ -770,7 +814,7 @@ impl Editor {
             // People often begin a crop far outside, to get all of one side.
             Tool::Crop => return true,
             // Something would appear where nobody pointed.
-            Tool::Text | Tool::Step | Tool::Icon => 0,
+            Tool::Text | Tool::Step | Tool::Icon | Tool::Picture => 0,
             _ => self.scale.px(BESIDE),
         };
         self.fit().image().grow(beside).contains(at)
@@ -962,6 +1006,7 @@ const TOOL_KEYS: [(u16, EditorCommand); plan::TOOLS] = [
     (0x54, EditorCommand::Tool(Tool::Text)),
     (0x4E, EditorCommand::Tool(Tool::Step)),
     (0x45, EditorCommand::Tool(Tool::Icon)),
+    (0x49, EditorCommand::Tool(Tool::Picture)),
     (0x42, EditorCommand::Tool(Tool::Cover)),
     (C, EditorCommand::Tool(Tool::Crop)),
     (0x47, EditorCommand::Backdrop),

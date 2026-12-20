@@ -40,10 +40,10 @@ impl Dice {
     }
 
     /// Half of them are covers, long and flat like a line of text.
-    fn shape(&mut self) -> Option<Shape> {
+    fn shape(&mut self, placed: &Picture) -> Option<Shape> {
         let (from, to, colour) = (self.spot(), self.spot(), self.colour());
         let stroke = || Stroke::new(&[from, to]);
-        Some(match self.below(11) {
+        Some(match self.below(12) {
             0 => Shape::Pen {
                 stroke: stroke()?,
                 colour,
@@ -75,6 +75,10 @@ impl Dice {
                 colour,
                 icon: Icon::Info,
             },
+            6 => Shape::Picture {
+                rect: PicRect::between(from, from.offset(to.x / 4.0 + 8.0, to.y / 4.0 + 8.0)),
+                picture: placed.clone(),
+            },
             _ => {
                 let (w, h) = (self.between(-90.0, 90.0), self.between(-20.0, 20.0));
                 let rect = PicRect::between(from, from.offset(w, h));
@@ -85,11 +89,12 @@ impl Dice {
 
     /// Marks above and below covers, covers that were moved and pulled, and all of it cropped or on a
     /// backdrop.
-    fn document(&mut self, picture: &Picture) -> Document {
+    fn document(&mut self, picture: &Picture, placed: &Picture) -> Document {
         let density = [1.0, 1.25, 1.5, 2.0, 3.0][self.below(5) as usize];
         let mut document = Document::new(picture.clone()).at_density(density);
         for _ in 0..self.below(9) + 1 {
-            let Some((next, id)) = self.shape().and_then(|s| document.with_mark(s).ok()) else {
+            let Some((next, id)) = self.shape(placed).and_then(|s| document.with_mark(s).ok())
+            else {
                 continue;
             };
             document = next;
@@ -135,10 +140,13 @@ fn no_document_lets_a_covered_pixel_out() {
     let opposite = colours.iter().map(|c| c ^ 0x00FF_FFFF).collect();
     let picture = Picture::new(SIZE, colours).unwrap();
     let opposite = Picture::new(SIZE, opposite).unwrap();
+    // Half of what is put on them can be seen through.
+    let shade = |i: i32| if i % 2 == 0 { 0xFF40_8020 } else { 0x8040_2010 };
+    let placed = Picture::new(PxSize::new(40, 30), (0..1200).map(shade).collect()).unwrap();
     let mut dice = Dice(0x1234_5678_9ABC_DEF1);
     let (mut hidden, mut seen) = (0, 0);
     for round in 0..150 {
-        let document = dice.document(&picture);
+        let document = dice.document(&picture, &placed);
         let out = sheet::finished(&studio, &document).unwrap();
         let other = sheet::finished(&studio, &repeated(&document, &opposite)).unwrap();
         let (crop, pad, covers) = (document.crop(), document.padding(), covers(&document));

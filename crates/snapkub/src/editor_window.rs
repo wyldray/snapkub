@@ -112,6 +112,21 @@ impl EditorWindow {
         self.panel.view.finished(&*self.kit.studio()?)
     }
 
+    /// How large the picture is that people are working on.
+    pub fn picture_size(&self) -> PxSize {
+        self.panel.view.picture_size()
+    }
+
+    /// Puts a picture from a file on this one. Answers what did not work.
+    pub fn place(&mut self, picture: Picture) -> Option<Want> {
+        let studio = self.kit.studio().ok()?;
+        let was_asking = self.is_asking();
+        let want = self.panel.view.place(picture, &studio);
+        self.show(was_asking);
+        self.raise();
+        want
+    }
+
     pub fn close(&mut self) {
         self.panel.close();
     }

@@ -8,6 +8,7 @@ use super::geom::PicPoint;
 use super::geom::PicRect;
 use super::icon::Icon;
 use super::stroke::Stroke;
+use crate::picture::Picture;
 use crate::typing::{is_unseen, is_unwanted};
 
 /// The pen, 4 px wide as the design draws it.
@@ -78,6 +79,11 @@ pub enum Shape {
         rect: PicRect,
         colour: Swatch,
         icon: Icon,
+    },
+    /// Another picture, whose colours are `Picture::weakened`.
+    Picture {
+        rect: PicRect,
+        picture: Picture,
     },
     /// `at` is where the first line's baseline starts, as the design places it.
     Text {

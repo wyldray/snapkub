@@ -6,6 +6,7 @@ use application::pictures::{Pictures, Taken};
 use domain::{document::Choices, geometry::PxRect, picture::Picture};
 use platform::{
     event_loop::Next,
+    open::Opener,
     preferences::{Preferences, double_click_time},
     reading::Reader,
     save::{Answer, Saver},
@@ -52,6 +53,7 @@ pub struct Bench {
     kit: Kit,
     pictures: Pictures,
     saver: Saver,
+    opener: Opener,
     /// What the file dialog is open for is still on the card.
     saving_card: bool,
     /// When people last pressed the card's button for that.
@@ -76,7 +78,7 @@ const MEND_EVERY: Duration = Duration::from_secs(2);
 const TRY_FOR: Duration = Duration::from_secs(8);
 
 impl Bench {
-    pub fn new(pictures: Pictures, saver: Saver, reader: Reader, kit: Kit) -> Self {
+    pub fn new(pictures: Pictures, saver: Saver, opener: Opener, reader: Reader, kit: Kit) -> Self {
         Self {
             flight: None,
             card: None,
@@ -88,6 +90,7 @@ impl Bench {
             kit,
             pictures,
             saver,
+            opener,
             saving_card: false,
             asked_at: None,
             behind: None,
@@ -379,6 +382,7 @@ impl Bench {
             pins: &mut self.pins,
             set: &mut self.set,
             saver: &mut self.saver,
+            opener: &mut self.opener,
             texts: &mut self.texts,
             asks: &mut self.asks,
         };

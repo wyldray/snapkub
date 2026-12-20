@@ -551,6 +551,77 @@ fn follow_a_drag(desk: &mut Desk, face: &mut Face, stops: &[(i32, i32)]) {
     face.draw(&desk.studio, &desk.editor, touch).unwrap();
 }
 
+/// Stripes, so that a picture in the wrong place shows.
+fn striped(w: i32, h: i32) -> Picture {
+    let colour = |i| {
+        if i / 7 % 2 == 0 {
+            0xFF20_A040
+        } else {
+            0xFFC0_2080
+        }
+    };
+    Picture::new(PxSize::new(w, h), (0..w * h).map(colour).collect()).unwrap()
+}
+
+#[test]
+fn a_placed_picture_moves_and_grows_without_leaving_a_trace() {
+    let mut desk = Desk::with(Home::Clipboard, PxSize::new(3_000, 2_000));
+    let scale = Scale::from_dpi(DPI);
+    let mut face = Face::new(&desk.studio, &desk.editor, Theme::LIGHT, scale, &[]).unwrap();
+    assert_eq!(desk.editor.place(striped(900, 600), &desk.studio), None);
+    let sheet = desk.editor.sheet_place();
+    let (x, y) = (sheet.w / 2, sheet.h / 2);
+    let there = [(x, y), (x + 13, y - 7), (x + 60, y + 41), (x - 80, y + 5)];
+    follow_a_drag(&mut desk, &mut face, &there);
+    let rect = desk.editor.document().marks()[0].shape.extent();
+    let fit = desk.editor.fit();
+    let corner = fit.to_screen(PicPoint::new(rect.right, rect.bottom));
+    let corner = (corner.x as i32 - sheet.x, corner.y as i32 - sheet.y);
+    let there = [(0, 0), (9, 4), (31, 30), (-50, -20)].map(|(x, y)| (corner.0 + x, corner.1 + y));
+    follow_a_drag(&mut desk, &mut face, &there);
+    let now = desk.editor.document().marks()[0].shape.extent();
+    assert_ne!(now.width(), rect.width());
+    assert!((now.width() / now.height() - 1.5).abs() < 0.01);
+}
+
+#[test]
+fn the_tool_for_pictures_asks_for_the_first_one_and_then_holds_them() {
+    let mut desk = Desk::new(Home::Clipboard);
+    assert_eq!(desk.key(0x49, false), Some(Want::Browse));
+    let names_now = |desk: &Desk| assert_named(&desk.editor, "pictures");
+    assert!(names(&names_now(&desk)).contains(&words::BROWSE[0]));
+    assert_eq!(desk.choose(EditorCommand::Browse), Some(Want::Browse));
+
+    // What was being typed is kept, and so is the question's answer: people went on.
+    desk.tool(Tool::Text);
+    desk.click((100, 100));
+    desk.write("abc");
+    assert_eq!(desk.editor.place(striped(60, 40), &desk.studio), None);
+    assert_eq!((desk.marks(), desk.texts()), (2, vec!["abc".to_owned()]));
+    assert_eq!(desk.editor.editing.tool(), Tool::Picture);
+    assert!(matches!(desk.editor.editing.picked(), Picked::Mark(_)));
+    assert!(names(&names_now(&desk)).contains(&words::BROWSE[1]));
+    desk.choose(EditorCommand::Close);
+    assert!(desk.editor.is_asking());
+    assert_eq!(desk.editor.place(striped(60, 40), &desk.studio), None);
+    assert!(!desk.editor.is_asking());
+
+    // From now on the button only takes the tool, and a click takes hold of a picture.
+    desk.tool(Tool::Pen);
+    desk.tool(Tool::Picture);
+    assert_eq!(desk.editor.editing.picked(), Picked::Nothing);
+    assert_eq!(
+        desk.editor.hint(),
+        [words::PICTURE[0], words::PICTURE_HOLDS]
+    );
+    desk.click((300, 200));
+    assert!(matches!(desk.editor.editing.picked(), Picked::Mark(_)));
+    // A click beside them does nothing.
+    let marks = desk.marks();
+    desk.click((20, 300));
+    assert_eq!(desk.marks(), marks);
+}
+
 #[test]
 fn drawing_only_what_changed_looks_like_drawing_everything() {
     let mut desk = Desk::new(Home::Clipboard);
@@ -673,7 +744,7 @@ fn every_tool_in_every_state_of_the_editor_has_names_for_all_that_is_shown() {
     fn drew(desk: &mut Desk, tool: Tool) {
         desk.tool(Tool::Arrow);
         desk.drag((50, 50), (200, 200));
-        desk.tool(tool);
+        desk.choose(EditorCommand::Tool(tool));
     }
     let states: [(&str, Setup); 9] = [
         ("fresh", |_, _| {}),
@@ -715,6 +786,7 @@ fn every_tool_in_every_state_of_the_editor_has_names_for_all_that_is_shown() {
         (Tool::Text, words::TEXT),
         (Tool::Step, words::STEP),
         (Tool::Icon, words::ICON),
+        (Tool::Picture, words::PICTURE),
         (Tool::Cover, words::COVER),
         (Tool::Crop, words::CROP),
     ];
@@ -729,7 +801,7 @@ fn every_tool_in_every_state_of_the_editor_has_names_for_all_that_is_shown() {
                 let mut desk = Desk::new(home);
                 // So that the icons do not open.
                 desk.choose(EditorCommand::Icon(Icon::Tick));
-                desk.tool(tool);
+                desk.choose(EditorCommand::Tool(tool));
                 setup(&mut desk, tool);
                 let label = format!("{home:?}, {tool:?}, {what}");
                 let scene = assert_named(&desk.editor, &label);
@@ -757,8 +829,11 @@ fn every_tool_in_every_state_of_the_editor_has_names_for_all_that_is_shown() {
                 };
                 assert_eq!(is(asked), is_asking, "{label}");
                 let colours = words::COLOURS.iter().filter(|c| is(c)).count();
-                let has_no_use = matches!(in_hand, Tool::Cover | Tool::Crop)
-                    && desk.editor.editing.picked() != Picked::Backdrop;
+                let is_on_marks = desk.editor.editing.picked() != Picked::Backdrop;
+                let chooses = in_hand == Tool::Picture && is_on_marks && !is_asking;
+                assert_eq!(is(words::BROWSE[0]), chooses, "{label}");
+                let has_no_use =
+                    matches!(in_hand, Tool::Picture | Tool::Cover | Tool::Crop) && is_on_marks;
                 let wanted = if is_asking || has_no_use { 0 } else { 6 };
                 assert_eq!(colours, wanted, "{label}");
                 if colours > 0 {

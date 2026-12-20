@@ -8,12 +8,15 @@ use std::{
 use application::edit::{Editing, Tool};
 use domain::{
     document::{Badge, Figure, Icon, Swatch},
-    geometry::{PxPoint, PxSize, Scale},
+    geometry::{DipPoint, DipRect, PxPoint, PxSize, Scale},
+    picture::Picture,
 };
+use platform::dib::Dib;
 use ui::{
     editor::{Done, Editor, EditorCommand as Command, Home},
     painter::Studio,
     panel::{Hand, Touch, View},
+    theme::Colour,
 };
 
 use crate::{report, shot};
@@ -96,6 +99,35 @@ impl<'a> Desk<'a> {
         self.drag(Tool::Text, colour, &[at]);
         self.editor.type_words(words, self.studio);
     }
+}
+
+/// A photo that people put on their picture.
+fn landscape(studio: &Studio, scale: Scale) -> Picture {
+    let (w, h) = (420.0, 280.0);
+    let mut dib = Dib::new(PxSize::new(scale.px(w), scale.px(h))).unwrap();
+    studio
+        .paint(&mut dib, scale, PxPoint::default(), |p| {
+            p.fill(DipRect::new(0.0, 0.0, w, h), 0.0, Colour::rgb(0x9FD3F0));
+            p.fill(
+                DipRect::new(300.0, 34.0, 60.0, 60.0),
+                30.0,
+                Colour::rgb(0xFFD75E),
+            );
+            let hill = |x: f32, y: f32, colour| {
+                let corners = [(x - 210.0, h), (x, y), (x + 210.0, h)];
+                let corners = corners.map(|(x, y)| DipPoint { x, y });
+                p.polygon(&corners, None, Colour::rgb(colour));
+            };
+            hill(130.0, 90.0, 0x6FA67A);
+            hill(290.0, 130.0, 0x4C8A63);
+            p.fill(
+                DipRect::new(0.0, 236.0, w, 44.0),
+                0.0,
+                Colour::rgb(0x2F6B4F),
+            );
+        })
+        .unwrap();
+    Picture::new(dib.size(), dib.argb().to_vec()).unwrap()
 }
 
 pub fn editors(studio: &Studio, dir: &Path) {
@@ -213,6 +245,33 @@ pub fn editors(studio: &Studio, dir: &Path) {
     for (name, dark) in [("editor-icon-grid", false), ("editor-icon-grid-dark", true)] {
         shot(studio, dir, name, &icons.editor, dark, 144, rest);
     }
+
+    let mut placed = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
+    placed.choose(Command::Tool(Tool::Picture));
+    shot(
+        studio,
+        dir,
+        "editor-no-picture",
+        &placed.editor,
+        false,
+        144,
+        rest,
+    );
+    let scale = placed.scale;
+    placed.editor.place(landscape(studio, scale), studio);
+    for (name, dark) in [("editor-picture", false), ("editor-picture-dark", true)] {
+        shot(studio, dir, name, &placed.editor, dark, 144, rest);
+    }
+    placed.choose(Command::Tool(Tool::Picture));
+    shot(
+        studio,
+        dir,
+        "editor-pictures",
+        &placed.editor,
+        false,
+        144,
+        rest,
+    );
 
     for (name, dark) in [("editor-fonts", false), ("editor-fonts-dark", true)] {
         shot(studio, dir, name, &desk.editor, dark, 144, rest);

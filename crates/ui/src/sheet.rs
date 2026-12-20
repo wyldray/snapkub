@@ -89,6 +89,7 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
             let (path, stroke) = (mark_icons::path(*icon), mark_icons::STROKE);
             p.icon(path, icons::VIEW, dip_rect(*rect), stroke, colour(*c));
         }
+        Shape::Picture { rect, picture } => p.picture(picture, dip_rect(*rect)),
         Shape::Text {
             at,
             text,
@@ -255,6 +256,8 @@ pub fn finished(studio: &Studio, document: &Document) -> Result<Picture, PortErr
         size,
     };
     mark_pieces(studio, document, &mut sheet, image)?;
+    // The window shows them at another size.
+    studio.forget_pictures();
     Ok(Picture::new(size, pixels)?)
 }
 
@@ -583,6 +586,57 @@ mod tests {
             }
             assert!(drawn > 100, "{shape:?} cannot be seen");
         }
+    }
+
+    #[test]
+    fn placed_pictures_are_sharp_and_stay_inside_the_bounds_that_are_repainted_for_them() {
+        let studio = Studio::new().unwrap();
+        let size = PxSize::new(1200, 60);
+        let blank = Picture::new(size, vec![0xFFFF_FFFF; 72_000]).unwrap();
+        let picture = noise(40, 30);
+        // Across the border of two pieces, on whole pixels and between them.
+        for (left, top) in [(1000.0, 10.0), (1003.4, 12.6), (1000.5, 10.5)] {
+            let rect = PicRect::new(left, top, left + 40.0, top + 30.0);
+            let picture = picture.clone();
+            let shape = Shape::Picture { rect, picture };
+            let bounds = shape.outer_bounds(1.0).pixels();
+            let document = with(&Document::new(blank.clone()), shape);
+            let out = finished(&studio, &document).unwrap();
+            let Shape::Picture { picture, .. } = &document.marks().last().unwrap().shape else {
+                unreachable!()
+            };
+            let whole = |v: f32| (v + 0.5).floor() as i32;
+            let start = PxPoint::new(whole(left), whole(top));
+            let place = PxRect::new(start.x, start.y, 40, 30);
+            for y in 0..size.h {
+                for x in 0..size.w {
+                    let at = PxPoint::new(x, y);
+                    let pixel = out.pixel(at).unwrap();
+                    if place.contains(at) {
+                        let inside = PxPoint::new(x - place.x, y - place.y);
+                        assert_eq!(Some(pixel), picture.pixel(inside), "{at:?} {rect:?}");
+                    } else {
+                        assert_eq!(pixel, 0xFFFF_FFFF, "{at:?} {rect:?}");
+                    }
+                    assert!(pixel == 0xFFFF_FFFF || bounds.contains(at), "{at:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_see_through_in_a_placed_picture_lets_the_rest_show() {
+        let studio = Studio::new().unwrap();
+        let blue = Picture::new(PxSize::new(20, 20), vec![0xFF00_00FF; 400]).unwrap();
+        let half_red = Picture::new(PxSize::new(10, 10), vec![0x80FF_0000; 100]).unwrap();
+        let shape = Shape::Picture {
+            rect: PicRect::new(5.0, 5.0, 15.0, 15.0),
+            picture: half_red.weakened().unwrap(),
+        };
+        let out = finished(&studio, &with(&Document::new(blue), shape)).unwrap();
+        let [b, g, r, a] = out.pixel(PxPoint::new(9, 9)).unwrap().to_le_bytes();
+        assert!(r.abs_diff(128) < 3 && b.abs_diff(127) < 3, "{r} {b}");
+        assert_eq!((g, a), (0, 255));
     }
 
     #[test]

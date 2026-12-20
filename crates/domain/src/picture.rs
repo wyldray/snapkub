@@ -1,6 +1,6 @@
 //! A picture is a block of opaque-by-convention BGRA pixels that many places can share for free.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::geometry::{PxPoint, PxRect, PxSize};
 
@@ -41,6 +41,12 @@ impl Pixels for Owned {
     }
 }
 
+fn weaker(pixel: u32) -> u32 {
+    let [b, g, r, a] = pixel.to_le_bytes();
+    let share = |v: u8| ((u32::from(v) * u32::from(a) + 127) / 255) as u8;
+    u32::from_le_bytes([share(b), share(g), share(r), a])
+}
+
 /// Checks a size before anyone reserves memory for it.
 pub fn checked_area(size: PxSize) -> Result<usize, PictureError> {
     let area = size.area().ok_or(PictureError::Empty)?;
@@ -67,6 +73,22 @@ impl Picture {
         self.0.size()
     }
 
+    pub fn trace(&self) -> Trace {
+        Trace(Arc::downgrade(&self.0))
+    }
+
+    /// With the colours of pixels that can be seen through made weaker by as much, as drawing needs it.
+    /// Files hold them at full strength. Most pictures have no such pixels and stay as they are.
+    pub fn weakened(self) -> Result<Self, PictureError> {
+        if self.argb().iter().all(|p| p >> 24 == 0xFF) {
+            return Ok(self);
+        }
+        Self::new(
+            self.size(),
+            self.argb().iter().map(|p| weaker(*p)).collect(),
+        )
+    }
+
     pub fn argb(&self) -> &[u32] {
         self.0.argb()
     }
@@ -83,6 +105,31 @@ impl Picture {
     pub fn pixel(&self, p: PxPoint) -> Option<u32> {
         let x = usize::try_from(p.x).ok()?;
         self.row(p.y).get(x).copied()
+    }
+}
+
+/// Two pictures are the same when they share their pixels. Looking at every pixel would take far too long
+/// for what is asked so often.
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(Arc::as_ptr(&self.0), Arc::as_ptr(&other.0))
+    }
+}
+
+impl Eq for Picture {}
+
+/// Knows a picture again, but does not keep its pixels in memory.
+#[derive(Clone)]
+pub struct Trace(Weak<dyn Pixels>);
+
+impl Trace {
+    pub fn is_of(&self, picture: &Picture) -> bool {
+        std::ptr::addr_eq(self.0.as_ptr(), Arc::as_ptr(&picture.0))
+    }
+
+    /// Nobody has the picture any more.
+    pub fn is_cold(&self) -> bool {
+        self.0.strong_count() == 0
     }
 }
 
@@ -121,6 +168,29 @@ mod tests {
 
     fn flat(w: i32, h: i32, colour: u32) -> Picture {
         Picture::new(PxSize::new(w, h), vec![colour; (w * h) as usize]).unwrap()
+    }
+
+    #[test]
+    fn a_picture_is_known_again_by_its_pixels_in_memory_and_not_kept_by_that() {
+        let size = PxSize::new(2, 1);
+        let picture = Picture::new(size, vec![1, 2]).unwrap();
+        let alike = Picture::new(size, vec![1, 2]).unwrap();
+        assert!(picture == picture.clone() && picture != alike);
+        let trace = picture.trace();
+        assert!(trace.is_of(&picture) && !trace.is_of(&alike));
+        assert!(!trace.is_cold());
+        drop(picture);
+        assert!(trace.is_cold());
+    }
+
+    #[test]
+    fn colours_are_weakened_only_where_they_can_be_seen_through() {
+        let size = PxSize::new(3, 1);
+        let solid = Picture::new(size, vec![0xFF12_3456; 3]).unwrap();
+        assert_eq!(solid.clone().weakened().unwrap(), solid);
+        let mixed = Picture::new(size, vec![0xFF12_3456, 0x80FF_8000, 0x00FF_FFFF]).unwrap();
+        let weak = mixed.weakened().unwrap();
+        assert_eq!(weak.argb(), [0xFF12_3456, 0x8080_4000, 0]);
     }
 
     #[test]

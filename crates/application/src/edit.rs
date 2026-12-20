@@ -22,6 +22,8 @@ pub enum Tool {
     Text,
     Step,
     Icon,
+    /// Holds the pictures that were put on this one. New ones come from files.
+    Picture,
     Cover,
     Crop,
 }
@@ -273,6 +275,18 @@ impl Editing {
         self.change_picked(|now, id| now.with_icon(id, icon));
     }
 
+    /// Puts a picture in the middle, ready to be moved. Fails when there is no room for more marks or
+    /// for more pictures.
+    pub fn place(&mut self, picture: Picture) -> Result<(), DocumentError> {
+        self.let_go();
+        let now = self.document();
+        let (next, mark) = now.with_mark(now.picture_in_the_middle(picture.weakened()?))?;
+        self.history.commit(next);
+        self.tool = Tool::Picture;
+        self.picked = Picked::Mark(mark);
+        Ok(())
+    }
+
     /// Does nothing to marks that cannot be changed like this.
     fn change_picked(
         &mut self,
@@ -322,6 +336,7 @@ impl Editing {
                 | (Tool::Text, Shape::Text { .. })
                 | (Tool::Step, Shape::Step { .. })
                 | (Tool::Icon, Shape::Icon { .. })
+                | (Tool::Picture, Shape::Picture { .. })
                 | (Tool::Cover, Shape::Cover { .. })
         )
     }
@@ -365,6 +380,7 @@ impl Editing {
         self.picked = Picked::Nothing;
         match self.tool {
             Tool::Text => return Some(Spot { at, mark: None }),
+            Tool::Picture => {}
             Tool::Step | Tool::Icon => {
                 self.history.begin_drag();
                 let before = self.document().clone();
@@ -643,7 +659,7 @@ fn drawn(
         Tool::Cover => Shape::Cover {
             rect: PicRect::between(from, to),
         },
-        Tool::Pen | Tool::Text | Tool::Crop => return None,
+        Tool::Pen | Tool::Text | Tool::Picture | Tool::Crop => return None,
     })
 }
 
@@ -1159,6 +1175,33 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_picture_lands_in_the_middle_in_the_hand_of_its_own_tool() {
+        let mut e = editing();
+        e.take(Tool::Pen);
+        let placed = Picture::new(PxSize::new(1000, 500), vec![0x8000_0000; 500_000]).unwrap();
+        e.place(placed.clone()).unwrap();
+        assert_eq!((e.tool(), e.document().marks().len()), (Tool::Picture, 1));
+        let place = |e: &Editing| shapes(e)[0].extent();
+        // Half as wide as the picture below.
+        assert_eq!(place(&e), PicRect::new(100.0, 100.0, 300.0, 200.0));
+        assert!(matches!(e.picked(), Picked::Mark(_)));
+        drag(&mut e, pt(200.0, 150.0), pt(220.0, 140.0));
+        assert_eq!(place(&e), PicRect::new(120.0, 90.0, 320.0, 190.0));
+        drag(&mut e, pt(320.0, 190.0), pt(220.0, 190.0));
+        assert_eq!(place(&e), PicRect::new(120.0, 90.0, 320.0, 190.0));
+        drag(&mut e, pt(320.0, 190.0), pt(220.0, 140.0));
+        assert_eq!(place(&e), PicRect::new(120.0, 90.0, 220.0, 140.0));
+        // A press beside it draws nothing. Other tools work on top of it.
+        drag(&mut e, pt(350.0, 250.0), pt(390.0, 290.0));
+        assert_eq!(e.document().marks().len(), 1);
+        e.take(Tool::Figure);
+        drag(&mut e, pt(130.0, 100.0), pt(160.0, 130.0));
+        assert_eq!(e.document().marks().len(), 2);
+        assert!(e.undo() && e.undo() && e.undo() && e.undo());
+        assert!(!e.is_dirty());
     }
 
     /// The number, its badge and where its tip is.

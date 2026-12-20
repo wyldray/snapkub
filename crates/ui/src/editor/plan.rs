@@ -17,12 +17,12 @@ const SAVE: f32 = 116.0;
 const MAIN: f32 = 150.0;
 const TOOLS_TOP: f32 = HEADER + 22.0;
 const TOOLS_PAD: f32 = 5.0;
-const TOOLS_GAP: f32 = 2.0;
+const TOOLS_GAP: f32 = 1.0;
 /// Tools that draw are apart from those that take away or add around.
-const TOOLS_BREAK: f32 = 12.0;
-pub const TOOLS: usize = 10;
+const TOOLS_BREAK: f32 = 10.0;
+pub const TOOLS: usize = 11;
 /// This many come before the break.
-const TOOLS_DRAWING: usize = 7;
+const TOOLS_DRAWING: usize = 8;
 /// The tools take this much of the window's left side.
 const SIDE: f32 = EDGE + BUTTON + 2.0 * TOOLS_PAD;
 /// Around the picture, for its shadow and for drags that begin beside it.
@@ -37,6 +37,8 @@ const TRAY_AFTER: f32 = 6.0;
 const MEASURE: f32 = 116.0;
 /// Between the bar and what opens above it.
 const ABOVE_BAR: f32 = 8.0;
+/// Holds only the button for choosing a picture.
+const BROWSE: DipSize = DipSize { w: 218.0, h: 54.0 };
 const QUESTION: DipSize = DipSize { w: 580.0, h: 68.0 };
 const LOSE: f32 = 88.0;
 const KEEP: f32 = 152.0;
@@ -245,6 +247,14 @@ impl Plan {
         let h = size.h.min(bottom - HEADER - ABOVE_BAR);
         let x = self.tray(tray).x.min(self.canvas().right() - EDGE - size.w);
         DipRect::new(x, bottom - h, size.w, h)
+    }
+
+    pub fn browse_bar(&self) -> DipRect {
+        self.below(BROWSE, EDGE)
+    }
+
+    pub fn browse(&self) -> DipRect {
+        self.browse_bar().inset((BROWSE.h - BUTTON) / 2.0)
     }
 
     pub fn question(&self) -> DipRect {

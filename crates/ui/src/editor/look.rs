@@ -48,6 +48,7 @@ const FAINT: f32 = 0.4;
 const ICON: f32 = 22.0;
 const TOOL_ICON: f32 = 24.0;
 const SWATCH: f32 = 28.0;
+const HOLDS_PICTURES: EditorCommand = EditorCommand::Tool(Tool::Picture);
 /// The sign that a button opens something.
 const OPENS: f32 = 16.0;
 pub(super) const GRIP: f32 = 10.0;
@@ -75,6 +76,7 @@ const TOOL_BUTTONS: [(EditorCommand, [&str; 2], &str); plan::TOOLS] = [
     (EditorCommand::Tool(Tool::Text), words::TEXT, icons::TEXT),
     (EditorCommand::Tool(Tool::Step), words::STEP, icons::STEP),
     (EditorCommand::Tool(Tool::Icon), words::ICON, icons::SMILE),
+    (HOLDS_PICTURES, words::PICTURE, icons::PICTURE),
     (EditorCommand::Tool(Tool::Cover), words::COVER, icons::COVER),
     (EditorCommand::Tool(Tool::Crop), words::CROP, icons::CROP),
     (EditorCommand::Backdrop, words::BACKDROP, icons::BACKDROP),
@@ -100,6 +102,9 @@ impl View for Editor {
         }));
         match self.bar() {
             Bar::Nothing => {}
+            Bar::Pictures => {
+                all.push(Control::plain(EditorCommand::Browse, self.plan.browse()));
+            }
             Bar::Colours(tray) => {
                 let names = Swatch::ALL.into_iter().zip(words::COLOURS).enumerate();
                 all.extend(names.map(|(i, (colour, name))| {
@@ -186,6 +191,7 @@ impl View for Editor {
         }
         let below = match self.bar() {
             Bar::Nothing => None,
+            Bar::Pictures => Some(self.plan.browse_bar()),
             Bar::Colours(tray) => Some(self.plan.bar(tray)),
             Bar::Question => Some(self.plan.question()),
         };
@@ -286,6 +292,9 @@ impl View for Editor {
                 p.shape(icons::HALF, icons::VIEW, r, ink);
                 p.icon(icons::FIGURE, icons::VIEW, r, icons::STROKE, ink);
             }
+            EditorCommand::Browse => {
+                labelled(p, c.place, icons::FOLDER, self.browse_words(), save, ink);
+            }
             EditorCommand::Icon(icon) => {
                 let r = centred(c.place, 28.0);
                 let is_on = self.choices().icon == Some(icon);
@@ -374,6 +383,7 @@ impl View for Editor {
             EditorCommand::Filled => {
                 Spoken::new(words::FILLED).role(Role::Switch(self.choices().is_filled))
             }
+            EditorCommand::Browse => Spoken::new(self.browse_words()),
             EditorCommand::Icon(icon) => {
                 let said = Spoken::new(icon_name(icon));
                 said.role(Role::Choice(self.choices().icon == Some(icon)))
@@ -527,6 +537,11 @@ impl Editor {
         let place = self.plan.measure(self.tray())?;
         let is_free = !self.is_asking || place.x >= self.plan.question().right();
         is_free.then_some(place)
+    }
+
+    fn browse_words(&self) -> &'static str {
+        let [first, more] = words::BROWSE;
+        if self.has_pictures() { more } else { first }
     }
 
     /// The font for the next words.
@@ -731,7 +746,7 @@ impl Editor {
     }
 
     /// The name of the tool in the hand and what to do with it.
-    fn hint(&self) -> [&'static str; 2] {
+    pub(super) fn hint(&self) -> [&'static str; 2] {
         let tool = EditorCommand::Tool(self.editing.tool());
         let wanted = match self.editing.picked() {
             Picked::Backdrop => EditorCommand::Backdrop,
@@ -744,6 +759,9 @@ impl Editor {
             Picked::Mark(_) if self.points() => [name, words::PICKED_TIP],
             Picked::Mark(_) => [name, words::PICKED],
             Picked::Nothing if self.points() => [name, words::STEP_TIP],
+            Picked::Nothing if wanted == HOLDS_PICTURES && self.has_pictures() => {
+                [name, words::PICTURE_HOLDS]
+            }
             _ => [name, hint],
         }
     }

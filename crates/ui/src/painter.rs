@@ -11,7 +11,9 @@ use std::{
 use application::ports::PortError;
 use domain::{
     document::FontName,
-    geometry::{DipPoint, DipRect, PxPoint, PxRect, Scale},
+    geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
+    picture::{Picture, Trace},
+    scaling::{fit, scaled},
     typing,
 };
 use platform::dib::Dib;
@@ -21,19 +23,20 @@ use windows::{
         Graphics::{
             Direct2D::{
                 Common::{
-                    D2D_RECT_F, D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT,
-                    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
-                    D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
+                    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+                    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
                 },
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
-                D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
-                D2D1_DASH_STYLE_CUSTOM, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-                D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND,
-                D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
-                D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-                D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry,
-                ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+                D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
+                D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES,
+                D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap,
+                ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry, ID2D1PathGeometry,
+                ID2D1SolidColorBrush, ID2D1StrokeStyle,
             },
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -122,6 +125,15 @@ pub struct Studio {
     /// The fonts of this machine, once somebody needs one.
     installed: OnceCell<Option<IDWriteFontCollection1>>,
     formats: RefCell<Vec<(Type, IDWriteTextFormat)>>,
+    /// What was drawn last of every picture that somebody still has.
+    pictures: RefCell<Vec<Print>>,
+}
+
+/// A picture at the size at which it was drawn last.
+struct Print {
+    of: Trace,
+    size: PxSize,
+    bitmap: ID2D1Bitmap,
 }
 
 /// Keeps the drawing tools while they are in use. Windows that rest can do without them.
@@ -153,6 +165,13 @@ pub struct Painter<'a> {
     studio: &'a Studio,
 }
 
+const PIXELS: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT {
+    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+};
+/// Windows makes no bitmaps much longer than this. Anything longer is drawn a little softer.
+const LONGEST_PRINT: i32 = 8_192;
+
 fn failed(what: &'static str) -> impl Fn(Error) -> PortError {
     move |e| PortError::System {
         what,
@@ -168,10 +187,7 @@ impl Studio {
     fn open() -> windows::core::Result<Self> {
         let properties = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
+            pixelFormat: PIXELS,
             ..Default::default()
         };
         let round = D2D1_STROKE_STYLE_PROPERTIES {
@@ -206,8 +222,53 @@ impl Studio {
                 fonts,
                 installed: OnceCell::new(),
                 formats: RefCell::default(),
+                pictures: RefCell::default(),
             })
         }
+    }
+
+    /// Frees what is kept of pictures to draw them again quickly.
+    pub fn forget_pictures(&self) {
+        self.pictures.take();
+    }
+
+    /// The picture at this size, made anew only if it was drawn at another one before.
+    fn print(&self, picture: &Picture, size: PxSize) -> Option<ID2D1Bitmap> {
+        let mut pictures = self.pictures.borrow_mut();
+        let known = pictures.iter().position(|p| p.of.is_of(picture));
+        if let Some(known) = known.and_then(|i| pictures.get(i))
+            && known.size == size
+        {
+            return Some(known.bitmap.clone());
+        }
+        // Before the new one is made, so that they are not both in memory.
+        if let Some(i) = known {
+            pictures.swap_remove(i);
+        }
+        let scaled = scaled(picture, size).ok()?;
+        let properties = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: PIXELS,
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let (width, height) = (size.w as u32, size.h as u32);
+        // SAFETY: `scaled` has `height` rows of `width` pixels with four bytes each, and Windows copies
+        // them.
+        let bitmap = unsafe {
+            self.target.CreateBitmap(
+                D2D_SIZE_U { width, height },
+                Some(scaled.argb().as_ptr().cast()),
+                4 * width,
+                &properties,
+            )
+        };
+        let bitmap = bitmap.ok()?;
+        pictures.push(Print {
+            of: picture.trace(),
+            size,
+            bitmap: bitmap.clone(),
+        });
+        Some(bitmap)
     }
 
     /// Draws on `dib` with the design's zero point at `origin`.
@@ -240,6 +301,7 @@ impl Studio {
             bottom: part.bottom(),
         };
         let dpi = 96.0 * scale.factor();
+        self.pictures.borrow_mut().retain(|p| !p.of.is_cold());
         // SAFETY: the bitmap outlives the drawing, which ends before this returns.
         let drawn = unsafe {
             self.target
@@ -617,6 +679,44 @@ impl Painter<'_> {
                     .target
                     .DrawRectangle(&area(r), &b, width, &style);
             }
+        }
+    }
+
+    /// A picture that fills `r`, with the colours of `Picture::weakened`. It lies on whole pixels of the
+    /// bitmap, so that it is as sharp as it can be.
+    pub fn picture(&self, picture: &Picture, r: DipRect) {
+        let target = &self.studio.target;
+        let (mut to, mut dpi) = (Matrix3x2::default(), (0.0, 0.0));
+        // SAFETY: ordinary COM calls on live objects. Everything pointed at outlives its call.
+        unsafe {
+            target.GetTransform(&mut to);
+            target.GetDpi(&mut dpi.0, &mut dpi.1);
+        }
+        let unit = dpi.0 / 96.0;
+        let zoom = to.m11 * unit;
+        if zoom <= 0.0 || !zoom.is_finite() {
+            return;
+        }
+        let side = |v: f32| ((v * zoom).round() as i32).max(1);
+        let size = PxSize::new(side(r.w), side(r.h));
+        let room = PxSize::new(LONGEST_PRINT, LONGEST_PRINT);
+        let Some(bitmap) = self.studio.print(picture, fit(size, room)) else {
+            return;
+        };
+        // Halves always go the same way, or the pieces of a finished picture would not meet.
+        let whole = |v: f32| (v + 0.5).floor();
+        let start = |v: f32, moved: f32| whole((v * to.m11 + moved) * unit) / unit - moved;
+        let (x, y) = (start(r.x, to.m31) / to.m11, start(r.y, to.m32) / to.m11);
+        let place = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + size.w as f32 / zoom,
+            bottom: y + size.h as f32 / zoom,
+        };
+        // SAFETY: as in `fill`.
+        unsafe {
+            let smooth = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+            target.DrawBitmap(&bitmap, Some(&place), 1.0, smooth, None);
         }
     }
 

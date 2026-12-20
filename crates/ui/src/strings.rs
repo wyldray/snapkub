@@ -157,6 +157,14 @@ pub mod editor {
     pub const ARROW: [&str; 2] = ["ลูกศร (A)", "ลากไปหาจุดที่อยากชี้"];
     pub const FIGURE: [&str; 2] = ["รูปทรง (R)", "ลากบนภาพเพื่อวาด"];
     pub const ICON: [&str; 2] = ["ไอคอน (E)", "คลิกเพื่อวาง ลากเพื่อกำหนดขนาด"];
+    pub const PICTURE: [&str; 2] = ["วางรูป (I)", "เลือกรูปจากเครื่องมาวางบนภาพนี้"];
+    /// What the tool does once there is a picture.
+    pub const PICTURE_HOLDS: &str = "คลิกรูปที่วางไว้เพื่อย้ายหรือปรับขนาด";
+    pub const BROWSE_TITLE: &str = "เลือกรูปที่จะวางบนภาพ";
+    /// What Windows calls the files that can be chosen.
+    pub const BROWSE_KINDS: &str = "รูปภาพ";
+    /// The first picture, and more of them.
+    pub const BROWSE: [&str; 2] = ["เลือกรูปจากเครื่อง", "เลือกรูปอีก"];
     pub const TEXT: [&str; 2] = ["ข้อความ (T)", "คลิกบนภาพแล้วพิมพ์ได้เลย"];
     pub const STEP: [&str; 2] = ["ตัวเลข (N)", "คลิกทีละจุด เลขเรียงต่อให้เอง"];
     pub const COVER: [&str; 2] = ["ปิดข้อมูลลับ (B)", "ลากทับส่วนที่ไม่อยากให้ใครเห็น"];
@@ -296,6 +304,11 @@ pub mod notice {
     pub const EDIT_FAILED: &str = "เปิดภาพนี้แก้ไขไม่ได้ ลองอีกครั้ง";
     pub const TOO_LARGE: &str = "ภาพนี้ใหญ่เกินกว่าจะใส่พื้นหลัง ลองครอปให้เล็กลงก่อน";
     pub const TOO_MANY_MARKS: &str = "ภาพนี้ใส่ครบ 500 ชิ้นแล้ว ลบบางชิ้นออกก่อน";
+    pub const TOO_MANY_PICTURES: &str = "วางรูปเพิ่มไม่ได้ เพราะรูปที่วางไว้รวมกันใหญ่เกินไป ลบบางรูปออกก่อน";
+    pub const BROWSE_OPEN: &str = "หน้าเลือกรูปยังเปิดอยู่ เลือกหรือปิดหน้านั้นก่อน";
+    pub const BROWSE_FAILED: &str = "เปิดหน้าเลือกรูปไม่ได้ ลองกดอีกครั้ง";
+    pub const PICTURE_UNREADABLE: &str = "เปิดรูปนี้ไม่ได้ ไฟล์อาจเสียหรือไม่ใช่รูปภาพ ลองเลือกรูปอื่น";
+    pub const PICTURE_TOO_LARGE: &str = "รูปนี้ใหญ่เกินไป เลือกรูปที่เล็กกว่านี้";
     pub const KEEP_FAILED: &str = "เก็บภาพที่แก้แล้วไม่ได้ ดูว่าที่ว่างในเครื่องเหลือพอไหม";
     pub const TOO_MANY_PINS: &str = "ปักครบ 20 ภาพแล้ว เลิกปักบางภาพก่อน";
     pub const PIN_FAILED: &str = "ปักภาพไม่ได้ ลองอีกครั้ง";

@@ -55,21 +55,33 @@ fn an_export_holds_one_picture_besides_the_original() {
         })
         .unwrap()
         .0;
+    // The largest that can be: as large as the picture itself, and made half as wide and high. While
+    // that is done, its rows are there at half their length and then once more at half their number.
+    let placed = Picture::new(size, vec![0xFF20_4060; area]).unwrap();
+    let rect_of_placed = PicRect::new(0.0, 0.0, 1920.0, 1080.0);
+    let with_picture = plain
+        .with_mark(Shape::Picture {
+            rect: rect_of_placed,
+            picture: placed,
+        })
+        .unwrap()
+        .0;
     let covered = framed.with_mark(Shape::Cover { rect }).unwrap().0;
     let cropped = covered.with_crop(Some(PxRect::new(1, 1, 3838, 2158)));
     let cropped = cropped.unwrap();
     let on_backdrop = cropped.with_background(Some(Swatch::Orange)).unwrap();
-    for (what, document) in [
-        ("a frame", framed),
-        ("a cover", covered),
-        ("a cover and a crop", cropped),
-        ("a cover, a crop and a backdrop", on_backdrop),
+    for (what, document, limit) in [
+        ("a frame", framed, 1.1),
+        ("a placed picture", with_picture, 1.85),
+        ("a cover", covered, 1.1),
+        ("a cover and a crop", cropped, 1.1),
+        ("a cover, a crop and a backdrop", on_backdrop, 1.1),
     ] {
         let before = NOW.load(SeqCst);
         MOST.store(before, SeqCst);
         let out = sheet::finished(&studio, &document).unwrap();
         let most = (MOST.load(SeqCst) - before) as f64;
         let pictures = most / size_of_val(out.argb()) as f64;
-        assert!(pictures < 1.1, "{what}: {pictures:.2} pictures");
+        assert!(pictures < limit, "{what}: {pictures:.2} pictures");
     }
 }

@@ -28,7 +28,7 @@ use platform::{
     event_loop,
     host::greet_running_copy,
     instance::{OnlyOne, make_no_crash_reports, trust_only_windows_libraries},
-    reading, save, shell,
+    open, reading, save, shell,
 };
 use ui::strings;
 
@@ -47,6 +47,15 @@ pub fn run(source: Arc<dyn ScreenSource>, name: &str) -> ExitCode {
         return save::run_dialog(save::Words {
             title: strings::APP,
             cannot_write: strings::notice::PLACE_FAILED,
+        });
+    }
+    if flag == open::FLAG {
+        return open::run_dialog(open::Words {
+            app: strings::APP,
+            title: strings::editor::BROWSE_TITLE,
+            pictures: strings::editor::BROWSE_KINDS,
+            cannot_read: strings::notice::PICTURE_UNREADABLE,
+            too_large: strings::notice::PICTURE_TOO_LARGE,
         });
     }
     if flag == reading::FLAG {

@@ -5,7 +5,12 @@ use std::{rc::Rc, time::Instant};
 
 use application::{pictures::Pictures, ports::PortError, shelf::Shelf};
 use domain::{document::Choices, geometry::PxRect, picture_set::PictureId};
-use platform::{event_loop::Next, preferences::Preferences, save::Saver};
+use platform::{
+    event_loop::Next,
+    open::{self, Opener},
+    preferences::Preferences,
+    save::Saver,
+};
 use ui::{
     editor::{Done, Home, Want},
     panel::Kit,
@@ -49,6 +54,7 @@ pub struct Around<'a> {
     pub pins: &'a mut Pins,
     pub set: &'a mut SetCorner,
     pub saver: &'a mut Saver,
+    pub opener: &'a mut Opener,
     pub texts: &'a mut Texts,
     pub asks: &'a mut Vec<Ask>,
 }
@@ -242,6 +248,7 @@ impl Easel {
         for want in wants.into_iter().flatten() {
             self.grant(want, around);
         }
+        self.hear_opener(around);
         let Some(work) = &mut self.work else {
             return Next::Wait;
         };
@@ -260,6 +267,8 @@ impl Easel {
         }
         let next = work.window.tick(now);
         if work.window.is_closed() {
+            // Nothing is left to put a picture on.
+            around.opener.call_off();
             let last = self.end(around.pins);
             // What people asked for meanwhile comes next.
             self.go_to_next(is_choosing, around);
@@ -267,6 +276,22 @@ impl Easel {
             return Next::Frame;
         }
         next
+    }
+
+    /// Takes the picture that people chose from their files.
+    fn hear_opener(&mut self, around: &mut Around) {
+        let picture = match around.opener.answer() {
+            Some(open::Answer::Chosen(picture)) => picture,
+            Some(open::Answer::Failed) => return tell(around.asks, notice::BROWSE_FAILED),
+            Some(open::Answer::Cancelled) | None => return,
+        };
+        let window = self.work.as_mut().map(|work| &mut work.window);
+        let Some(window) = window.filter(|w| !w.is_closing()) else {
+            return;
+        };
+        if let Some(want) = window.place(picture) {
+            self.grant(want, around);
+        }
     }
 
     fn grant(&mut self, want: Want, around: &mut Around) {
@@ -354,6 +379,12 @@ impl Work {
             }
             Want::TooLarge => return Err(notice::TOO_LARGE),
             Want::TooMany => return Err(notice::TOO_MANY_MARKS),
+            Want::TooManyPictures => return Err(notice::TOO_MANY_PICTURES),
+            Want::Browse if around.opener.is_asking() => return Err(notice::BROWSE_OPEN),
+            Want::Browse => {
+                let asked = around.opener.ask(self.window.picture_size());
+                asked.map_err(|_| notice::BROWSE_FAILED)?;
+            }
             // The window does this itself. Here is what it could not do.
             Want::CopyWords { .. } => return Err(notice::COPY_FAILED),
             Want::Read => self.read(around)?,

@@ -90,7 +90,7 @@ pub fn badge_circle(centre: PicPoint, density: f32) -> Circle {
 }
 
 impl Shape {
-    /// `None` for a cover, whose colour is not a choice.
+    /// `None` for a cover and for a picture, whose colours are not a choice.
     pub fn colour(&self) -> Option<Swatch> {
         match self {
             Self::Pen { colour, .. }
@@ -100,11 +100,11 @@ impl Shape {
             | Self::Icon { colour, .. }
             | Self::Text { colour, .. }
             | Self::Step { colour, .. } => Some(*colour),
-            Self::Cover { .. } => None,
+            Self::Picture { .. } | Self::Cover { .. } => None,
         }
     }
 
-    /// The same mark in another colour; `None` for a cover.
+    /// The same mark in another colour; `None` where that is not a choice.
     pub fn recoloured(&self, colour: Swatch) -> Option<Self> {
         let mut shape = self.clone();
         match &mut shape {
@@ -115,7 +115,7 @@ impl Shape {
             | Self::Icon { colour: c, .. }
             | Self::Text { colour: c, .. }
             | Self::Step { colour: c, .. } => *c = colour,
-            Self::Cover { .. } => return None,
+            Self::Picture { .. } | Self::Cover { .. } => return None,
         }
         Some(shape)
     }
@@ -128,6 +128,7 @@ impl Shape {
             Self::Figure { rect, .. }
             | Self::Highlighter { rect, .. }
             | Self::Icon { rect, .. }
+            | Self::Picture { rect, .. }
             | Self::Cover { rect } => *rect,
             Self::Text { at, .. } | Self::Step { at, .. } => PicRect::between(*at, *at),
         }
@@ -157,9 +158,10 @@ impl Shape {
                 };
                 PicRect::between(*at, *at).grow(reach * density + margin)
             }
-            Self::Highlighter { rect, .. } | Self::Icon { rect, .. } | Self::Cover { rect } => {
-                rect.grow(margin)
-            }
+            Self::Highlighter { rect, .. }
+            | Self::Icon { rect, .. }
+            | Self::Picture { rect, .. }
+            | Self::Cover { rect } => rect.grow(margin),
             Self::Pen { .. } | Self::Figure { .. } => {
                 self.extent().grow(self.half_width(density) + margin)
             }
@@ -210,9 +212,10 @@ impl Shape {
                 let reach = self.half_width(density) + tolerance;
                 figure.is_under(*rect, *is_filled, p, reach)
             }
-            Self::Highlighter { rect, .. } | Self::Icon { rect, .. } | Self::Cover { rect } => {
-                rect.grow(tolerance).contains(p)
-            }
+            Self::Highlighter { rect, .. }
+            | Self::Icon { rect, .. }
+            | Self::Picture { rect, .. }
+            | Self::Cover { rect } => rect.grow(tolerance).contains(p),
             Self::Step { at, badge, aim, .. } => {
                 let tip = badge.tip(*at, *aim, density);
                 let is_on_tail = tip.is_some_and(|tip| {
@@ -240,6 +243,7 @@ impl Shape {
             Self::Figure { rect, .. }
             | Self::Highlighter { rect, .. }
             | Self::Icon { rect, .. }
+            | Self::Picture { rect, .. }
             | Self::Cover { rect } => {
                 *rect = rect.moved(dx, dy);
             }
@@ -256,6 +260,7 @@ impl Shape {
             Self::Figure { .. } => FIGURE_WIDTH,
             Self::Highlighter { .. }
             | Self::Icon { .. }
+            | Self::Picture { .. }
             | Self::Text { .. }
             | Self::Step { .. }
             | Self::Cover { .. } => 0.0,

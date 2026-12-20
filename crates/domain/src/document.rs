@@ -39,7 +39,7 @@ pub use shape::{TEXT_LINE_HEIGHT, arrow_head, badge_circle};
 pub use stroke::{MAX_STROKE_POINTS, Stroke, StrokeBuilder};
 
 use crate::geometry::{PxRect, PxSize};
-use crate::picture::{Picture, PictureError, checked_area};
+use crate::picture::{MAX_PIXELS, Picture, PictureError, checked_area};
 use reshape::{snap_to_45, square_corner};
 
 /// A walkthrough rarely needs a few dozen marks. 500 keeps every undo step and every click test cheap.
@@ -47,6 +47,9 @@ pub const MAX_MARKS: usize = 500;
 
 /// The design throws away a crop smaller than this: it is a slip of the hand, not a crop.
 pub const MIN_CROP_SIDE: i32 = 16;
+
+/// All pictures that were put on this one, with those that only undo brings back.
+pub const MAX_PLACED_PIXELS: usize = MAX_PIXELS;
 
 /// A drag shorter than this is a slip too, so it makes no arrow, frame or cover.
 pub const MIN_DRAG: f32 = 2.0;
@@ -67,6 +70,8 @@ pub enum DocumentError {
     NotFinite,
     #[error("a picture holds at most {MAX_MARKS} marks")]
     TooManyMarks,
+    #[error("the pictures on a picture have at most {MAX_PLACED_PIXELS} pixels together")]
+    TooManyPixels,
     #[error("that is too small to be a mark")]
     TooSmall,
     #[error("a text mark needs some text")]
@@ -272,6 +277,34 @@ impl Document {
         }
     }
 
+    /// Another picture in the middle of the part that is kept. It leaves enough of what is below to see,
+    /// and is never larger than it is by itself.
+    pub fn picture_in_the_middle(&self, picture: Picture) -> Shape {
+        let crop = self.kept_area();
+        let size = picture.size();
+        let (w, h) = (size.w as f32, size.h as f32);
+        let times = (crop.width() / 2.0 / w)
+            .min(crop.height() / 2.0 / h)
+            .min(1.0);
+        // However thin it is, there is something to see and to take hold of.
+        let side = |v: f32| (v * times).max(MIN_DRAG);
+        let (w, h) = (side(w), side(h));
+        let left = ((crop.left + crop.right - w) / 2.0).round();
+        let top = ((crop.top + crop.bottom - h) / 2.0).round();
+        Shape::Picture {
+            rect: PicRect::new(left, top, left + w, top + h),
+            picture,
+        }
+    }
+
+    /// The pictures that were put on this one.
+    pub fn placed(&self) -> impl Iterator<Item = &Picture> {
+        self.marks.iter().filter_map(|mark| match &mark.shape {
+            Shape::Picture { picture, .. } => Some(picture),
+            _ => None,
+        })
+    }
+
     /// An icon as large as people drag it, or as usual while they have not gone far.
     pub fn icon_from_drag(
         &self,
@@ -356,6 +389,11 @@ impl Document {
             return Err(DocumentError::TooManyMarks);
         }
         let shape = self.fitted(shape)?;
+        if let Shape::Picture { picture, .. } = &shape
+            && pixels_of(self.placed().chain([picture])) > MAX_PLACED_PIXELS
+        {
+            return Err(DocumentError::TooManyPixels);
+        }
         let next_id = self
             .next_id
             .checked_add(1)
@@ -609,6 +647,10 @@ impl Document {
                 colour,
                 icon,
             },
+            Shape::Picture { rect, picture } => Shape::Picture {
+                rect: self.fitted_area(rect)?,
+                picture,
+            },
             Shape::Highlighter { rect, colour } => Shape::Highlighter {
                 rect: self.fitted_area(rect)?,
                 colour,
@@ -643,6 +685,18 @@ impl Document {
             },
         })
     }
+}
+
+/// How many pixels there are in memory for these pictures. One that is there twice counts once.
+fn pixels_of<'a>(pictures: impl Iterator<Item = &'a Picture>) -> usize {
+    let mut seen: Vec<&Picture> = Vec::new();
+    for picture in pictures {
+        if !seen.contains(&picture) {
+            seen.push(picture);
+        }
+    }
+    let areas = seen.iter().map(|picture| picture.argb().len());
+    areas.fold(0, usize::saturating_add)
 }
 
 fn whole(size: PxSize) -> PxRect {

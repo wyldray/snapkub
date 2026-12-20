@@ -25,10 +25,18 @@ pub enum Handle {
 
 impl Handle {
     fn is_corner(self) -> bool {
-        matches!(
-            self,
-            Self::TopLeft | Self::TopRight | Self::BottomRight | Self::BottomLeft
-        )
+        self.across(PicRect::default()).is_some()
+    }
+
+    /// The corner of a box that stays where it is while this one is dragged. `None` for a side.
+    fn across(self, r: PicRect) -> Option<PicPoint> {
+        match self {
+            Self::TopLeft => Some(PicPoint::new(r.right, r.bottom)),
+            Self::TopRight => Some(PicPoint::new(r.left, r.bottom)),
+            Self::BottomRight => Some(PicPoint::new(r.left, r.top)),
+            Self::BottomLeft => Some(PicPoint::new(r.right, r.top)),
+            _ => None,
+        }
     }
 }
 
@@ -66,15 +74,20 @@ pub(super) fn snap_to_45(fixed: PicPoint, moving: PicPoint, area: PicRect) -> Pi
 /// Where the dragged corner of a frame lands under Shift: a square with the longer side,
 /// shrunk if it would not fit on the picture.
 pub(super) fn square_corner(fixed: PicPoint, moving: PicPoint, area: PicRect) -> PicPoint {
+    alike_corner(fixed, moving, (1.0, 1.0), area)
+}
+
+/// Where the dragged corner lands when the box keeps the proportions of `sides`. The box follows the
+/// pointer along the side that is pulled further, and shrinks if it would not fit on the picture.
+fn alike_corner(fixed: PicPoint, moving: PicPoint, sides: (f32, f32), area: PicRect) -> PicPoint {
     let (dx, dy) = (moving.x - fixed.x, moving.y - fixed.y);
-    let (sx, sy) = (sign(dx), sign(dy));
-    let side = dx
-        .abs()
-        .max(dy.abs())
-        .min(room(fixed.x, sx, area.left, area.right))
-        .min(room(fixed.y, sy, area.top, area.bottom))
+    let (w, h) = (sign(dx) * sides.0, sign(dy) * sides.1);
+    let times = (dx / w)
+        .max(dy / h)
+        .min(room(fixed.x, w, area.left, area.right))
+        .min(room(fixed.y, h, area.top, area.bottom))
         .max(0.0);
-    PicPoint::new(fixed.x + sx * side, fixed.y + sy * side)
+    PicPoint::new(fixed.x + w * times, fixed.y + h * times)
 }
 
 /// How far one can go from `at` in direction `toward` (any size, only its sign matters) before leaving `low..high`.
@@ -101,8 +114,10 @@ impl Shape {
             | Self::Highlighter { .. }
             | Self::Figure { .. }
             | Self::Cover { .. } => box_handles(self.extent()).to_vec(),
-            // It stays square, so there is nothing to pull at its sides.
-            Self::Icon { rect, .. } => box_handles(*rect).into_iter().step_by(2).collect(),
+            // Their proportions stay, so there is nothing to pull at their sides.
+            Self::Icon { rect, .. } | Self::Picture { rect, .. } => {
+                box_handles(*rect).into_iter().step_by(2).collect()
+            }
             Self::Step { at, badge, aim, .. } => {
                 let tip = badge.tip(*at, *aim, density);
                 tip.map(|tip| (Handle::End, tip)).into_iter().collect()
@@ -133,6 +148,11 @@ impl Shape {
             }
             Self::Icon { rect, .. } if handle.is_corner() => {
                 *rect = dragged_box(*rect, handle, to, true, area)?;
+            }
+            Self::Picture { rect, .. } => {
+                let fixed = handle.across(*rect)?;
+                let sides = (rect.width(), rect.height());
+                *rect = PicRect::between(fixed, alike_corner(fixed, to, sides, area));
             }
             Self::Cover { rect } => *rect = dragged_box(*rect, handle, to, false, area)?,
             Self::Pen { stroke, .. } => {
@@ -186,37 +206,23 @@ fn dragged_box(
     square: bool,
     area: PicRect,
 ) -> Option<PicRect> {
-    let (fixed, moving, is_corner) = match handle {
-        Handle::TopLeft => (PicPoint::new(r.right, r.bottom), to, true),
-        Handle::TopRight => (PicPoint::new(r.left, r.bottom), to, true),
-        Handle::BottomRight => (PicPoint::new(r.left, r.top), to, true),
-        Handle::BottomLeft => (PicPoint::new(r.right, r.top), to, true),
+    if let Some(fixed) = handle.across(r) {
+        let moving = if square {
+            square_corner(fixed, to, area)
+        } else {
+            to
+        };
+        return Some(PicRect::between(fixed, moving));
+    }
+    let (fixed, moving) = match handle {
         Handle::Top => (
             PicPoint::new(r.right, r.bottom),
             PicPoint::new(r.left, to.y),
-            false,
         ),
-        Handle::Bottom => (
-            PicPoint::new(r.left, r.top),
-            PicPoint::new(r.right, to.y),
-            false,
-        ),
-        Handle::Left => (
-            PicPoint::new(r.right, r.top),
-            PicPoint::new(to.x, r.bottom),
-            false,
-        ),
-        Handle::Right => (
-            PicPoint::new(r.left, r.top),
-            PicPoint::new(to.x, r.bottom),
-            false,
-        ),
-        Handle::Start | Handle::End => return None,
-    };
-    let moving = if square && is_corner {
-        square_corner(fixed, moving, area)
-    } else {
-        moving
+        Handle::Bottom => (PicPoint::new(r.left, r.top), PicPoint::new(r.right, to.y)),
+        Handle::Left => (PicPoint::new(r.right, r.top), PicPoint::new(to.x, r.bottom)),
+        Handle::Right => (PicPoint::new(r.left, r.top), PicPoint::new(to.x, r.bottom)),
+        _ => return None,
     };
     Some(PicRect::between(fixed, moving))
 }
@@ -238,6 +244,8 @@ mod tests {
     use crate::document::icon::Icon;
     use crate::document::mark::Swatch;
     use crate::document::stroke::Stroke;
+    use crate::geometry::PxSize;
+    use crate::picture::Picture;
 
     const AREA: PicRect = PicRect::new(0.0, 0.0, 400.0, 300.0);
 
@@ -420,6 +428,28 @@ mod tests {
         assert_eq!(pulled.unwrap().extent(), wanted);
         let by_a_side = icon.reshaped(Handle::Right, pt(200.0, 130.0), false, AREA);
         assert!(by_a_side.is_none());
+    }
+
+    #[test]
+    fn a_picture_keeps_its_proportions_and_stays_on_the_other_one() {
+        let pixels = vec![0xFF00_0000; 8];
+        let placed = Shape::Picture {
+            rect: PicRect::new(100.0, 100.0, 200.0, 150.0),
+            picture: Picture::new(PxSize::new(4, 2), pixels).unwrap(),
+        };
+        assert_eq!(placed.handles(1.0).len(), 4);
+        let pulled = |handle, to| {
+            let next = placed.reshaped(handle, to, false, AREA);
+            next.map(|shape| shape.extent())
+        };
+        // The pointer went further down than across.
+        let larger = pulled(Handle::BottomRight, pt(220.0, 200.0));
+        assert_eq!(larger, Some(PicRect::new(100.0, 100.0, 300.0, 200.0)));
+        let smaller = pulled(Handle::TopLeft, pt(150.0, 130.0));
+        assert_eq!(smaller, Some(PicRect::new(150.0, 125.0, 200.0, 150.0)));
+        let most = pulled(Handle::BottomRight, pt(400.0, 300.0));
+        assert_eq!(most, Some(PicRect::new(100.0, 100.0, 400.0, 250.0)));
+        assert_eq!(pulled(Handle::Bottom, pt(150.0, 200.0)), None);
     }
 
     #[test]
