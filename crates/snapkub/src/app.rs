@@ -390,6 +390,8 @@ impl App {
 
     /// Ends the app, unless people would lose something. Then they are asked first.
     fn quit(&mut self) {
+        // A question would come up in front of the frozen screens.
+        self.session = None;
         // What has been taken so far can still be pasted afterwards.
         self.finish_long();
         if !self.bench.may_quit() {
