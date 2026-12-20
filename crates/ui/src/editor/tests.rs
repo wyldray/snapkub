@@ -1,3 +1,5 @@
+mod long;
+
 use std::time::Duration;
 
 use domain::{
@@ -28,9 +30,13 @@ impl Desk {
     }
 
     fn with(home: Home, size: PxSize) -> Self {
-        let scale = Scale::from_dpi(DPI);
         let pixels = vec![0xFFFF_FFFF; (size.w * size.h) as usize];
-        let editing = Editing::new(Picture::new(size, pixels).unwrap(), scale.factor());
+        Self::showing(home, Picture::new(size, pixels).unwrap())
+    }
+
+    fn showing(home: Home, picture: Picture) -> Self {
+        let scale = Scale::from_dpi(DPI);
+        let editing = Editing::new(picture, scale.factor());
         Self {
             studio: Studio::new().unwrap(),
             editor: Editor::new(editing, home, scale, FREE),

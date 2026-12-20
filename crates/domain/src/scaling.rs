@@ -1,7 +1,9 @@
 //! Making pictures smaller or larger without losing thin lines or adding jagged edges.
 
+use std::ops::Range;
+
 use crate::{
-    geometry::PxSize,
+    geometry::{PxPoint, PxRect, PxSize},
     picture::{Picture, PictureError, checked_area},
     rows::each_row,
 };
@@ -25,46 +27,140 @@ pub fn fit(picture: PxSize, room: PxSize) -> PxSize {
 
 /// The picture at another size. Every pixel of the original has its share in the result.
 pub fn scaled(picture: &Picture, size: PxSize) -> Result<Picture, PictureError> {
-    checked_area(size)?;
-    let from = picture.size();
-    if from == size {
+    scaled_rows(picture, whole(picture), size, 0..size.h)
+}
+
+/// Only these `rows` of what `scaled` would make of `part` of the picture. A picture that is far longer
+/// than the screen costs no more than what people see of it.
+pub fn scaled_rows(
+    picture: &Picture,
+    part: PxRect,
+    size: PxSize,
+    rows: Range<i32>,
+) -> Result<Picture, PictureError> {
+    let whole = whole(picture);
+    if size.area().is_none() || part.intersect(whole) != Some(part) {
+        return Err(PictureError::Empty);
+    }
+    let rows = rows.start.max(0)..rows.end.min(size.h);
+    if (part, size, &rows) == (whole, whole.size(), &(0..whole.h)) {
         return Ok(picture.clone());
     }
-    let ratio = (from.w / size.w).min(from.h / size.h);
-    if ratio >= BLOCKS_FROM {
-        // Leaves a factor of two or more for the exact step.
-        return scaled(&in_blocks(picture, (ratio / 2).min(LARGEST_BLOCK))?, size);
+    let source = Source {
+        picture,
+        at: part.origin(),
+        size: part.size(),
+    };
+    source.scaled(size, rows)
+}
+
+fn whole(picture: &Picture) -> PxRect {
+    PxRect::new(0, 0, picture.size().w, picture.size().h)
+}
+
+/// What is scaled: a part of a picture, or a picture that has only those rows of it that are needed.
+struct Source<'a> {
+    picture: &'a Picture,
+    /// Where the first pixel is in `picture`. That is above it if the first rows are not there.
+    at: PxPoint,
+    size: PxSize,
+}
+
+impl Source<'_> {
+    fn row(&self, y: i32) -> &[u32] {
+        let columns = self.at.x as usize..(self.at.x + self.size.w) as usize;
+        let row = self.picture.row(self.at.y + y);
+        row.get(columns).unwrap_or(&[])
     }
-    // Sideways first, then down.
-    let across = Shares::new(from.w, size.w);
-    let w = size.w as usize;
-    let mut rows = vec![0; checked_area(PxSize::new(size.w, from.h))?];
-    each_row(&mut rows, w, |y, out| {
-        let row = picture.row(y as i32);
-        for (to, (first, shares)) in out.iter_mut().zip(across.iter()) {
-            let mut sums = [WHOLE / 2; 4];
-            for (p, share) in row.get(first..).unwrap_or(&[]).iter().zip(shares) {
-                add(&mut sums, *p, *share);
+
+    fn scaled(&self, size: PxSize, rows: Range<i32>) -> Result<Picture, PictureError> {
+        let out_size = PxSize::new(size.w, rows.end - rows.start);
+        let mut out = vec![0; checked_area(out_size)?];
+        let (from, w) = (self.size, size.w as usize);
+        if from == size {
+            each_row(&mut out, w, |y, out| {
+                let row = self.row(rows.start + y as i32);
+                out.iter_mut().zip(row).for_each(|(to, p)| *to = *p);
+            });
+            return Picture::new(out_size, out);
+        }
+        let ratio = (from.w / size.w).min(from.h / size.h);
+        if ratio >= BLOCKS_FROM {
+            // Leaves a factor of two or more for the exact step.
+            let n = (ratio / 2).min(LARGEST_BLOCK);
+            let blocks = PxSize::new(from.w / n, from.h / n);
+            let needed = Shares::new(blocks.h, size.h, rows.clone()).needed(blocks.h);
+            // That step can average blocks again, and then looks a little further.
+            let first = (needed.start - LARGEST_BLOCK).max(0);
+            let needed = first..(needed.end + LARGEST_BLOCK).min(blocks.h);
+            let smaller = Source {
+                picture: &self.in_blocks(n, needed)?,
+                at: PxPoint::new(0, -first),
+                size: blocks,
+            };
+            return smaller.scaled(size, rows);
+        }
+        // Sideways first, then down.
+        let down = Shares::new(from.h, size.h, rows);
+        let needed = down.needed(from.h);
+        let across = Shares::new(from.w, size.w, 0..size.w);
+        let between = PxSize::new(size.w, needed.end - needed.start);
+        let mut lines = vec![0; checked_area(between)?];
+        each_row(&mut lines, w, |y, out| {
+            let row = self.row(needed.start + y as i32);
+            for (to, (first, shares)) in out.iter_mut().zip(across.iter()) {
+                let mut sums = [WHOLE / 2; 4];
+                for (p, share) in row.get(first..).unwrap_or(&[]).iter().zip(shares) {
+                    add(&mut sums, *p, *share);
+                }
+                *to = settle(sums);
             }
-            *to = settle(sums);
-        }
-    });
-    let down = Shares::new(from.h, size.h);
-    let mut out = vec![0; checked_area(size)?];
-    each_row(&mut out, w, |y, out| {
-        let mut sums = vec![[WHOLE / 2; 4]; w];
-        let (first, shares) = down.of(y);
-        let rows = rows.get(first * w..).unwrap_or(&[]).chunks_exact(w);
-        for (row, share) in rows.zip(shares).filter(|(_, share)| **share > 0) {
-            for (sums, p) in sums.iter_mut().zip(row) {
-                add(sums, *p, *share);
+        });
+        each_row(&mut out, w, |y, out| {
+            let mut sums = vec![[WHOLE / 2; 4]; w];
+            let (first, shares) = down.of(y);
+            let first = first - needed.start as usize;
+            let lines = lines.get(first * w..).unwrap_or(&[]).chunks_exact(w);
+            for (line, share) in lines.zip(shares).filter(|(_, share)| **share > 0) {
+                for (sums, p) in sums.iter_mut().zip(line) {
+                    add(sums, *p, *share);
+                }
             }
+            for (to, sums) in out.iter_mut().zip(sums) {
+                *to = settle(sums);
+            }
+        });
+        Picture::new(out_size, out)
+    }
+
+    /// Averages blocks of `n` by `n` pixels, only as many `rows` of them as are needed. Edges that do not
+    /// fill a block are left out, which is less than one pixel of the final picture.
+    fn in_blocks(&self, n: i32, rows: Range<i32>) -> Result<Picture, PictureError> {
+        const PAIR: u32 = 0x00ff_00ff;
+        let size = PxSize::new(self.size.w / n, rows.end - rows.start);
+        let mut out = Vec::with_capacity(checked_area(size)?);
+        let (w, n) = (size.w as usize, n as usize);
+        let area = (n * n) as u32;
+        let mut sums = vec![[0u32; 2]; w];
+        for y in rows {
+            sums.fill([0; 2]);
+            for row in (0..n as i32).map(|i| self.row(y * n as i32 + i)) {
+                for (sum, block) in sums.iter_mut().zip(row.chunks_exact(n)) {
+                    for p in block {
+                        // Two channels at a time, sixteen bits for each.
+                        sum[0] += p & PAIR;
+                        sum[1] += (p >> 8) & PAIR;
+                    }
+                }
+            }
+            let part = |pair: u32| {
+                let round = |v: u32| (v + area / 2) / area;
+                round(pair & 0xffff) | round(pair >> 16) << 16
+            };
+            out.extend(sums.iter().map(|[even, odd]| part(*even) | part(*odd) << 8));
         }
-        for (to, sums) in out.iter_mut().zip(sums) {
-            *to = settle(sums);
-        }
-    });
-    Picture::new(size, out)
+        Picture::new(size, out)
+    }
 }
 
 /// Every pixel as a block of `times` by `times`, for a close look at something small.
@@ -83,7 +179,7 @@ pub fn magnified(picture: &Picture, times: i32) -> Result<Picture, PictureError>
     Picture::new(size, out)
 }
 
-/// For each target pixel: which source pixels it is made of, and how much of each.
+/// For some target pixels in a row: which source pixels they are made of, and how much of each.
 struct Shares {
     firsts: Vec<usize>,
     width: usize,
@@ -91,17 +187,18 @@ struct Shares {
 }
 
 impl Shares {
-    fn new(from: i32, to: i32) -> Self {
+    /// For the pixels `wanted` of a row of `to`.
+    fn new(from: i32, to: i32, wanted: Range<i32>) -> Self {
         let ratio = from as f32 / to as f32;
         // Shrinking has to look at every source pixel; growing only at the two nearest.
         let reach = ratio.max(1.0);
         let width = (2.0 * reach).ceil() as usize + 1;
         let mut shares = Self {
-            firsts: Vec::with_capacity(to as usize),
+            firsts: Vec::with_capacity(wanted.len()),
             width,
-            all: Vec::with_capacity(to as usize * width),
+            all: Vec::with_capacity(wanted.len() * width),
         };
-        for i in 0..to {
+        for i in wanted {
             let centre = (i as f32 + 0.5) * ratio - 0.5;
             let first = ((centre - reach).ceil() as i32).clamp(0, (from - 1).max(0));
             let weigh = |j: i32| {
@@ -127,6 +224,13 @@ impl Shares {
         shares
     }
 
+    /// The source pixels, of which there are `from`, that these are made of.
+    fn needed(&self, from: i32) -> Range<i32> {
+        let end = |first: &usize| (first + self.width) as i32;
+        let first = self.firsts.first().map_or(0, |first| *first as i32);
+        first..self.firsts.last().map_or(0, end).min(from)
+    }
+
     fn of(&self, i: usize) -> (usize, &[u32]) {
         let shares = self.all.get(i * self.width..(i + 1) * self.width);
         let first = self.firsts.get(i).copied().unwrap_or(0);
@@ -149,35 +253,6 @@ fn add(sums: &mut [u32; 4], p: u32, share: u32) {
 
 fn settle(sums: [u32; 4]) -> u32 {
     u32::from_le_bytes(sums.map(|s| (s / WHOLE).min(255) as u8))
-}
-
-/// Averages blocks of `n` by `n` pixels. Edges that do not fill a block are left out, which is less
-/// than one pixel of the final picture.
-fn in_blocks(picture: &Picture, n: i32) -> Result<Picture, PictureError> {
-    const PAIR: u32 = 0x00ff_00ff;
-    let size = PxSize::new(picture.size().w / n, picture.size().h / n);
-    let mut out = Vec::with_capacity(checked_area(size)?);
-    let (w, n) = (size.w as usize, n as usize);
-    let area = (n * n) as u32;
-    let mut sums = vec![[0u32; 2]; w];
-    for y in 0..size.h {
-        sums.fill([0; 2]);
-        for row in (0..n as i32).map(|i| picture.row(y * n as i32 + i)) {
-            for (sum, block) in sums.iter_mut().zip(row.chunks_exact(n)) {
-                for p in block {
-                    // Two channels at a time, sixteen bits for each.
-                    sum[0] += p & PAIR;
-                    sum[1] += (p >> 8) & PAIR;
-                }
-            }
-        }
-        let part = |pair: u32| {
-            let round = |v: u32| (v + area / 2) / area;
-            round(pair & 0xffff) | round(pair >> 16) << 16
-        };
-        out.extend(sums.iter().map(|[even, odd]| part(*even) | part(*odd) << 8));
-    }
-    Picture::new(size, out)
 }
 
 #[cfg(test)]
@@ -238,6 +313,40 @@ mod tests {
         let blue = |y: i32| out.row(y)[10] & 0xff;
         assert!((0..19).all(|x| red(x) < red(x + 1)));
         assert!((0..9).all(|y| blue(y) < blue(y + 1)));
+    }
+
+    #[test]
+    fn some_rows_are_the_same_as_in_the_whole() {
+        // No two neighbours are alike, so a row that is off by one shows.
+        let noise = |x: i32, y: i32| 0xff00_0000 | ((x * 7919 + y * 104_729) as u32 & 0x00ff_ffff);
+        let picture = made(300, 1900, noise);
+        let part = PxRect::new(20, 100, 260, 1600);
+        let columns = part.x as usize..part.right() as usize;
+        let rows = (part.y..part.bottom()).flat_map(|y| &picture.row(y)[columns.clone()]);
+        let alone = Picture::new(part.size(), rows.copied().collect()).unwrap();
+        // As it is, smaller, larger, and so small that blocks are averaged once or twice before.
+        for (w, h) in [(260, 1600), (201, 1237), (300, 1846), (33, 203), (2, 12)] {
+            let size = PxSize::new(w, h);
+            let all = scaled(&alone, size).unwrap();
+            for (from, to) in [(0, h), (0, 1), (h / 3, h / 2), (h - 2, h)] {
+                let some = scaled_rows(&picture, part, size, from..to).unwrap();
+                assert_eq!(some.size(), PxSize::new(w, to - from));
+                for y in from..to {
+                    assert!(some.row(y - from) == all.row(y), "{w} x {h}: row {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_that_is_not_on_the_picture_is_refused() {
+        let p = made(40, 40, |_, _| 0);
+        let size = PxSize::new(10, 10);
+        let rows = |part, rows| scaled_rows(&p, part, size, rows);
+        assert!(rows(PxRect::new(20, 0, 30, 10), 0..10).is_err());
+        assert!(rows(PxRect::new(0, -1, 10, 10), 0..10).is_err());
+        assert!(rows(PxRect::new(0, 0, 10, 10), 10..20).is_err());
+        assert!(rows(PxRect::new(0, 0, 10, 10), 5..20).is_ok());
     }
 
     #[test]
