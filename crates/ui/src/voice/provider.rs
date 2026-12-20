@@ -24,22 +24,30 @@ use windows::{
             Variant::{VARIANT, VT_I4},
         },
         UI::Accessibility::{
-            IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderFragment,
+            IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderAdviseEvents,
+            IRawElementProviderAdviseEvents_Impl, IRawElementProviderFragment,
             IRawElementProviderFragment_Impl, IRawElementProviderFragmentRoot,
             IRawElementProviderFragmentRoot_Impl, IRawElementProviderSimple,
             IRawElementProviderSimple_Impl, ISelectionItemProvider, ISelectionItemProvider_Impl,
-            IToggleProvider, IToggleProvider_Impl, NavigateDirection, NavigateDirection_FirstChild,
-            NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
+            IToggleProvider, IToggleProvider_Impl, IWindowProvider, IWindowProvider_Impl,
+            NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
+            NavigateDirection_NextSibling, NavigateDirection_Parent,
             NavigateDirection_PreviousSibling, ProviderOptions, ProviderOptions_ServerSideProvider,
             ToggleState, ToggleState_Off, ToggleState_On, UIA_AcceleratorKeyPropertyId,
             UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId,
             UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED, UIA_E_INVALIDOPERATION,
-            UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
-            UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
-            UIA_ListControlTypeId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+            UIA_EVENT_ID, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+            UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
+            UIA_IsOffscreenPropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+            UIA_NamePropertyId, UIA_NotificationEventId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
             UIA_PositionInSetPropertyId, UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId,
             UIA_SizeOfSetPropertyId, UIA_TextControlTypeId, UIA_TogglePatternId,
-            UIA_WindowControlTypeId, UiaAppendRuntimeId, UiaRect,
+            UIA_WindowControlTypeId, UIA_WindowPatternId, UiaAppendRuntimeId, UiaRect,
+            WindowInteractionState, WindowInteractionState_ReadyForUserInteraction,
+            WindowVisualState, WindowVisualState_Minimized, WindowVisualState_Normal,
+        },
+        UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongW, IsIconic, WINDOW_EX_STYLE, WS_EX_TOPMOST,
         },
     },
     core::{BOOL, BSTR, Error, HRESULT, IUnknown, IUnknownImpl, Result, implement},
@@ -145,6 +153,11 @@ impl Shared {
         self.scene().map(|_| ProviderOptions_ServerSideProvider)
     }
 
+    fn is_minimised(&self) -> bool {
+        // SAFETY: a window that is gone is not minimised.
+        unsafe { IsIconic(self.post.window()) }.as_bool()
+    }
+
     fn ask(&self, request: Request) -> Result<()> {
         self.post.send(request).map_err(|_| not_there())
     }
@@ -178,7 +191,9 @@ fn fragment(shared: &Arc<Shared>, key: Option<Key>) -> IRawElementProviderFragme
 #[implement(
     IRawElementProviderSimple,
     IRawElementProviderFragment,
-    IRawElementProviderFragmentRoot
+    IRawElementProviderFragmentRoot,
+    IRawElementProviderAdviseEvents,
+    IWindowProvider
 )]
 struct Root(Arc<Shared>);
 
@@ -187,9 +202,12 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
         self.0.options()
     }
 
-    fn GetPatternProvider(&self, _: UIA_PATTERN_ID) -> Result<IUnknown> {
+    fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
         self.0.scene()?;
-        nothing()
+        match pattern {
+            UIA_WindowPatternId => Ok(self.to_interface::<IWindowProvider>().into()),
+            _ => nothing(),
+        }
     }
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
@@ -253,6 +271,72 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
         let scene = self.0.scene()?;
         let key = scene.focus.ok_or_else(Error::empty)?;
         Ok(fragment(&self.0, Some(key)))
+    }
+}
+
+impl IRawElementProviderAdviseEvents_Impl for Root_Impl {
+    /// Whoever comes to a panel that is open already has missed what it had to say.
+    fn AdviseEventAdded(&self, event: UIA_EVENT_ID, _: *const SAFEARRAY) -> Result<()> {
+        if event == UIA_NotificationEventId {
+            self.0.ask(Request::Again)?;
+        }
+        Ok(())
+    }
+
+    fn AdviseEventRemoved(&self, _: UIA_EVENT_ID, _: *const SAFEARRAY) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Windows passes on what a window without a title bar has to say only if it has this.
+impl IWindowProvider_Impl for Root_Impl {
+    fn SetVisualState(&self, _: WindowVisualState) -> Result<()> {
+        self.0.scene()?;
+        Err(failure(UIA_E_INVALIDOPERATION))
+    }
+
+    fn Close(&self) -> Result<()> {
+        self.0.scene()?;
+        self.0.ask(Request::Close)
+    }
+
+    /// It never takes long until a panel answers again.
+    fn WaitForInputIdle(&self, _: i32) -> Result<BOOL> {
+        self.0.scene().map(|_| true.into())
+    }
+
+    fn CanMaximize(&self) -> Result<BOOL> {
+        self.0.scene().map(|_| false.into())
+    }
+
+    fn CanMinimize(&self) -> Result<BOOL> {
+        self.0.scene().map(|_| false.into())
+    }
+
+    fn IsModal(&self) -> Result<BOOL> {
+        self.0.scene().map(|_| false.into())
+    }
+
+    fn WindowVisualState(&self) -> Result<WindowVisualState> {
+        self.0.scene()?;
+        Ok(if self.0.is_minimised() {
+            WindowVisualState_Minimized
+        } else {
+            WindowVisualState_Normal
+        })
+    }
+
+    fn WindowInteractionState(&self) -> Result<WindowInteractionState> {
+        let ready = WindowInteractionState_ReadyForUserInteraction;
+        self.0.scene().map(|_| ready)
+    }
+
+    fn IsTopmost(&self) -> Result<BOOL> {
+        self.0.scene()?;
+        // SAFETY: a window that is gone has no styles.
+        let style = unsafe { GetWindowLongW(self.0.post.window(), GWL_EXSTYLE) };
+        let style = WINDOW_EX_STYLE(style.cast_unsigned());
+        Ok(style.contains(WS_EX_TOPMOST).into())
     }
 }
 
@@ -322,13 +406,15 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
                 (UIA_NamePropertyId, _) => words(&thing.name),
                 (UIA_HelpTextPropertyId, _) => words(&thing.hint),
                 (UIA_AcceleratorKeyPropertyId, _) => words(&thing.shortcut),
-                (UIA_ControlTypePropertyId, _) => kind(thing.role).0.into(),
+                (UIA_ControlTypePropertyId, _) => kind(thing).0.into(),
                 (UIA_IsEnabledPropertyId, _) => thing.works.into(),
                 (UIA_IsKeyboardFocusablePropertyId, _) => {
                     (thing.takes_keyboard && thing.works).into()
                 }
                 (UIA_HasKeyboardFocusPropertyId, _) => (scene.focus == Some(thing.key)).into(),
-                (UIA_IsOffscreenPropertyId, _) => (!thing.is_seen).into(),
+                (UIA_IsOffscreenPropertyId, _) => {
+                    (!thing.is_seen || self.shared.is_minimised()).into()
+                }
                 (UIA_PositionInSetPropertyId, Some((line, _))) => number(line).into(),
                 (UIA_SizeOfSetPropertyId, Some((_, lines))) => number(lines).into(),
                 _ => VARIANT::default(),
@@ -379,17 +465,13 @@ impl IRawElementProviderFragment_Impl for Part_Impl {
     }
 
     fn SetFocus(&self) -> Result<()> {
-        let number = self.look(|_, thing| match (thing.key, thing.inside) {
+        let request = self.look(|_, thing| match thing.key {
             _ if !thing.works => Err(failure(UIA_E_ELEMENTNOTENABLED)),
-            // The keyboard goes to the lines as a whole, and to the one where it was last.
-            (Key::Button(number), _) | (Key::Line(_), Some(Key::Button(number)))
-                if thing.takes_keyboard || thing.line.is_some() =>
-            {
-                Ok(number)
-            }
+            Key::Button(number) if thing.takes_keyboard => Ok(Request::Focus(number)),
+            Key::Line(number) if thing.takes_keyboard => Ok(Request::Line(number)),
             _ => Err(failure(UIA_E_INVALIDOPERATION)),
         })?;
-        self.shared.ask(Request::Focus(number))
+        self.shared.ask(request)
     }
 
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
@@ -444,12 +526,13 @@ pub fn toggled(is_on: bool) -> ToggleState {
     }
 }
 
-fn kind(role: Role) -> UIA_CONTROLTYPE_ID {
-    match role {
+fn kind(thing: &Thing) -> UIA_CONTROLTYPE_ID {
+    match thing.role {
         // As Windows' own switches do it.
         Role::Button | Role::Switch(_) => UIA_ButtonControlTypeId,
         Role::Choice(_) => UIA_RadioButtonControlTypeId,
         Role::Lines => UIA_ListControlTypeId,
+        Role::Words if thing.line.is_some() => UIA_ListItemControlTypeId,
         Role::Words => UIA_TextControlTypeId,
     }
 }

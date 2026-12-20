@@ -846,11 +846,13 @@ impl View for SetBoard {
     }
 
     fn news(&self) -> Vec<String> {
-        match self.len() {
-            0 => Vec::new(),
-            _ if self.is_copied => vec![self.status()],
-            n => vec![words::copy_again(n)],
-        }
+        let taken_out = self.taken_out.map(words::taken_out);
+        let state = match self.len() {
+            0 => None,
+            _ if self.is_copied => Some(self.status()),
+            n => Some(words::copy_again(n)),
+        };
+        taken_out.into_iter().chain(state).collect()
     }
 }
 
@@ -1069,7 +1071,8 @@ mod tests {
                 // Without a copy the button that copies says what is not yet there.
                 let again = words::copy_again(count);
                 assert_eq!(said.contains(&again.as_str()), !is_copied && count > 0);
-                assert_eq!(b.news().len(), usize::from(count > 0), "{state}");
+                let news = usize::from(count > 0) + usize::from(taken_out.is_some());
+                assert_eq!(b.news().len(), news, "{state}");
             }
         }
     }

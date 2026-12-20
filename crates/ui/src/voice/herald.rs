@@ -2,10 +2,8 @@
 //! client that hangs, again with every event, and a panel must never wait with it.
 
 use std::{
-    sync::{
-        Arc, OnceLock,
-        mpsc::{Receiver, SyncSender, sync_channel},
-    },
+    collections::VecDeque,
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     thread,
 };
 
@@ -26,8 +24,8 @@ use super::{
 /// So that Windows knows which news belong together.
 const NEWS: &str = "SnapKub.News";
 
-/// How much may wait to be told. People hear nothing of the rest, but then they hear nothing at all:
-/// this only fills up while a client hangs.
+/// How much may wait to be told. This only fills up while a client hangs, and then people hear nothing
+/// of what is oldest: how things are now matters more.
 const MOST_WAITING: usize = 16;
 
 /// The calls into Windows need no more than this.
@@ -49,30 +47,62 @@ pub enum What {
     News(String),
 }
 
+static WAITING: Mutex<VecDeque<Event>> = Mutex::new(VecDeque::new());
+static CAME: Condvar = Condvar::new();
+
 /// Comes back at once. What happened at the same time is told one after the other.
 pub fn tell(events: Vec<Event>) {
-    static HERALD: OnceLock<Option<SyncSender<Vec<Event>>>> = OnceLock::new();
-    if events.is_empty() {
+    static HAS_STARTED: OnceLock<bool> = OnceLock::new();
+    if events.is_empty() || !HAS_STARTED.get_or_init(start) {
         return;
     }
-    if let Some(herald) = HERALD.get_or_init(start) {
-        let _ = herald.try_send(events);
+    let mut waiting = waiting();
+    for event in events {
+        add(&mut waiting, event);
     }
+    drop(waiting);
+    CAME.notify_one();
+}
+
+fn waiting() -> MutexGuard<'static, VecDeque<Event>> {
+    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn add(waiting: &mut VecDeque<Event>, event: Event) {
+    let moves_keyboard = |event: &Event| matches!(event.what, What::GotKeyboard);
+    if moves_keyboard(&event) {
+        // There is one keyboard, so where it was before does not matter any more.
+        waiting.retain(|before| !moves_keyboard(before));
+    }
+    if waiting.len() == MOST_WAITING {
+        waiting.pop_front();
+    }
+    waiting.push_back(event);
 }
 
 /// The thread lives as long as the program. It sleeps while there is nothing to tell.
-fn start() -> Option<SyncSender<Vec<Event>>> {
-    let (send, events) = sync_channel(MOST_WAITING);
+fn start() -> bool {
     let herald = thread::Builder::new().name("herald".to_owned());
-    let started = herald.stack_size(STACK).spawn(move || work(&events));
-    started.ok().map(|_| send)
+    herald.stack_size(STACK).spawn(work).is_ok()
 }
 
-fn work(events: &Receiver<Vec<Event>>) {
-    for event in events.iter().flatten() {
+fn work() {
+    loop {
+        let event = next();
         if let Some(library) = library::loaded() {
             event.tell(library);
         }
+    }
+}
+
+/// Waits for something to tell. Nobody else has to wait while it is told.
+fn next() -> Event {
+    let mut waiting = waiting();
+    loop {
+        if let Some(event) = waiting.pop_front() {
+            return event;
+        }
+        waiting = CAME.wait(waiting).unwrap_or_else(PoisonError::into_inner);
     }
 }
 
@@ -93,5 +123,46 @@ impl Event {
             }
             What::News(words) => library.tell_news(&at, &words, NEWS),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::HWND;
+
+    use super::*;
+
+    fn event(to: u32, what: What) -> Event {
+        Event {
+            shared: Shared::new(HWND::default()),
+            to: Some(Key::Button(to)),
+            what,
+        }
+    }
+
+    fn added(events: impl IntoIterator<Item = Event>) -> Vec<Option<Key>> {
+        let mut waiting = VecDeque::new();
+        for event in events {
+            add(&mut waiting, event);
+        }
+        waiting.into_iter().map(|event| event.to).collect()
+    }
+
+    #[test]
+    fn people_hear_where_the_keyboard_is_and_not_where_it_was() {
+        let heard = added([
+            event(1, What::GotKeyboard),
+            event(2, What::Picked),
+            event(3, What::GotKeyboard),
+        ]);
+        assert_eq!(heard, [2, 3].map(|n| Some(Key::Button(n))));
+    }
+
+    #[test]
+    fn what_is_oldest_gives_way_when_too_much_waits() {
+        let most = u32::try_from(MOST_WAITING).unwrap();
+        let heard = added((0..most + 3).map(|n| event(n, What::Picked)));
+        let expected: Vec<_> = (3..most + 3).map(|n| Some(Key::Button(n))).collect();
+        assert_eq!(heard, expected);
     }
 }

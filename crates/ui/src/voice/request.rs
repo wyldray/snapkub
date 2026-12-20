@@ -20,26 +20,41 @@ pub enum Request {
     Press(u32),
     /// Move the keyboard there.
     Focus(u32),
+    /// Move the keyboard to the line with this number, counted from 0.
+    Line(u32),
+    /// Somebody new listens, and has not heard yet what is news.
+    Again,
+    Close,
 }
+
+/// How far the number is moved to make room for what is asked.
+const ROOM: u32 = 3;
 
 impl Request {
     fn pack(self) -> Option<LPARAM> {
         let (number, sort) = match self {
             Self::Press(number) => (number, 0),
             Self::Focus(number) => (number, 1),
+            Self::Line(number) => (number, 2),
+            Self::Again => (0, 3),
+            Self::Close => (0, 4),
         };
-        isize::try_from(i64::from(number) << 1 | sort)
+        isize::try_from(i64::from(number) << ROOM | sort)
             .ok()
             .map(LPARAM)
     }
 
     fn unpack(l: LPARAM) -> Option<Self> {
-        let number = u32::try_from(l.0 >> 1).ok()?;
-        Some(if l.0 & 1 == 0 {
-            Self::Press(number)
-        } else {
-            Self::Focus(number)
-        })
+        let number = u32::try_from(l.0 >> ROOM).ok()?;
+        let request = match l.0 & ((1 << ROOM) - 1) {
+            0 => Self::Press(number),
+            1 => Self::Focus(number),
+            2 => Self::Line(number),
+            3 => Self::Again,
+            4 => Self::Close,
+            _ => return None,
+        };
+        Some(request)
     }
 }
 
@@ -101,7 +116,13 @@ mod tests {
     fn every_request_arrives_as_it_was_sent() {
         let post = post();
         for number in [0, 1, 7, u32::MAX] {
-            for request in [Request::Press(number), Request::Focus(number)] {
+            for request in [
+                Request::Press(number),
+                Request::Focus(number),
+                Request::Line(number),
+                Request::Again,
+                Request::Close,
+            ] {
                 let l = request.pack().unwrap();
                 let arrived = post.open(post.message, WPARAM(post.token), l);
                 assert_eq!(arrived, Some(request));
@@ -127,7 +148,9 @@ mod tests {
             isize::MIN + 1,
             -2,
             -1,
-            1 << 33,
+            5,
+            7,
+            1 << 35,
             isize::MAX - 1,
             isize::MAX,
         ] {

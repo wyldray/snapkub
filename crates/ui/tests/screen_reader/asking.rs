@@ -71,10 +71,9 @@ fn what_a_client_does_arrives_as_if_people_had_done_it() {
         thing("เปิด")?.set_focus()?;
         assert_eq!(remote.events()?, [PanelEvent::Focused(board::OPEN)]);
 
-        // The keyboard goes to the lines as a whole.
         let lines = client.inside(&thing("ข้อความ")?)?;
         lines[1].set_focus()?;
-        assert_eq!(remote.events()?, [PanelEvent::Focused(board::TEXT)]);
+        assert_eq!(remote.events()?, [PanelEvent::FocusedLine(1)]);
 
         // Out of sight, but the keyboard can get there too.
         press(&find(client, "ภาพ 2", window)?)?;

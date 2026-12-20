@@ -266,6 +266,13 @@ impl TextPanel {
         }
     }
 
+    /// The keyboard comes to this line.
+    pub fn enter_line(&mut self, line: usize, studio: &Studio) {
+        if let State::Read(page) = &mut self.state {
+            page.enter_at(line, studio);
+        }
+    }
+
     /// A key that no button took.
     pub fn key(&mut self, key: KeyPress, studio: &Studio) -> Option<Want> {
         match &mut self.state {

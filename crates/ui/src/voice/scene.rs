@@ -62,6 +62,10 @@ impl Spoken {
     pub fn role(self, role: Role) -> Self {
         Self { role, ..self }
     }
+
+    pub fn holds_lines(&self) -> bool {
+        self.role == Role::Lines
+    }
 }
 
 /// Words on a panel that are not on a button.
@@ -238,7 +242,7 @@ impl Scene {
             .map(|c| {
                 let said = view.spoken(c);
                 let key = Key::Button(numbers.of(c.command));
-                let is_list = said.role == Role::Lines;
+                let is_list = said.holds_lines();
                 if is_list {
                     lines_of = Some(key);
                 }
@@ -277,7 +281,7 @@ impl Scene {
                 place,
                 is_seen,
                 works: true,
-                takes_keyboard: note.has_caret,
+                takes_keyboard: ground.takes_keyboard && note.line.is_some(),
                 line: note.line,
             }
         });

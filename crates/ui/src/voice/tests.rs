@@ -15,11 +15,11 @@ use windows::{
         System::Ole::SafeArrayDestroy,
         UI::Accessibility::{
             IInvokeProvider, IRawElementProviderFragment, IRawElementProviderFragmentRoot,
-            IRawElementProviderSimple, ISelectionItemProvider, IToggleProvider,
+            IRawElementProviderSimple, ISelectionItemProvider, IToggleProvider, IWindowProvider,
             NavigateDirection_FirstChild, NavigateDirection_LastChild,
             NavigateDirection_NextSibling, NavigateDirection_Parent,
             NavigateDirection_PreviousSibling, UIA_E_ELEMENTNOTAVAILABLE, UIA_InvokePatternId,
-            UIA_NamePropertyId,
+            UIA_NamePropertyId, UIA_WindowPatternId, WindowVisualState_Maximized,
         },
     },
     core::{BSTR, HRESULT, Interface, Result},
@@ -315,4 +315,23 @@ fn only_the_panel_itself_stands_for_the_window() {
     // SAFETY: the object is alive during the call.
     let host = unsafe { button.HostRawElementProvider() }.unwrap_err();
     assert!(host.code().is_ok());
+}
+
+#[test]
+fn a_panel_is_a_window_that_can_only_be_closed() {
+    let shared = shared();
+    shared.show(scene().into());
+    let object = provider(&shared, None);
+    // SAFETY: the objects are alive during the calls.
+    unsafe {
+        let window = object.GetPatternProvider(UIA_WindowPatternId).unwrap();
+        let window: IWindowProvider = window.cast().unwrap();
+        assert!(!window.CanMaximize().unwrap().as_bool());
+        assert!(!window.CanMinimize().unwrap().as_bool());
+        assert!(window.SetVisualState(WindowVisualState_Maximized).is_err());
+        assert!(!window.IsTopmost().unwrap().as_bool());
+        shared.end();
+        assert_eq!(window.Close().unwrap_err().code(), GONE);
+        assert_eq!(window.IsTopmost().unwrap_err().code(), GONE);
+    }
 }

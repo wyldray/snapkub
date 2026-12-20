@@ -291,6 +291,10 @@ impl TextWindow {
             PanelEvent::Focused(TextCommand::Lines) => {
                 (Change::Anything, view.choose(TextCommand::Lines, studio))
             }
+            PanelEvent::FocusedLine(line) => {
+                view.enter_line(line, studio);
+                (Change::Anything, None)
+            }
             PanelEvent::Key(key) => (Change::Anything, view.key(key, studio)),
             PanelEvent::Typed(letter) => {
                 view.type_words(letter.encode_utf8(&mut [0; 4]), studio);

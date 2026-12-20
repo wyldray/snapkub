@@ -755,6 +755,18 @@ fn every_state_of_the_panel_names_what_it_shows_and_tells_how_the_reading_ended(
         [words::ready(3), words::COPIED.to_owned()]
     );
 
+    // A screen reader brings the keyboard to a line, or to one that is not there any more.
+    desk.panel.enter_line(2, &desk.studio);
+    assert_eq!(
+        assert_named(&desk.panel, "entered").focus,
+        Some(Key::Line(2))
+    );
+    desk.panel.enter_line(3, &desk.studio);
+    assert_eq!(
+        assert_named(&desk.panel, "entered").focus,
+        Some(Key::Line(2))
+    );
+
     // The caret is in a line, and what people type is what is told.
     desk.click((1, 20.0));
     desk.ctrl(A);

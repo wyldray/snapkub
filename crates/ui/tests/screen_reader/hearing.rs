@@ -63,6 +63,23 @@ fn every_change_is_told_once() {
 }
 
 #[test]
+fn who_comes_late_still_hears_what_is_true() {
+    visit(|client, panel| {
+        let window = client.window(panel.ask("open small")?.parse()?)?;
+        let news = |words: &str| [Heard::News(words.to_owned())];
+        let first = Listener::new(client, &window)?;
+        panel.ask("news one")?;
+        assert_eq!(first.until(&news("one"))?, []);
+        let late = Listener::new(client, &window)?;
+        assert_eq!(late.until(&news("one"))?, []);
+        panel.ask("news one two")?;
+        assert_eq!(late.until(&news("two"))?, []);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn nobody_hears_of_things_that_only_move() {
     visit(|client, panel| {
         let window = panel.ask("open small")?.parse()?;
@@ -82,11 +99,12 @@ fn another_name_is_told_only_where_the_keyboard_is() {
     visit(|client, panel| {
         let window = panel.ask("bare")?.parse()?;
         let listener = Listener::new(client, &client.window(window)?)?;
-        for scene in ["a b 0", "a c 0", "d c 0", "d e 0", "f g 0"] {
+        // In the last but one the keyboard comes to what is called another way now.
+        for scene in ["a b 0", "a c 0", "d c 0", "d e 0", "f g 1", "f h 1"] {
             panel.ask(&format!("scene {scene}"))?;
         }
         let renamed = |name: &str| Heard::Renamed(name.to_owned());
-        let heard = listener.until(&[renamed("f")])?;
+        let heard = listener.until(&[renamed("h")])?;
         assert_eq!(heard, [renamed("d")]);
         Ok(())
     })
@@ -105,23 +123,24 @@ fn the_keyboard_is_followed_wherever_it_goes() {
         let listener = Listener::new(client, &client.window(window)?)?;
         let names = ["a", "b", "c"].map(str::to_owned);
         // The first is asleep, and then nothing new happens, or another window gets the keyboard.
-        for focus in [
-            None,
-            Some(0),
-            Some(0),
-            Some(1),
-            None,
-            Some(1),
-            Some(1),
-            Some(2),
+        for (focus, heard) in [
+            (None, None),
+            (Some(0), Some("a")),
+            (Some(0), None),
+            (Some(1), Some("b")),
+            (None, None),
+            (Some(1), Some("b")),
+            (Some(1), None),
+            (Some(2), Some("c")),
         ] {
             let names = names.clone();
             let show = move |rig: &mut Rig| rig.bare.as_ref().map(|b| b.show(&names, focus));
             remote.on_rig(show)?.ok_or("there is no bare window")?;
+            if let Some(name) = heard {
+                let keyboard = Heard::Keyboard(name.to_owned());
+                assert_eq!(listener.until(&[keyboard])?, [], "{focus:?}");
+            }
         }
-        let keyboard = |name: &str| Heard::Keyboard(name.to_owned());
-        let heard = listener.until(&[keyboard("c")])?;
-        assert_eq!(heard, ["a", "b", "b"].map(keyboard));
         Ok(())
     })
     .unwrap();

@@ -8,6 +8,7 @@ use std::{
     sync::OnceLock,
 };
 
+use platform::preferences::narrator_may_run;
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -60,7 +61,7 @@ pub fn loaded() -> Option<&'static Library> {
     LIBRARY.get().and_then(Option::as_ref)
 }
 
-/// Loads the library if a screen reader says that it runs. It may not ask about a window that comes
+/// Loads the library if a screen reader seems to run. It may not ask about a window that comes
 /// up without the keyboard, and would miss what that window has to say.
 pub fn expect_screen_reader() {
     let mut runs = BOOL(0);
@@ -73,7 +74,7 @@ pub fn expect_screen_reader() {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
     };
-    if asked.is_ok() && runs.as_bool() {
+    if (asked.is_ok() && runs.as_bool()) || narrator_may_run() {
         load();
     }
 }

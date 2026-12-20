@@ -98,6 +98,13 @@ impl Voice {
         }
     }
 
+    /// What is still true is news once more, for somebody who came too late for it.
+    pub fn repeat_news(&self) {
+        if let Some(speaker) = self.speaks.get() {
+            speaker.news.take();
+        }
+    }
+
     /// The window is going. Whoever still holds one of its objects only gets errors from now on.
     pub fn end(&self, window: HWND) {
         self.is_over.set(true);
@@ -126,19 +133,21 @@ impl Speaker {
             to,
             what,
         };
+        let heard = self.news.replace(news.clone());
+        let fresh: Vec<String> = news.into_iter().filter(|n| !heard.contains(n)).collect();
         let mut all = Vec::new();
         for new in now.things.iter().filter(|t| t.role != Role::Words) {
             if let Some(old) = before.find(new.key) {
-                let has_keyboard = now.focus == Some(new.key);
-                let changes = changes_of(old, new, has_keyboard).into_iter().flatten();
+                // Where the keyboard comes to only now, people hear the name anyway.
+                let had_keyboard = [before, now].iter().all(|s| s.focus == Some(new.key));
+                let is_heard = !had_keyboard || fresh.contains(&new.name);
+                let changes = changes_of(old, new, is_heard).into_iter().flatten();
                 all.extend(changes.map(|what| event(Some(new.key), what)));
             }
         }
         if self.focus.replace(now.focus) != now.focus && now.is_active {
             all.push(event(now.focus, What::GotKeyboard));
         }
-        let heard = self.news.replace(news.clone());
-        let fresh: Vec<String> = news.into_iter().filter(|n| !heard.contains(n)).collect();
         if !fresh.is_empty() {
             all.push(event(None, What::News(fresh.join(" "))));
         }
@@ -146,14 +155,15 @@ impl Speaker {
     }
 }
 
-fn changes_of(old: &Thing, new: &Thing, has_keyboard: bool) -> [Option<What>; 2] {
+/// `is_heard` says that nobody has to be told of another name: people are somewhere else, or they hear
+/// the name in another way. A picture that moves up would rename all that are behind it.
+fn changes_of(old: &Thing, new: &Thing, is_heard: bool) -> [Option<What>; 2] {
     let state = match (old.role, new.role) {
         (Role::Switch(was), Role::Switch(on)) if was != on => Some(What::Switched { on }),
         (Role::Choice(false), Role::Choice(true)) => Some(What::Picked),
         _ => None,
     };
-    // Only where people are, or a picture that moves up would rename all that are behind it.
-    let is_renamed = has_keyboard && old.name != new.name;
+    let is_renamed = !is_heard && old.name != new.name;
     let name = is_renamed.then(|| What::Renamed {
         from: old.name.clone(),
         to: new.name.clone(),

@@ -304,6 +304,11 @@ impl Page {
     pub fn enter(&mut self, studio: &Studio) {
         let seen = self.in_sight();
         let row = self.last.max(seen.start).min(seen.end.saturating_sub(1));
+        self.enter_at(row, studio);
+    }
+
+    /// The keyboard comes to this line, if there is one with this number.
+    pub fn enter_at(&mut self, row: usize, studio: &Studio) {
         self.go_to(row, studio);
         self.settle();
     }

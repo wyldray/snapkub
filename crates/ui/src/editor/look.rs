@@ -299,8 +299,13 @@ impl View for Editor {
     }
 
     fn news(&self) -> Vec<String> {
+        if self.is_asking {
+            let [question, ..] = self.question();
+            return vec![question.to_owned()];
+        }
         match self.done {
             Some((Done::Copied, _)) => vec![words::COPIED.to_owned()],
+            Some((Done::Saved, _)) => vec![words::SAVED.to_owned()],
             _ => Vec::new(),
         }
     }

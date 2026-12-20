@@ -3,7 +3,7 @@
 use domain::geometry::{PxRect, Scale};
 use ui::voice::Role;
 use windows::Win32::UI::Accessibility::{
-    UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_ListControlTypeId,
+    UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
     UIA_RadioButtonControlTypeId, UIA_TextControlTypeId, UIA_WindowControlTypeId,
 };
 
@@ -100,7 +100,7 @@ fn a_client_finds_everything_on_a_panel_in_the_order_it_is_read() {
 
     let line = |n, name, place| Seen {
         line: (n, 3),
-        ..words(name, place)
+        ..seen(name, UIA_ListItemControlTypeId, None, place)
     };
     let expected = [
         line(1, "หนึ่ง", [50, 160, 380, 25]),

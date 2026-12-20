@@ -180,6 +180,8 @@ pub enum PanelEvent<C> {
     Chosen(C),
     /// The keyboard went to this button.
     Focused(C),
+    /// The keyboard went to this line of the text on the panel, counted from 0.
+    FocusedLine(usize),
     /// This button is being carried; `by` is how far from where it was picked up.
     Carried {
         what: C,
@@ -752,20 +754,41 @@ impl<V: View> Panel<V> {
     /// Does what a screen reader asked for, as a press of the mouse or the Tab key would. It may have
     /// asked a while ago: if the button is gone or off by now, nothing happens.
     fn grant(&mut self, request: Request) -> Option<PanelEvent<V::Command>> {
-        let (Request::Press(number) | Request::Focus(number)) = request;
-        let command = self.numbers.command(number)?;
         let controls = self.view.controls();
-        let at = controls
-            .iter()
-            .position(|c| c.command == command && c.kind != Kind::Off)?;
+        let find = |is_it: &dyn Fn(&Control<V::Command>) -> bool| {
+            controls
+                .iter()
+                .position(|c| c.kind != Kind::Off && is_it(c))
+        };
+        let numbered = |number| {
+            let command = self.numbers.command(number)?;
+            find(&|c| c.command == command)
+        };
         match request {
-            Request::Press(_) => self.chosen(at),
-            Request::Focus(_) => {
-                let is_never = self.stand.keyboard == Keyboard::Never;
-                let is_closed_to_keys = is_never || controls.get(at)?.mouse_only;
-                (!is_closed_to_keys).then(|| self.focus_at(at)).flatten()
+            Request::Press(number) => self.chosen(numbered(number)?),
+            Request::Focus(number) => {
+                let at = numbered(number)?;
+                self.takes_keyboard_at(at).then(|| self.focus_at(at))?
             }
+            Request::Line(number) => {
+                let at = find(&|c| self.view.spoken(c).holds_lines())?;
+                let line = usize::try_from(number).ok()?;
+                let goes = self.takes_keyboard_at(at) && self.focus_at(at).is_some();
+                goes.then_some(PanelEvent::FocusedLine(line))
+            }
+            Request::Again => {
+                self.inbox.voice()?.repeat_news();
+                None
+            }
+            Request::Close => Some(PanelEvent::Dismissed),
         }
+    }
+
+    /// Whether the Tab key would stop at this button.
+    fn takes_keyboard_at(&self, at: usize) -> bool {
+        let has_mouse_only = |c: &Control<V::Command>| c.mouse_only;
+        let controls = self.view.controls();
+        self.stand.keyboard != Keyboard::Never && !controls.get(at).is_none_or(has_mouse_only)
     }
 
     /// Writes down what is on the panel, for people who hear it. Does nothing while nobody listens.

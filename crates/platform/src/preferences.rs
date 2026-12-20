@@ -92,6 +92,16 @@ fn ask<T>(what: SYSTEM_PARAMETERS_INFO_ACTION, size: u32, value: &mut T) {
     }
 }
 
+/// Narrator does not tell programs that it runs, as other screen readers do. It only writes it down
+/// here, and it may have been stopped without taking it back.
+pub fn narrator_may_run() -> bool {
+    let state = dword(
+        w!(r"Software\Microsoft\Narrator\NoRoam"),
+        w!("RunningState"),
+    );
+    state.is_some_and(|state| state != 0)
+}
+
 fn dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     let (mut value, mut size) = (0u32, size_of::<u32>() as u32);
     // SAFETY: the flag makes Windows refuse anything but a DWORD, which is what `value` holds.

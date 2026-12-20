@@ -619,7 +619,9 @@ fn every_tool_in_every_state_of_the_editor_has_names_for_all_that_is_shown() {
                 assert_eq!(is(words::WRITING), *what == "writing", "{label}");
                 assert_eq!(is(words::PICKED), *what == "picked", "{label}");
                 let news = desk.editor.news();
-                assert_eq!(news.len(), usize::from(*what == "copied"), "{label}");
+                let is_news = is_asking || matches!(*what, "copied" | "saved");
+                assert_eq!(news.len(), usize::from(is_news), "{label}");
+                assert!(news.iter().all(|words| is(words)), "{label}: {news:?}");
             }
         }
     }
