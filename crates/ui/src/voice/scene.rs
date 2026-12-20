@@ -140,7 +140,8 @@ impl<C: Copy + PartialEq> Numbers<C> {
 
 /// Where a panel stands and what people do with it right now.
 pub struct Ground<C> {
-    pub corner: PxPoint,
+    /// On the desk, in pixels.
+    pub place: PxRect,
     pub scale: Scale,
     /// The keyboard can come to the panel at all.
     pub takes_keyboard: bool,
@@ -197,8 +198,12 @@ impl Scene {
         numbers: &mut Numbers<V::Command>,
         ground: &Ground<V::Command>,
     ) -> Self {
-        let corner = ground.corner;
-        let on_desk = |r: DipRect| ground.scale.rect_px(r).offset(corner.x, corner.y);
+        let on_desk = |r: DipRect| {
+            ground
+                .scale
+                .rect_px(r)
+                .offset(ground.place.x, ground.place.y)
+        };
         let see = |place: DipRect, within: Option<DipRect>| {
             let place = on_desk(place);
             let seen = within.map_or(Some(place), |w| place.intersect(on_desk(w)));
@@ -261,11 +266,7 @@ impl Scene {
         things.extend(lines);
         Self {
             title: view.title().into_owned(),
-            place: PxRect {
-                x: corner.x,
-                y: corner.y,
-                ..on_desk(DipRect::new(0.0, 0.0, view.size().w, view.size().h))
-            },
+            place: ground.place,
             things,
             focus: focus.filter(|_| ground.is_active),
             is_active: ground.is_active,

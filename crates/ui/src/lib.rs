@@ -26,3 +26,4 @@ pub mod text_field;
 pub mod text_panel;
 pub mod theme;
 pub mod tip;
+pub mod voice;

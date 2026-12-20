@@ -1128,6 +1128,7 @@ dependencies = [
  "domain",
  "platform",
  "windows",
+ "windows-core",
  "windows-numerics",
 ]
 

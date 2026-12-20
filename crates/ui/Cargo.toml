@@ -25,6 +25,8 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# Already part of `windows`. The macro that makes COM objects asks for it by name.
+windows-core.workspace = true
 windows-numerics.workspace = true
 
 [dev-dependencies]

@@ -2,7 +2,11 @@
 //! listens, and nothing in the program may name its functions the usual way: Windows would load it
 //! together with the program then.
 
-use std::{ffi::c_void, mem::transmute, sync::OnceLock};
+use std::{
+    ffi::c_void,
+    mem::{transmute, transmute_copy},
+    sync::OnceLock,
+};
 
 use windows::{
     Win32::{
@@ -13,7 +17,8 @@ use windows::{
         },
         UI::{
             Accessibility::{
-                IRawElementProviderSimple, NotificationKind, NotificationProcessing, UIA_EVENT_ID,
+                IRawElementProviderSimple, NotificationKind, NotificationKind_Other,
+                NotificationProcessing, NotificationProcessing_MostRecent, UIA_EVENT_ID,
                 UIA_PROPERTY_ID,
             },
             WindowsAndMessaging::{
@@ -21,7 +26,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, BSTR, HRESULT, Interface, Result, s, w},
+    core::{BOOL, BSTR, Error, HRESULT, Interface, Result, s, w},
 };
 
 type Provider = *mut c_void;
@@ -33,8 +38,7 @@ pub struct Library {
     host_provider: unsafe extern "system" fn(HWND, *mut Provider) -> HRESULT,
     disconnect: unsafe extern "system" fn(Provider) -> HRESULT,
     raise_event: unsafe extern "system" fn(Provider, UIA_EVENT_ID) -> HRESULT,
-    raise_change:
-        unsafe extern "system" fn(Provider, UIA_PROPERTY_ID, VARIANT, VARIANT) -> HRESULT,
+    raise_change: unsafe extern "system" fn(Provider, UIA_PROPERTY_ID, VARIANT, VARIANT) -> HRESULT,
     raise_notification: unsafe extern "system" fn(
         Provider,
         NotificationKind,
@@ -75,6 +79,8 @@ pub fn expect_screen_reader() {
 }
 
 impl Library {
+    // The types are those of the fields. Saying them again could only make them differ.
+    #[allow(clippy::missing_transmute_annotations)]
     fn find() -> Option<Self> {
         // SAFETY: the name is a constant, the library comes from the Windows folder only, and it is
         // never unloaded. Each function gets the type that Windows' own header gives it.
@@ -119,11 +125,13 @@ impl Library {
     /// What Windows itself knows of the window.
     pub fn host(&self, window: HWND) -> Result<IRawElementProviderSimple> {
         let mut host = std::ptr::null_mut();
-        // SAFETY: a window that is gone is an error. On success `host` is a reference of our own.
-        unsafe {
-            (self.host_provider)(window, &mut host)
-                .and_then(|| IRawElementProviderSimple::from_raw(host))
+        // SAFETY: `host` outlives the call. A window that is gone is an error.
+        unsafe { (self.host_provider)(window, &mut host) }.ok()?;
+        if host.is_null() {
+            return Err(Error::empty());
         }
+        // SAFETY: what Windows put there is a reference that is ours now.
+        Ok(unsafe { IRawElementProviderSimple::from_raw(host) })
     }
 
     /// Nobody gets an answer from the window any more, and the library keeps nothing of it.
@@ -150,26 +158,21 @@ impl Library {
         // The library only reads them, so they are still ours to free.
         let copy = |value: &VARIANT| {
             // SAFETY: the copy is never dropped, and what it points to lives until the call returns.
-            unsafe { std::mem::transmute_copy(value) }
+            unsafe { transmute_copy(value) }
         };
         // SAFETY: the provider and both values outlive the call.
         let _ = unsafe { (self.raise_change)(provider.as_raw(), property, copy(&old), copy(&new)) };
     }
 
-    pub fn tell_news(
-        &self,
-        provider: &IRawElementProviderSimple,
-        (kind, processing): (NotificationKind, NotificationProcessing),
-        words: &str,
-        activity: &str,
-    ) {
+    pub fn tell_news(&self, provider: &IRawElementProviderSimple, words: &str, activity: &str) {
         let (words, activity) = (BSTR::from(words), BSTR::from(activity));
         // SAFETY: the provider and both texts outlive the call.
         let _ = unsafe {
             (self.raise_notification)(
                 provider.as_raw(),
-                kind,
-                processing,
+                NotificationKind_Other,
+                // What is not true any more is not worth waiting for.
+                NotificationProcessing_MostRecent,
                 words.as_ptr(),
                 activity.as_ptr(),
             )

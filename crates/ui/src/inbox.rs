@@ -21,14 +21,17 @@ use windows::{
             WindowsAndMessaging::{
                 HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
                 IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, MA_NOACTIVATE, SetCursor, WA_INACTIVE,
-                WHEEL_DELTA, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_ERASEBKGND,
-                WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
+                WHEEL_DELTA, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+                WM_ERASEBKGND, WM_GETOBJECT, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+                WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
             },
         },
     },
     core::PCWSTR,
 };
+
+use crate::voice::{self, Voice};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyPress {
@@ -62,6 +65,8 @@ pub enum Input {
     /// Another window became the active one.
     Deactivated,
     Close,
+    /// A screen reader wants something.
+    Asked(voice::Request),
 }
 
 /// What the pointer looks like, so that people know what a press would do.
@@ -115,6 +120,8 @@ pub struct Inbox {
     uncovered: Cell<bool>,
     /// The first half of a letter that Windows sends in two.
     half: Cell<u16>,
+    /// For windows with buttons.
+    voice: Option<Voice>,
 }
 
 impl Queue {
@@ -135,7 +142,10 @@ impl Queue {
 
 impl Inbox {
     pub fn new(cursor: Cursor, quiet: bool) -> Self {
-        Self::sharing(Rc::default(), PxPoint::default(), cursor, quiet)
+        Self {
+            voice: Some(Voice::default()),
+            ..Self::sharing(Rc::default(), PxPoint::default(), cursor, quiet)
+        }
     }
 
     /// For one of several windows that act as one. `origin` is where the window stands.
@@ -148,11 +158,16 @@ impl Inbox {
             holding: Cell::new(false),
             uncovered: Cell::new(false),
             half: Cell::new(0),
+            voice: None,
         }
     }
 
     pub fn next(&self) -> Option<Input> {
         self.queue.next()
+    }
+
+    pub fn voice(&self) -> Option<&Voice> {
+        self.voice.as_ref()
     }
 
     /// The mouse stays with `window` until `let_mouse_go`, wherever it moves.
@@ -242,6 +257,15 @@ impl platform::window::Handler for Inbox {
                 return None;
             }
             WM_CLOSE => Input::Close,
+            // Answered from what the panel wrote down last.
+            WM_GETOBJECT => return self.voice.as_ref()?.answer(window, w, l),
+            voice::REQUEST if self.voice.is_some() => Input::Asked(voice::Request::unpack(w, l)?),
+            WM_DESTROY => {
+                if let Some(voice) = &self.voice {
+                    voice.end(window);
+                }
+                return None;
+            }
             WM_PAINT => {
                 self.uncovered.set(true);
                 return None;
