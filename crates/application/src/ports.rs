@@ -215,6 +215,9 @@ pub trait SetStore {
     fn read(&self, id: PictureId, most: usize) -> Result<Vec<u8>, PortError>;
     /// How many bytes `read` would give, without reading them.
     fn png_len(&self, id: PictureId) -> Result<usize, PortError>;
+    /// Tries again to renew or delete files that a program had open when `keep`, `export` or
+    /// `clear` came to them. Answers whether some are still left. Costs nothing when there are none.
+    fn mend(&self) -> bool;
     /// Forgetting a picture that is not there is not an error.
     fn remove(&self, id: PictureId) -> Result<(), PortError>;
     /// Forgets every picture of every set. The files that `export` made last may stay for a while,

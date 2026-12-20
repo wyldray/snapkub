@@ -132,7 +132,7 @@ impl Clipboard {
         // again, or take the clipboard, before we are done.
         let offer = self.offer.borrow().clone();
         let Some(offer) = offer else {
-            return Ok(());
+            return Err(PortError::NotOffered);
         };
         match self.formats.format_of(id) {
             Some(format) => self.render_format(&*offer, format),
@@ -266,6 +266,8 @@ impl Clipboard {
         self.offer.replace(Some(what.clone()));
         let made = self.promise_all(&*what);
         if made.is_err() {
+            // A promise without an offer behind it would paste nothing.
+            let _ = self.empty();
             self.offer.replace(None);
         }
         made
@@ -295,6 +297,11 @@ impl ClipboardWriter for Clipboard {
 
     fn replace(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {
         can_be_offered(&*what)?;
+        // Another program may keep the clipboard from us for long. The promises that lie on it are
+        // kept with the new data from here on, as people may have covered something in it.
+        if self.is_ours() {
+            self.offer.replace(Some(what.clone()));
+        }
         self.put(&self.open_ours()?, what)
     }
 

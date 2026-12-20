@@ -90,6 +90,8 @@ pub struct App {
     tray_next: Option<(Instant, u8)>,
 
     settings: Settings,
+    /// The settings have changed since they were kept.
+    owes_saving: bool,
     key_works: bool,
     /// When another program last kept us from the key.
     key_tried: Instant,
@@ -113,9 +115,12 @@ impl App {
         let keys = HotkeySlot::new(host.handle());
         let key_works = keys.register(settings.hotkey).is_ok();
         let clipboard = host.clipboard().ok_or(PortError::BadPicture)?;
+        let files = Rc::new(SetFolder::in_temp());
+        let last = files.clone();
+        host.when_session_ends(move || last.take_all_away());
         let pictures = Pictures::new(Tools {
             codec: Rc::new(PngCodec),
-            store: Rc::new(SetFolder::in_temp()),
+            store: files,
             clipboard: clipboard.clone(),
             badge: Rc::new(Disc::new(workshop.clone())),
             heading: strings::set::heading,
@@ -141,6 +146,7 @@ impl App {
             is_quitting: false,
             tray_next: None,
             settings,
+            owes_saving: false,
             key_works,
             key_tried: Instant::now(),
             preferences,
@@ -189,7 +195,11 @@ impl App {
             .sooner(self.run_capture(now))
             .sooner(self.run_tray(now))
             .sooner(self.tidy(now));
-        if self.is_quitting { Next::Quit } else { next }
+        if self.is_quitting {
+            self.host.stop_answering();
+            return Next::Quit;
+        }
+        next
     }
 
     fn hear(&mut self, event: HostEvent) {
@@ -204,13 +214,14 @@ impl App {
             HostEvent::TrayLost => self.show_tray(TRAY_TRIES),
             HostEvent::ScreensChanged => {
                 self.session = None;
+                self.renew_tray_icon();
                 self.menu = None;
                 self.page = None;
                 self.bench.screens_changed();
             }
             HostEvent::PreferencesChanged => self.follow_windows(),
             HostEvent::OpenedAgain => self.open_settings(),
-            HostEvent::AskedToClose => self.is_quitting = self.bench.may_quit(),
+            HostEvent::AskedToClose => self.is_quitting |= self.bench.may_quit(),
             HostEvent::SessionEnds => self.is_quitting = true,
             HostEvent::ClipboardTaken => self.bench.clipboard_taken(),
             HostEvent::Pasted { worked } => {
@@ -327,7 +338,7 @@ impl App {
                 self.open_settings();
                 self.menu = None;
             }
-            MenuCommand::Quit => self.is_quitting = self.bench.may_quit(),
+            MenuCommand::Quit => self.is_quitting |= self.bench.may_quit(),
             MenuCommand::Latest => {
                 let stands = self.bench.text_place();
                 let stand = placing::in_the_corner(card::SIZE, stands).map(|stand| Stand {
@@ -363,6 +374,17 @@ impl App {
         if self.page.is_some() && !self.settings.welcomed {
             self.settings.welcomed = true;
             self.remember();
+        }
+    }
+
+    /// The tray is on the first screen and follows its scale. An icon of another size looks blurred.
+    fn renew_tray_icon(&mut self) {
+        let scale = tray_scale();
+        if self.tray.size().w != scale.px(TRAY_ICON_SIZE)
+            && let Ok(studio) = self.workshop.studio()
+            && let Ok(mark) = tray_mark(scale, &studio)
+        {
+            let _ = self.tray.change_icon(mark.size(), mark.argb());
         }
     }
 
@@ -457,6 +479,8 @@ impl App {
         let waker = self.host.waker();
         match Session::start(self.kit(), &Desktop, waker, eager_hints) {
             Ok(mut session) => {
+                self.settings.tips_left = self.settings.tips_left.saturating_sub(1);
+                self.owes_saving |= eager_hints;
                 if start == Start::Button {
                     session.overlay.expect_second_click();
                 }
@@ -464,14 +488,14 @@ impl App {
             }
             Err(_) => self.tray.tell(notice::CAPTURE_FAILED),
         }
-        if eager_hints {
-            self.settings.tips_left -= 1;
-            self.remember();
-        }
     }
 
     fn run_capture(&mut self, now: Instant) -> Next {
         let Some(session) = &mut self.session else {
+            // Nobody has to wait for the disk with a frozen screen in front of them.
+            if std::mem::take(&mut self.owes_saving) {
+                self.remember();
+            }
             return Next::Wait;
         };
         match session.turn(now) {
@@ -580,11 +604,19 @@ fn card_stand(stand: Stand) -> Stand {
 }
 
 fn tray_icon(host: &Host, studio: &Studio) -> Result<TrayIcon, PortError> {
-    let scale = work_area(PxPoint::default()).map_or(Scale::ONE, |(_, s)| s);
+    let mark = tray_mark(tray_scale(), studio)?;
+    let tip = strings::TRAY_TIP;
+    TrayIcon::new(host.handle(), TRAY_MESSAGE, tip, mark.size(), mark.argb())
+}
+
+fn tray_scale() -> Scale {
+    work_area(PxPoint::default()).map_or(Scale::ONE, |(_, scale)| scale)
+}
+
+fn tray_mark(scale: Scale, studio: &Studio) -> Result<Dib, PortError> {
     let side = scale.px(TRAY_ICON_SIZE);
     let mut dib = Dib::new(PxSize::new(side, side))?;
     let all = DipRect::new(0.0, 0.0, TRAY_ICON_SIZE, TRAY_ICON_SIZE);
     studio.paint(&mut dib, scale, PxPoint::default(), |p| icons::mark(p, all))?;
-    let tip = strings::TRAY_TIP;
-    TrayIcon::new(host.handle(), TRAY_MESSAGE, tip, dib.size(), dib.argb())
+    Ok(dib)
 }

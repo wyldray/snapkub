@@ -285,6 +285,9 @@ fn unpacked(answer: &[u8]) -> Option<TextReading> {
             rest.number()?,
             rest.number()?,
         ];
+        if w < 0 || h < 0 || x.checked_add(w).is_none() || y.checked_add(h).is_none() {
+            return None;
+        }
         let length = rest.length()?;
         let text = str::from_utf8(rest.bytes(length)?).ok()?;
         left = left.checked_sub(text.chars().count())?;

@@ -51,11 +51,15 @@ impl Session {
         let waiting = others.len();
         for (index, place) in others {
             let (source, send): (_, Sender<Frozen>) = (kit.source.clone(), send.clone());
-            thread::spawn(move || {
+            let freeze = move || {
                 // Nobody listens any more if the capture was cancelled in the meantime.
                 let _ = send.send((index, source.grab(place)));
                 waker.wake();
-            });
+            };
+            // Without a thread it takes longer, and that is all.
+            if thread::Builder::new().spawn(freeze.clone()).is_err() {
+                freeze();
+            }
         }
         let mut overlay = Overlay::new(kit, capture, eager_hints);
         overlay.add(home, first)?;

@@ -529,6 +529,12 @@ impl Pictures {
         }
     }
 
+    /// Tries again to renew files of earlier pastes that a program had open. Answers whether some are
+    /// still left.
+    pub fn mend_pastes(&self) -> bool {
+        self.tools.store.mend()
+    }
+
     /// Whether people would paste something older than what the app shows. `catch_up` tries to
     /// mend that.
     pub fn is_behind(&self) -> bool {

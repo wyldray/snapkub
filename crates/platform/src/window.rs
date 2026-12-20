@@ -1,6 +1,6 @@
 //! A window whose messages arrive as ordinary method calls.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, ptr::null_mut, rc::Rc};
 
 use application::ports::PortError;
 use domain::geometry::PxRect;
@@ -9,9 +9,9 @@ use windows::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
-            GetWindowLongPtrW, HICON, LoadIconW, RegisterClassExW, SetWindowLongPtrW,
-            WINDOW_EX_STYLE, WINDOW_STYLE, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
+            HICON, LoadIconW, RegisterClassExW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE,
+            WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
         },
     },
     core::{PCWSTR, w},
@@ -45,6 +45,7 @@ impl Window {
     ) -> Result<Self, PortError> {
         let instance = register()?;
         let handler = Box::into_raw(Box::new(handler));
+        NEW_HANDLER.set(handler);
         // SAFETY: the class is registered, and `handler` stays valid until `drop`, after the
         // window is gone.
         let made = unsafe {
@@ -60,9 +61,10 @@ impl Window {
                 owner,
                 None,
                 Some(instance),
-                Some(handler.cast_const().cast()),
+                None,
             )
         };
+        NEW_HANDLER.set(null_mut());
         match made.step("create window") {
             Ok(handle) => Ok(Self { handle, handler }),
             Err(e) => {
@@ -117,13 +119,26 @@ fn own_icon(program: HINSTANCE) -> HICON {
     unsafe { LoadIconW(Some(program), FIRST) }.unwrap_or_default()
 }
 
+thread_local! {
+    /// The handler of the window that is being made right now. Its first messages come before
+    /// `CreateWindowExW` returns.
+    static NEW_HANDLER: Cell<*mut Rc<dyn Handler>> = const { Cell::new(null_mut()) };
+}
+
 extern "system" fn receive(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // SAFETY: at creation `l` carries the pointer given to `CreateWindowExW`. From then on the
-    // slot holds that pointer or zero, and the handler outlives the window.
+    // SAFETY: the slot holds zero or the pointer that `Window::new` laid out for this window, and
+    // the handler outlives the window. What other programs send never gets into the slot.
     unsafe {
         if message == WM_NCCREATE {
-            let create = &*(l.0 as *const CREATESTRUCTW);
-            SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
+            // Windows says this once for each window. Any other time it is somebody else.
+            if GetWindowLongPtrW(window, GWLP_USERDATA) != 0 {
+                return LRESULT(0);
+            }
+            SetWindowLongPtrW(
+                window,
+                GWLP_USERDATA,
+                NEW_HANDLER.replace(null_mut()) as isize,
+            );
         }
         let handler = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Rc<dyn Handler>;
         if message == WM_NCDESTROY {

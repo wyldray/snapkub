@@ -57,6 +57,8 @@ pub struct Bench {
     /// When people last pressed the card's button for that.
     asked_at: Option<Instant>,
     behind: Option<Behind>,
+    /// When to look again after files of earlier pastes that a program had open.
+    mend_at: Instant,
     asks: Vec<Ask>,
 }
 
@@ -69,6 +71,7 @@ struct Behind {
 
 /// Each try waits for the other program for a moment, so there may not be too many.
 const TRY_EVERY: Duration = Duration::from_millis(400);
+const MEND_EVERY: Duration = Duration::from_secs(2);
 /// After so long people have to do something about it.
 const TRY_FOR: Duration = Duration::from_secs(8);
 
@@ -88,6 +91,7 @@ impl Bench {
             saving_card: false,
             asked_at: None,
             behind: None,
+            mend_at: Instant::now(),
             asks: Vec::new(),
         }
     }
@@ -268,7 +272,9 @@ impl Bench {
         self.edit_picked();
         let next = next.sooner(self.run_easel(now, is_choosing));
         let next = next.sooner(self.texts.turn(now, &mut self.asks));
-        let next = next.sooner(self.catch_up(now));
+        let next = next
+            .sooner(self.catch_up(now))
+            .sooner(self.mend_pastes(now));
         // Any of them may have copied something else.
         self.clipboard_taken();
         (std::mem::take(&mut self.asks), next)
@@ -347,6 +353,19 @@ impl Bench {
         }
         // What shows whether it is copied looks again.
         Next::Frame
+    }
+
+    /// Files of earlier pastes must not go on showing what people have covered since, once the
+    /// program that reads them lets go.
+    fn mend_pastes(&mut self, now: Instant) -> Next {
+        if now < self.mend_at {
+            return Next::WaitFor(self.mend_at - now);
+        }
+        if !self.pictures.mend_pastes() {
+            return Next::Wait;
+        }
+        self.mend_at = now + MEND_EVERY;
+        Next::WaitFor(MEND_EVERY)
     }
 
     fn easel(&mut self) -> (&mut Easel, Around<'_>) {

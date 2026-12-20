@@ -1,6 +1,6 @@
 //! The scissors next to the clock.
 
-use std::mem::size_of;
+use std::mem::{replace, size_of};
 
 use application::ports::PortError;
 use domain::geometry::{PxRect, PxSize};
@@ -24,6 +24,7 @@ const ICON_ID: u32 = 1;
 
 pub struct TrayIcon {
     data: NOTIFYICONDATAW,
+    size: PxSize,
 }
 
 impl TrayIcon {
@@ -49,7 +50,23 @@ impl TrayIcon {
             ..Default::default()
         };
         fill(&mut data.szTip, tip);
-        Ok(Self { data })
+        Ok(Self { data, size })
+    }
+
+    pub fn size(&self) -> PxSize {
+        self.size
+    }
+
+    /// Shows another picture in the same place.
+    pub fn change_icon(&mut self, size: PxSize, argb: &[u32]) -> Result<(), PortError> {
+        let old = replace(&mut self.data.hIcon, icon(size, argb)?);
+        self.size = size;
+        self.send(NIM_MODIFY);
+        // SAFETY: the icon is ours and the tray shows the new one.
+        unsafe {
+            let _ = DestroyIcon(old);
+        }
+        Ok(())
     }
 
     /// Fails while Explorer is still starting. Also used when it restarts and forgets every icon.

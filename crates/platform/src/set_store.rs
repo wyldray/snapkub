@@ -58,6 +58,8 @@ pub struct SetFolder {
     folder: RefCell<Option<PathBuf>>,
     /// The folders of the latest pastes of files, oldest first. All are inside `folder`.
     pastes: RefCell<VecDeque<Paste>>,
+    /// Pastes that nobody needs any more, but of which a program had a file open.
+    stuck: RefCell<Vec<PathBuf>>,
     pastes_made: Cell<u64>,
 }
 
@@ -67,6 +69,20 @@ struct Paste {
     folder: PathBuf,
     /// Which picture has which step number in its name.
     pictures: Vec<(usize, PictureId)>,
+    /// The ones of them that a program had open when an edit came. Their files are out of date.
+    late: Vec<(usize, PictureId)>,
+}
+
+impl Paste {
+    /// Puts the picture as it is now in the place of the old file. Answers whether the old one is
+    /// gone.
+    fn renew(&self, set_folder: &Path, number: usize, id: PictureId) -> bool {
+        let is_gone = fs::remove_file(export_name(&self.folder, number)).is_ok();
+        if is_gone {
+            export_file(set_folder, &self.folder, number, id, link_file);
+        }
+        is_gone
+    }
 }
 
 impl SetFolder {
@@ -82,6 +98,7 @@ impl SetFolder {
             home,
             folder: RefCell::default(),
             pastes: RefCell::default(),
+            stuck: RefCell::default(),
             pastes_made: Cell::new(0),
         }
     }
@@ -111,12 +128,18 @@ impl SetFolder {
         Ok(paste)
     }
 
-    /// Starts keeping a paste's folder, and deletes the oldest beyond the limit. That may fail
-    /// when a program still holds a file, and then the next sweep or clear gets it.
+    /// Starts keeping a paste's folder, and deletes the oldest beyond the limit.
     fn keep_paste_folder(&self, paste: Paste) {
         self.pastes.borrow_mut().push_back(paste);
-        for old in self.oldest_pastes_beyond(MAX_PASTE_FOLDERS) {
-            let _ = take_away_paste(&old.folder);
+        self.keep_latest_pastes(MAX_PASTE_FOLDERS);
+    }
+
+    /// Deletes all but the latest `most` pastes. What a program has open goes later, in `mend`.
+    fn keep_latest_pastes(&self, most: usize) {
+        for old in self.oldest_pastes_beyond(most) {
+            if take_away_paste(&old.folder).is_err() {
+                self.stuck.borrow_mut().push(old.folder);
+            }
         }
     }
 
@@ -124,15 +147,33 @@ impl SetFolder {
     /// reads its file late, or one that remembers what was copied, must not find what people have
     /// covered since.
     fn renew_pastes(&self, set_folder: &Path, id: PictureId) {
-        let pastes = self.pastes.borrow().clone();
-        for Paste { folder, pictures } in pastes {
-            for (number, _) in pictures.iter().filter(|(_, pasted)| *pasted == id) {
-                // A file that is being read right now stays as it is.
-                if fs::remove_file(export_name(&folder, *number)).is_ok() {
-                    export_file(set_folder, &folder, *number, id, link_file);
+        let mut pastes = self.pastes.take();
+        for paste in &mut pastes {
+            for (number, _) in paste.pictures.iter().filter(|(_, pasted)| *pasted == id) {
+                let place = (*number, id);
+                // A file that is being read right now stays as it is until `mend` gets it.
+                if !paste.renew(set_folder, *number, id) && !paste.late.contains(&place) {
+                    paste.late.push(place);
                 }
             }
         }
+        self.pastes.replace(pastes);
+    }
+
+    fn renew_late_files(&self) -> bool {
+        let Some(set_folder) = self.folder.borrow().clone() else {
+            return false;
+        };
+        let mut pastes = self.pastes.take();
+        for paste in &mut pastes {
+            let late = std::mem::take(&mut paste.late);
+            let is_late =
+                |(number, id): &(usize, PictureId)| !paste.renew(&set_folder, *number, *id);
+            paste.late = late.into_iter().filter(is_late).collect();
+        }
+        let some_are_left = pastes.iter().any(|paste| !paste.late.is_empty());
+        self.pastes.replace(pastes);
+        some_are_left
     }
 
     /// Stops keeping all but the latest `most` pastes, and answers which ones those were.
@@ -143,8 +184,13 @@ impl SetFolder {
     }
 
     /// Everything goes, whoever may still be using it.
-    fn take_all_away(&self) -> io::Result<()> {
+    pub fn take_all_away(&self) {
+        let _ = self.try_to_take_all_away();
+    }
+
+    fn try_to_take_all_away(&self) -> io::Result<()> {
         self.pastes.borrow_mut().clear();
+        self.stuck.borrow_mut().clear();
         self.folder.take().map_or(Ok(()), |f| take_away(&f))
     }
 
@@ -191,6 +237,14 @@ impl SetStore for SetFolder {
         usize::try_from(len).map_err(|_| PortError::BadPicture)
     }
 
+    fn mend(&self) -> bool {
+        let mut stuck = self.stuck.take();
+        stuck.retain(|folder| take_away_paste(folder).is_err() && is_folder(folder));
+        let some_are_stuck = !stuck.is_empty();
+        self.stuck.replace(stuck);
+        self.renew_late_files() || some_are_stuck
+    }
+
     fn remove(&self, id: PictureId) -> Result<(), PortError> {
         match self.file(id).map(fs::remove_file) {
             Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => told("remove a picture", Err(e)),
@@ -200,7 +254,7 @@ impl SetStore for SetFolder {
 
     fn clear(&self) -> Result<(), PortError> {
         // Whatever is not kept any more is deleted with the rest of the folder.
-        self.oldest_pastes_beyond(PASTES_THAT_OUTLIVE_A_SET);
+        self.keep_latest_pastes(PASTES_THAT_OUTLIVE_A_SET);
         let kept: Vec<_> = self
             .pastes
             .borrow()
@@ -212,7 +266,7 @@ impl SetStore for SetFolder {
             Some(folder) if !kept.is_empty() => {
                 entries(&folder).and_then(|found| delete_ours(found, &kept))
             }
-            _ => self.take_all_away(),
+            _ => self.try_to_take_all_away(),
         };
         told("clear the set", cleared)
     }
@@ -231,6 +285,7 @@ impl SetStore for SetFolder {
             self.keep_paste_folder(Paste {
                 folder: paste,
                 pictures: pictures.to_vec(),
+                late: Vec::new(),
             });
         } else {
             let _ = fs::remove_dir(&paste);
@@ -241,7 +296,7 @@ impl SetStore for SetFolder {
 
 impl Drop for SetFolder {
     fn drop(&mut self) {
-        let _ = self.take_all_away();
+        self.take_all_away();
         // Stays if something that is not ours is in there.
         let _ = fs::remove_dir(&self.home);
     }
@@ -679,6 +734,36 @@ mod tests {
         reader.read_to_end(&mut seen).unwrap();
         assert_eq!(seen, b"png 0");
         assert_eq!(store.read(ids[0], 100).unwrap(), b"edited");
+        // The program that reads it later finds the edited one.
+        assert!(store.mend());
+        assert_eq!(fs::read(&pasted).unwrap(), b"png 0");
+        drop(reader);
+        assert!(!store.mend());
+        assert_eq!(fs::read(&pasted).unwrap(), b"edited");
+    }
+
+    #[test]
+    fn an_old_paste_that_is_being_read_goes_as_soon_as_it_can() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let place = Place::new();
+        let store = place.store();
+        let ids = kept(&store, 1);
+        let pasted = store.export(&numbered(&ids)).unwrap()[0].clone().unwrap();
+        let only_reading = || {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&pasted)
+        };
+        let reader = only_reading().unwrap();
+        for _ in 0..MAX_PASTE_FOLDERS {
+            store.export(&numbered(&ids)).unwrap();
+        }
+        assert!(pasted.exists() && store.mend());
+        drop(reader);
+        assert!(!store.mend());
+        assert!(!pasted.parent().unwrap().exists());
     }
 
     #[test]

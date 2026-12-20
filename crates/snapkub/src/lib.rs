@@ -15,7 +15,12 @@ mod set_corner;
 mod settings_window;
 mod texts;
 
-use std::{process::ExitCode, sync::Arc};
+use std::{
+    process::ExitCode,
+    sync::Arc,
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 use application::ports::ScreenSource;
 use ocr::OpenThaiReader;
@@ -28,6 +33,9 @@ use platform::{
 use ui::strings;
 
 use crate::app::App;
+
+/// How long a copy that is ending may take.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The whole life of the app. `source` is where pictures of the screens come from. Only one copy
 /// runs under each `name`.
@@ -44,8 +52,7 @@ pub fn run(source: Arc<dyn ScreenSource>, name: &str) -> ExitCode {
     if flag == reading::FLAG {
         return reading::run(&OpenThaiReader::default());
     }
-    let Some(_only) = OnlyOne::claim(name) else {
-        greet_running_copy();
+    let Some(_only) = claim(name) else {
         return ExitCode::SUCCESS;
     };
     match App::start(source) {
@@ -53,4 +60,23 @@ pub fn run(source: Arc<dyn ScreenSource>, name: &str) -> ExitCode {
         Err(_) => shell::alert(strings::APP, strings::notice::CANNOT_START),
     }
     ExitCode::SUCCESS
+}
+
+/// `None` when another copy runs. It has been told, and shows itself. One that is just ending has no
+/// window any more, and its place is free a moment later.
+fn claim(name: &str) -> Option<OnlyOne> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        if let Some(only) = OnlyOne::claim(name) {
+            return Some(only);
+        }
+        if greet_running_copy() {
+            return None;
+        }
+        if Instant::now() > until {
+            shell::alert(strings::APP, strings::notice::CANNOT_START);
+            return None;
+        }
+        sleep(Duration::from_millis(100));
+    }
 }
