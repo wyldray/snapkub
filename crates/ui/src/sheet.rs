@@ -4,9 +4,9 @@
 use application::ports::PortError;
 use domain::{
     document::{
-        ARROW_WIDTH, BACKGROUND_CORNER, Document, FIGURE_WIDTH, Figure, FontName,
-        HIGHLIGHTER_ALPHA, Line, Mark, MarkId, PEN_WIDTH, PicPoint, PicRect, ROUND_CORNER, Shape,
-        Stroke, Swatch, TEXT_LINE_HEIGHT, TEXT_SIZE, Text, arrow_head,
+        Arrow, BACKGROUND_CORNER, Document, Figure, FontName, HIGHLIGHTER_ALPHA, Head, Line, Mark,
+        MarkId, Part, PicPoint, PicRect, ROUND_CORNER, Shape, Swatch, TEXT_LINE_HEIGHT, TEXT_SIZE,
+        Text,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, checked_area},
@@ -16,8 +16,9 @@ use platform::dib::Dib;
 use crate::{
     fonts::Face,
     icons, mark_icons,
-    painter::{Align, Nib, Painter, Studio, Type, Weight},
+    painter::{Align, Painter, Studio, Type, Weight},
     step_badge,
+    strokes::{self, Look, Outline},
     surface::{Surface, over},
     theme::Colour,
 };
@@ -25,6 +26,11 @@ use crate::{
 /// The finished picture is drawn in pieces of this size, so that its own pixels are the only large
 /// thing in memory.
 const PIECE: i32 = 1024;
+
+/// The line around a head, in widths of the arrow's own. A full head has one only to make it as round as
+/// the line is.
+const FULL_HEAD: f32 = 0.4;
+const HOLLOW_HEAD: f32 = 0.6;
 
 pub fn colour(swatch: Swatch) -> Colour {
     Colour::rgb(swatch.argb() & 0x00ff_ffff)
@@ -61,7 +67,7 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
             colour: c,
             line,
         } => {
-            p.line(&points(stroke), nib(*line, PEN_WIDTH, density), colour(*c));
+            strokes::along(p, &dips(stroke.points()), look(*line, density), colour(*c));
         }
         Shape::Highlighter { rect, colour: c } => {
             p.fill(dip_rect(*rect), 0.0, colour(*c).alpha(HIGHLIGHTER_ALPHA));
@@ -69,14 +75,13 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
         Shape::Arrow {
             from,
             to,
+            course,
             colour: c,
             line,
+            head,
         } => {
-            let [a, b] = arrow_head(*from, *to, line.width, density);
-            let nib = nib(*line, ARROW_WIDTH, density);
-            p.line(&[dip(*from), dip(*to)], nib, colour(*c));
-            // The head shows the way, so it never has gaps.
-            p.line(&[dip(a), dip(*to), dip(b)], nib.width, colour(*c));
+            let way = course.points(*from, *to);
+            paint_arrow(p, &way, (*line, *head), density, colour(*c));
         }
         Shape::Figure {
             rect,
@@ -85,8 +90,8 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
             figure,
             is_filled,
         } => {
-            let nib = (!is_filled).then(|| nib(*line, FIGURE_WIDTH, density));
-            paint_figure(p, *figure, dip_rect(*rect), density, nib, colour(*c));
+            let line = (!is_filled).then(|| look(*line, density));
+            paint_figure(p, *figure, dip_rect(*rect), density, line, colour(*c));
         }
         Shape::Icon {
             rect,
@@ -140,11 +145,41 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
     }
 }
 
-/// What draws a line that is usually `width` design units wide.
-fn nib(line: Line, width: f32, density: f32) -> Nib {
-    Nib {
-        width: width * line.width.times() * density,
-        dash: line.dash,
+/// The line as it is drawn where a design unit is as large as `unit`.
+pub fn look(line: Line, unit: f32) -> Look {
+    Look {
+        width: line.width.units() * unit,
+        style: line.style,
+    }
+}
+
+/// An arrow that goes this way. `unit` is how large a design unit is.
+pub fn paint_arrow(
+    p: &Painter,
+    way: &[PicPoint],
+    (line, head): (Line, Head),
+    unit: f32,
+    colour: Colour,
+) {
+    let Arrow { shaft, parts } = head.arrow(way, line, unit);
+    let look = look(line, unit);
+    if let Some(shaft) = shaft {
+        strokes::between(p, &dips(&shaft), look, colour);
+    }
+    for part in parts {
+        match part {
+            Part::Line(points) => p.line(&dips(&points), look.width, colour),
+            Part::Ring(corners) => {
+                let nib = (look.width * HOLLOW_HEAD).into();
+                p.polygon(&dips(&corners), Some(nib), colour);
+            }
+            Part::Full(corners) => {
+                let (corners, nib) = (dips(&corners), (look.width * FULL_HEAD).into());
+                p.polygon(&corners, None, colour);
+                p.polygon(&corners, Some(nib), colour);
+            }
+            Part::Disc(disc) => p.dot(dip(disc.centre), disc.radius, colour),
+        }
     }
 }
 
@@ -154,27 +189,33 @@ pub fn paint_figure(
     figure: Figure,
     r: DipRect,
     unit: f32,
-    nib: Option<Nib>,
+    line: Option<Look>,
     colour: Colour,
 ) {
-    let radius = match figure {
-        Figure::Box => 0.0,
-        Figure::Round => (ROUND_CORNER * unit).min(r.w / 2.0).min(r.h / 2.0),
-        Figure::Ellipse => return p.oval(r, nib, colour),
+    let corners: Vec<DipPoint>;
+    let outline = match figure {
+        Figure::Box => Outline::Box(r, 0.0),
+        Figure::Round => {
+            let radius = (ROUND_CORNER * unit).min(r.w / 2.0).min(r.h / 2.0);
+            Outline::Box(r, radius)
+        }
+        Figure::Ellipse => Outline::Oval(r),
         _ => {
             let place = PicRect::new(r.x, r.y, r.right(), r.bottom());
-            let corners: Vec<DipPoint> = figure.corners(place).into_iter().map(dip).collect();
-            return p.polygon(&corners, nib, colour);
+            corners = dips(&figure.corners(place));
+            Outline::Corners(&corners)
         }
     };
-    match nib {
-        Some(nib) => p.outline(r, radius, nib, colour),
-        None => p.fill(r, radius, colour),
+    match (line, outline) {
+        (Some(look), _) => strokes::around(p, outline, look, colour),
+        (None, Outline::Box(r, radius)) => p.fill(r, radius, colour),
+        (None, Outline::Oval(r)) => p.oval(r, None, colour),
+        (None, Outline::Corners(corners)) => p.polygon(corners, None, colour),
     }
 }
 
-fn points(stroke: &Stroke) -> Vec<DipPoint> {
-    stroke.points().iter().map(|p| dip(*p)).collect()
+fn dips(points: &[PicPoint]) -> Vec<DipPoint> {
+    points.iter().map(|p| dip(*p)).collect()
 }
 
 fn dip(p: PicPoint) -> DipPoint {
@@ -373,7 +414,7 @@ fn pieces(size: PxSize) -> impl Iterator<Item = PxRect> {
 
 #[cfg(test)]
 mod tests {
-    use domain::document::{Badge, COVER_ARGB, DOWN, Dash, Icon, LineWidth};
+    use domain::document::{Badge, Bend, COVER_ARGB, DOWN, Icon, LineStyle, LineWidth};
 
     use super::*;
     use crate::theme::SHADOW;
@@ -572,15 +613,15 @@ mod tests {
     fn gaps_go_evenly_around_a_figure_and_leave_the_picture_to_see() {
         let studio = Studio::new().unwrap();
         let blank = Picture::new(PxSize::new(200, 200), vec![0xFFFF_FFFF; 40_000]).unwrap();
-        for dash in [Dash::Dashed, Dash::Dotted] {
+        for style in [LineStyle::Dashed, LineStyle::Dotted] {
             let document = with(
                 &Document::new(blank.clone()),
                 Shape::Figure {
                     rect: PicRect::new(40.0, 40.0, 161.0, 157.0),
                     colour: Swatch::Black,
                     line: Line {
-                        width: LineWidth::Normal,
-                        dash,
+                        width: LineWidth::default(),
+                        style,
                     },
                     figure: Figure::Ellipse,
                     is_filled: false,
@@ -605,11 +646,11 @@ mod tests {
                 .chunk_by(|a, b| a == b)
                 .map(|r| (r[0], r.len()))
                 .collect();
-            assert!(runs.len() > 30, "{dash:?}: {runs:?}");
+            assert!(runs.len() > 30, "{style:?}: {runs:?}");
             for kind in [true, false] {
                 let lengths = || runs.iter().filter(|r| r.0 == kind).map(|r| r.1);
                 let (least, most) = (lengths().min().unwrap(), lengths().max().unwrap());
-                assert!(most - least < 30, "{dash:?} {kind}: {least} to {most}");
+                assert!(most - least < 30, "{style:?} {kind}: {least} to {most}");
             }
         }
     }
@@ -620,8 +661,8 @@ mod tests {
         let size = PxSize::new(200, 200);
         let colour = Swatch::Blue;
         let lines = || {
-            let widths = LineWidth::ALL.into_iter();
-            widths.flat_map(|width| Dash::ALL.map(|dash| Line { width, dash }))
+            let widths = [1.0, 4.0, 15.0].map(LineWidth::nearest).into_iter();
+            widths.flat_map(|width| LineStyle::ALL.map(|style| Line { width, style }))
         };
         let figures = Figure::ALL.into_iter().flat_map(|figure| {
             let boxes = [(false, 60.0), (true, 60.0), (false, 110.0)];
@@ -636,18 +677,29 @@ mod tests {
             })
         });
         let icons = Icon::all().flat_map(|icon| {
-            lines().map(move |line| Shape::Icon {
+            // They have only this style.
+            let lines = lines().filter(|line| line.style == LineStyle::Solid);
+            lines.map(move |line| Shape::Icon {
                 rect: PicRect::new(50.0, 50.0, 150.0, 150.0),
                 colour,
                 line,
                 icon,
             })
         });
-        let arrows = lines().map(|line| Shape::Arrow {
-            from: pt(60.0, 140.0),
-            to: pt(150.0, 100.0),
-            colour,
-            line,
+        let (from, to) = (pt(60.0, 140.0), pt(150.0, 80.0));
+        let ends = Head::ALL.into_iter().flat_map(|head| {
+            let bends = Bend::ALL.into_iter();
+            bends.map(move |bend| (head, bend))
+        });
+        let arrows = ends.flat_map(|(head, bend)| {
+            lines().map(move |line| Shape::Arrow {
+                from,
+                to,
+                course: bend.course(from, to, PicRect::of_size(size)),
+                colour,
+                line,
+                head,
+            })
         });
         for shape in figures.chain(icons).chain(arrows) {
             let bounds = shape.outer_bounds(2.0).pixels();

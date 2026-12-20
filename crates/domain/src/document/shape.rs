@@ -2,14 +2,12 @@
 //! Sizes are the design's. `density` is how many picture pixels one of its units takes.
 
 use super::badge::BADGE_TIP;
+use super::figure::is_on;
 use super::geom::{Circle, PicPoint, PicRect, distance_to_segment};
+use super::head::{Arrow, Part};
 use super::icon::ICON_LINE;
-use super::line::{Line, LineWidth};
-use super::mark::{
-    ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_RADIUS, FIGURE_WIDTH, PEN_WIDTH, Shape,
-    Swatch, TEXT_SIZE, Text,
-};
-use super::stroke::Stroke;
+use super::line::Line;
+use super::mark::{BADGE_RADIUS, Shape, Swatch, TEXT_SIZE, Text};
 use crate::typing::hangs_on;
 
 /// Distance between the baselines of two lines of text.
@@ -68,17 +66,6 @@ fn widest(c: char) -> f32 {
         '\u{0370}'..='\u{052F}' | '\u{2000}'..='\u{2BFF}' | '\u{1F000}'.. => 1.65,
         _ => 5.0,
     }
-}
-
-/// The two corners of the head of an arrow that ends at `to`.
-pub fn arrow_head(from: PicPoint, to: PicPoint, width: LineWidth, density: f32) -> [PicPoint; 2] {
-    let length = ARROW_HEAD_LENGTH * width.times_in_head() * density;
-    let heading = (to.y - from.y).atan2(to.x - from.x);
-    let corner = |lean: f32| {
-        let angle = heading + lean;
-        PicPoint::new(to.x - length * angle.cos(), to.y - length * angle.sin())
-    };
-    [corner(ARROW_HEAD_ANGLE), corner(-ARROW_HEAD_ANGLE)]
 }
 
 /// The disc a step number sits in.
@@ -156,7 +143,13 @@ impl Shape {
     pub fn extent(&self) -> PicRect {
         match self {
             Self::Pen { stroke, .. } => stroke.extent(),
-            Self::Arrow { from, to, .. } => PicRect::between(*from, *to),
+            Self::Arrow {
+                from, to, course, ..
+            } => {
+                let ends = PicRect::between(*from, *to);
+                let grip = course.grip(*from, *to);
+                grip.map_or(ends, |p| ends.union(PicRect::between(p, p)))
+            }
             Self::Figure { rect, .. }
             | Self::Highlighter { rect, .. }
             | Self::Icon { rect, .. }
@@ -170,11 +163,18 @@ impl Shape {
     pub fn outer_bounds(&self, density: f32) -> PicRect {
         let margin = ANTIALIAS_MARGIN;
         match self {
-            Self::Arrow { from, to, line, .. } => {
-                let [a, b] = arrow_head(*from, *to, line.width, density);
-                let reach = [a, b].iter().fold(PicRect::between(*from, *to), |r, p| {
-                    r.union(PicRect::between(*p, *p))
-                });
+            Self::Arrow {
+                from,
+                to,
+                course,
+                line,
+                head,
+                ..
+            } => {
+                let way = course.points(*from, *to);
+                let Arrow { parts, .. } = head.arrow(&way, *line, density);
+                let all = parts.iter().map(part_bounds);
+                let reach = all.fold(bounds_of(&way), PicRect::union);
                 reach.grow(self.half_width(density) + margin)
             }
             Self::Text { at, text, font, .. } => {
@@ -220,6 +220,8 @@ impl Shape {
         let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
         // Where the lines part, the last point they share changes from an end to a corner.
         let parting = same.saturating_sub(1);
+        let unsettled = self.line().map_or(0.0, |line| line.style.unsettled());
+        let parting = before_length(new, parting, unsettled * self.width(density));
         let ends = old.iter().skip(parting).chain(new.iter().skip(parting));
         ends.map(|p| PicRect::between(*p, *p))
             .reduce(PicRect::union)
@@ -231,13 +233,21 @@ impl Shape {
     /// Whether a point, give or take `tolerance`, is on the mark. The open space inside a figure is not.
     pub fn is_under(&self, p: PicPoint, tolerance: f32, density: f32) -> bool {
         match self {
-            Self::Pen { stroke, .. } => near_line(stroke, p, self.half_width(density) + tolerance),
-            Self::Arrow { from, to, line, .. } => {
-                let [a, b] = arrow_head(*from, *to, line.width, density);
+            Self::Pen { stroke, .. } => {
+                is_near(stroke.points(), p, self.half_width(density) + tolerance)
+            }
+            Self::Arrow {
+                from,
+                to,
+                course,
+                line,
+                head,
+                ..
+            } => {
                 let reach = self.half_width(density) + tolerance;
-                [(*from, *to), (a, *to), (b, *to)]
-                    .iter()
-                    .any(|(s, e)| distance_to_segment(p, *s, *e) <= reach)
+                let way = course.points(*from, *to);
+                let Arrow { parts, .. } = head.arrow(&way, *line, density);
+                is_near(&way, p, reach) || parts.iter().any(|part| is_on_part(part, p, reach))
             }
             Self::Figure {
                 rect,
@@ -272,9 +282,12 @@ impl Shape {
             Self::Pen { stroke, .. } => {
                 *stroke = stroke.mapped(|p| p.offset(dx, dy));
             }
-            Self::Arrow { from, to, .. } => {
+            Self::Arrow {
+                from, to, course, ..
+            } => {
                 *from = from.offset(dx, dy);
                 *to = to.offset(dx, dy);
+                *course = course.mapped(|p| p.offset(dx, dy));
             }
             Self::Figure { rect, .. }
             | Self::Highlighter { rect, .. }
@@ -288,26 +301,55 @@ impl Shape {
         shape
     }
 
-    /// Half the width of the line the mark is drawn with.
+    /// How far the line of the mark reaches to each side of where it runs.
     fn half_width(&self, density: f32) -> f32 {
-        let width = match self {
-            Self::Pen { .. } => PEN_WIDTH,
-            Self::Arrow { .. } => ARROW_WIDTH,
-            Self::Figure { .. } => FIGURE_WIDTH,
-            Self::Highlighter { .. }
-            | Self::Icon { .. }
-            | Self::Picture { .. }
-            | Self::Text { .. }
-            | Self::Step { .. }
-            | Self::Cover { .. } => 0.0,
-        };
-        let times = self.line().map_or(1.0, |line| line.width.times());
-        width * times * density / 2.0
+        let reach = self.line().map_or(0.5, |line| line.style.reach());
+        reach * self.width(density)
+    }
+
+    /// The width of the line the mark is drawn with, if that line is a plain one.
+    fn width(&self, density: f32) -> f32 {
+        self.line().map_or(0.0, |line| line.width.units()) * density
     }
 }
 
-fn near_line(stroke: &Stroke, p: PicPoint, reach: f32) -> bool {
-    stroke.points().windows(2).any(|pair| match pair {
+/// The first of `points` that is at least `length` before the one at `index`, along the line.
+fn before_length(points: &[PicPoint], index: usize, length: f32) -> usize {
+    let mut left = length;
+    let mut at = index;
+    while left > 0.0
+        && let Some(previous) = at.checked_sub(1)
+        && let (Some(a), Some(b)) = (points.get(previous), points.get(at))
+    {
+        left -= a.distance(*b);
+        at = previous;
+    }
+    at
+}
+
+fn bounds_of(points: &[PicPoint]) -> PicRect {
+    let points = points.iter().map(|p| PicRect::between(*p, *p));
+    points.reduce(PicRect::union).unwrap_or_default()
+}
+
+fn part_bounds(part: &Part) -> PicRect {
+    match part {
+        Part::Line(points) | Part::Ring(points) | Part::Full(points) => bounds_of(points),
+        Part::Disc(Circle { centre, radius }) => PicRect::between(*centre, *centre).grow(*radius),
+    }
+}
+
+fn is_on_part(part: &Part, p: PicPoint, reach: f32) -> bool {
+    match part {
+        Part::Line(points) => is_near(points, p, reach),
+        // Nobody aims at the line around the open space in a head.
+        Part::Ring(points) | Part::Full(points) => is_on(points, true, p, reach),
+        Part::Disc(Circle { centre, radius }) => p.distance(*centre) <= radius + reach,
+    }
+}
+
+fn is_near(line: &[PicPoint], p: PicPoint, reach: f32) -> bool {
+    line.windows(2).any(|pair| match pair {
         [a, b] => distance_to_segment(p, *a, *b) <= reach,
         _ => false,
     })
@@ -342,29 +384,37 @@ fn highest_pile(text: &str) -> usize {
 mod tests {
     use super::*;
     use crate::document::badge::{Badge, DOWN};
+    use crate::document::course::{Bend, Course};
     use crate::document::figure::Figure;
+    use crate::document::head::Head;
+    use crate::document::line::{LineStyle, LineWidth};
+    use crate::document::stroke::Stroke;
 
     fn pt(x: f32, y: f32) -> PicPoint {
         PicPoint::new(x, y)
     }
 
     fn arrow(from: PicPoint, to: PicPoint) -> Shape {
+        with_head(from, to, Head::Open)
+    }
+
+    fn with_head(from: PicPoint, to: PicPoint, head: Head) -> Shape {
         Shape::Arrow {
             from,
             to,
+            course: Course::Straight,
             colour: Swatch::Orange,
             line: Line::default(),
+            head,
         }
     }
 
-    #[test]
-    fn arrow_head_corners_sit_behind_the_tip_at_the_designs_angle() {
-        let [a, b] = arrow_head(pt(0.0, 0.0), pt(100.0, 0.0), LineWidth::Normal, 1.0);
-        let back = ARROW_HEAD_LENGTH * ARROW_HEAD_ANGLE.cos();
-        let side = ARROW_HEAD_LENGTH * ARROW_HEAD_ANGLE.sin();
-        assert!((a.x - (100.0 - back)).abs() < 1e-4 && (a.y + side).abs() < 1e-4);
-        assert!((b.x - (100.0 - back)).abs() < 1e-4 && (b.y - side).abs() < 1e-4);
-        assert!((a.distance(pt(100.0, 0.0)) - ARROW_HEAD_LENGTH).abs() < 1e-4);
+    /// The two corners of an open head.
+    fn corners(from: PicPoint, to: PicPoint, line: Line) -> [PicPoint; 2] {
+        match Head::Open.arrow(&[from, to], line, 1.0).parts.as_slice() {
+            [Part::Line(wings)] => [wings[0], wings[2]],
+            _ => unreachable!("an open head is one line"),
+        }
     }
 
     #[test]
@@ -400,18 +450,17 @@ mod tests {
     #[test]
     fn a_thicker_line_reaches_further_and_is_easier_to_hit() {
         let usual = arrow(pt(0.0, 0.0), pt(100.0, 0.0));
-        let heavy = usual
-            .relined(Line {
-                width: LineWidth::Heavy,
-                ..Line::default()
-            })
-            .unwrap();
+        let thick_line = Line {
+            width: LineWidth::nearest(14.0),
+            ..Line::default()
+        };
+        let heavy = usual.relined(thick_line).unwrap();
         let beside = pt(40.0, 5.0);
         assert!(!usual.is_under(beside, 0.0, 1.0) && heavy.is_under(beside, 0.0, 1.0));
         let (thin, thick) = (usual.outer_bounds(1.0), heavy.outer_bounds(1.0));
         assert!(thick.top < thin.top && thick.right > thin.right);
         // Its head is larger too, and all of it is inside.
-        let [a, b] = arrow_head(pt(0.0, 0.0), pt(100.0, 0.0), LineWidth::Heavy, 1.0);
+        let [a, b] = corners(pt(0.0, 0.0), pt(100.0, 0.0), thick_line);
         assert!(thick.contains(a) && thick.contains(b) && !thin.contains(a));
         // Another line means that all of it looks different.
         assert_eq!(heavy.change_since(&usual, 1.0), thick);
@@ -430,7 +479,7 @@ mod tests {
     fn an_arrows_bounds_hold_its_head_even_when_it_points_backwards() {
         let a = arrow(pt(100.0, 100.0), pt(50.0, 100.0));
         let bounds = a.outer_bounds(1.0);
-        let [c1, c2] = arrow_head(pt(100.0, 100.0), pt(50.0, 100.0), LineWidth::Normal, 1.0);
+        let [c1, c2] = corners(pt(100.0, 100.0), pt(50.0, 100.0), Line::default());
         assert!(bounds.contains(c1) && bounds.contains(c2));
         assert!(bounds.left < 50.0 && bounds.right > 100.0);
     }
@@ -538,10 +587,77 @@ mod tests {
     #[test]
     fn arrows_are_hit_on_the_shaft_and_on_the_head() {
         let a = arrow(pt(0.0, 0.0), pt(100.0, 0.0));
-        let [corner, _] = arrow_head(pt(0.0, 0.0), pt(100.0, 0.0), LineWidth::Normal, 1.0);
+        let [corner, _] = corners(pt(0.0, 0.0), pt(100.0, 0.0), Line::default());
         assert!(a.is_under(pt(40.0, 1.0), 0.0, 1.0));
         assert!(a.is_under(corner, 0.0, 1.0));
         assert!(!a.is_under(pt(40.0, 10.0), 0.0, 1.0));
+        // Full heads are hit all over, and bars at both ends.
+        let beside = pt(88.0, 4.0);
+        assert!(!a.is_under(beside, -1.0, 1.0));
+        let solid = with_head(pt(0.0, 0.0), pt(100.0, 0.0), Head::Solid);
+        assert!(solid.is_under(beside, -1.0, 1.0));
+        let dot = with_head(pt(0.0, 0.0), pt(100.0, 0.0), Head::Dot);
+        assert!(dot.is_under(pt(106.0, 0.0), 0.0, 1.0));
+        let bars = with_head(pt(0.0, 0.0), pt(100.0, 0.0), Head::Bars);
+        assert!(bars.is_under(pt(0.0, 8.0), 0.0, 1.0) && bars.is_under(pt(100.0, -8.0), 0.0, 1.0));
+    }
+
+    #[test]
+    fn a_bent_arrow_is_where_its_line_runs() {
+        let area = PicRect::new(0.0, 0.0, 300.0, 300.0);
+        let (from, to) = (pt(50.0, 200.0), pt(250.0, 100.0));
+        for bend in [Bend::Curve, Bend::Corner, Bend::Step] {
+            let course = bend.course(from, to, area);
+            let grip = course.grip(from, to).unwrap();
+            let Shape::Arrow {
+                colour, line, head, ..
+            } = arrow(from, to)
+            else {
+                unreachable!("an arrow is an arrow");
+            };
+            let bent = Shape::Arrow {
+                from,
+                to,
+                course,
+                colour,
+                line,
+                head,
+            };
+            assert!(bent.is_under(grip, 0.0, 1.0), "{bend:?}");
+            // Half way between the ends there is nothing, unless the middle line runs there.
+            let middle = pt(150.0, 150.0);
+            assert_eq!(bent.is_under(middle, 0.0, 1.0), bend == Bend::Step);
+            let moved = bent.translated(5.0, -7.0);
+            assert_eq!(moved.extent(), bent.extent().moved(5.0, -7.0));
+            assert!(moved.is_under(grip.offset(5.0, -7.0), 0.0, 1.0));
+            let bounds = bent.outer_bounds(1.0);
+            assert!(course.points(from, to).iter().all(|p| bounds.contains(*p)));
+        }
+    }
+
+    #[test]
+    fn a_growing_wave_is_repainted_as_far_back_as_it_can_change() {
+        // Not straight, or it would be a line with only two points.
+        let place = |i: u16| pt(f32::from(i) * 4.0, 50.0 + f32::from(i % 2) * 6.0);
+        let pen = |count: u16, style| {
+            let points: Vec<PicPoint> = (0..count).map(place).collect();
+            Shape::Pen {
+                stroke: Stroke::new(&points).unwrap(),
+                colour: Swatch::Blue,
+                line: Line {
+                    style,
+                    ..Line::default()
+                },
+            }
+        };
+        let start = |style| pen(51, style).change_since(&pen(50, style), 1.0).left;
+        // The end of the old line is at 196.
+        assert!(start(LineStyle::Dashed) > 190.0);
+        let wave = start(LineStyle::Wave);
+        assert!(wave < 196.0 - 12.0 && wave > 150.0, "{wave}");
+        // It swings further than its own width.
+        let high = |style| pen(50, style).outer_bounds(1.0).top;
+        assert!(high(LineStyle::Wave) < high(LineStyle::Solid) - 3.0);
     }
 
     #[test]
@@ -572,8 +688,5 @@ mod tests {
             step.outer_bounds(2.0),
             PicRect::new(65.0, 65.0, 135.0, 135.0)
         );
-        let [one, _] = arrow_head(pt(0.0, 0.0), pt(100.0, 0.0), LineWidth::Normal, 1.0);
-        let [two, _] = arrow_head(pt(0.0, 0.0), pt(100.0, 0.0), LineWidth::Normal, 2.0);
-        assert!((100.0 - two.x - 2.0 * (100.0 - one.x)).abs() < 1e-3);
     }
 }

@@ -6,8 +6,9 @@
 
 use domain::{
     document::{
-        Badge, Choices, Document, DocumentError, Figure, FontName, Handle, History, Icon, Line,
-        Mark, MarkId, PicPoint, PicRect, Shape, StrokeBuilder, Swatch, Text,
+        Badge, Bend, Choices, Document, DocumentError, Figure, FontName, Handle, Head, History,
+        Icon, LineStyle, LineWidth, Mark, MarkId, PicPoint, PicRect, Shape, StrokeBuilder, Swatch,
+        Text,
     },
     picture::Picture,
 };
@@ -101,6 +102,8 @@ pub struct Editing {
     choices: Choices,
     picked: Picked,
     grip: Option<Grip>,
+    /// The mark whose width people are trying out, and the picture with the last one of them.
+    tried: Option<(MarkId, u64)>,
 }
 
 impl Editing {
@@ -113,6 +116,7 @@ impl Editing {
             choices: Choices::default(),
             picked: Picked::Nothing,
             grip: None,
+            tried: None,
         }
     }
 
@@ -269,10 +273,38 @@ impl Editing {
         self.change_picked(|now, id| now.with_figure(id, figure, is_filled));
     }
 
-    /// The line of what is drawn next, and for what was touched last.
-    pub fn choose_line(&mut self, line: Line) {
-        self.choices.line = line;
-        self.change_picked(|now, id| now.with_line(id, line));
+    /// How thick the line of what is drawn next is, and of what was touched last. People try many of them
+    /// until one is right, so all that they try are one step.
+    pub fn choose_width(&mut self, width: LineWidth) {
+        self.choices.line.width = width;
+        let Picked::Mark(id) = self.picked else {
+            return;
+        };
+        self.let_go();
+        if self.tried != Some((id, self.revision())) {
+            self.change_picked(|now, id| now.with_width(id, width));
+        } else if let Ok(next) = self.document().with_width(id, width) {
+            self.history.amend(next);
+        }
+        self.tried = Some((id, self.revision()));
+    }
+
+    /// The style of the line of what is drawn next, and of what was touched last.
+    pub fn choose_style(&mut self, style: LineStyle) {
+        self.choices.line.style = style;
+        self.change_picked(|now, id| now.with_style(id, style));
+    }
+
+    /// The head of the arrow that is drawn next, and of the one that was touched last.
+    pub fn choose_head(&mut self, head: Head) {
+        self.choices.head = head;
+        self.change_picked(|now, id| now.with_head(id, head));
+    }
+
+    /// The way that the next arrow takes, and the one that was touched last.
+    pub fn choose_bend(&mut self, bend: Bend) {
+        self.choices.bend = bend;
+        self.change_picked(|now, id| now.with_bend(id, bend));
     }
 
     /// The icon that is placed next, and for the one that was touched last.
@@ -366,6 +398,9 @@ impl Editing {
             Some(Shape::Figure {
                 figure, is_filled, ..
             }) => (self.choices.figure, self.choices.is_filled) = (*figure, *is_filled),
+            Some(Shape::Arrow { head, course, .. }) => {
+                (self.choices.head, self.choices.bend) = (*head, course.bend());
+            }
             _ => {}
         }
         if let Some(colour) = colour {
@@ -667,7 +702,7 @@ fn drawn(
             rect: document.box_from_drag(from, to, constrain),
             colour,
         },
-        Tool::Arrow => document.arrow_from_drag(from, to, colour, line, constrain),
+        Tool::Arrow => document.arrow_from_drag([from, to], colour, choices, constrain),
         Tool::Figure => Shape::Figure {
             rect: document.box_from_drag(from, to, constrain),
             colour,
@@ -689,7 +724,7 @@ fn drawn(
 #[cfg(test)]
 mod tests {
     use domain::{
-        document::{DOWN, Dash, LineWidth, MAX_MARKS, MAX_STROKE_POINTS},
+        document::{DOWN, Line, MAX_MARKS, MAX_STROKE_POINTS},
         geometry::{PxRect, PxSize},
     };
 
@@ -1162,14 +1197,16 @@ mod tests {
     fn a_line_goes_to_what_comes_next_and_to_what_was_touched_last() {
         let mut e = editing();
         let dotted = Line {
-            width: LineWidth::Thick,
-            dash: Dash::Dotted,
+            width: LineWidth::nearest(9.0),
+            style: LineStyle::Dotted,
         };
         e.take(Tool::Arrow);
-        e.choose_line(dotted);
+        e.choose_width(dotted.width);
+        e.choose_style(dotted.style);
         drag(&mut e, pt(20.0, 20.0), pt(120.0, 20.0));
         e.take(Tool::Figure);
-        e.choose_line(Line::default());
+        e.choose_width(LineWidth::default());
+        e.choose_style(LineStyle::default());
         drag(&mut e, pt(20.0, 60.0), pt(120.0, 120.0));
         let lines = |e: &Editing| shapes(e).iter().map(Shape::line).collect::<Vec<_>>();
         assert_eq!(lines(&e), [Some(dotted), Some(Line::default())]);
@@ -1178,15 +1215,93 @@ mod tests {
         e.take(Tool::Arrow);
         drag(&mut e, pt(60.0, 20.0), pt(60.0, 30.0));
         assert_eq!(e.choices().line, dotted);
-        e.choose_line(dotted);
+        e.choose_style(LineStyle::Dotted);
         let dashed = Line {
-            dash: Dash::Dashed,
+            style: LineStyle::Dashed,
             ..dotted
         };
-        e.choose_line(dashed);
+        e.choose_style(LineStyle::Dashed);
         assert_eq!(lines(&e)[0], Some(dashed));
         assert!(e.undo());
         assert_eq!(lines(&e)[0], Some(dotted));
+    }
+
+    #[test]
+    fn widths_that_are_tried_one_after_the_other_are_one_step() {
+        let mut e = editing();
+        e.take(Tool::Arrow);
+        drag(&mut e, pt(20.0, 20.0), pt(120.0, 20.0));
+        drag(&mut e, pt(20.0, 90.0), pt(120.0, 90.0));
+        let widths = |e: &Editing| -> Vec<f32> {
+            let lines = shapes(e).into_iter().filter_map(|shape| shape.line());
+            lines.map(|line| line.width.units()).collect()
+        };
+        let click = |e: &mut Editing, y: f32| {
+            e.press(pt(60.0, y), REACH);
+            e.release();
+        };
+        let try_all = |e: &mut Editing, all: &[f32]| {
+            for units in all {
+                e.choose_width(LineWidth::nearest(*units));
+            }
+        };
+        click(&mut e, 20.0);
+        try_all(&mut e, &[5.0, 6.0, 12.0]);
+        assert_eq!(widths(&e), [12.0, 4.0]);
+        assert!(e.undo());
+        assert_eq!(widths(&e), [4.0, 4.0]);
+        assert!(e.redo());
+        // Another arrow is another step, and so is the same one after something else.
+        click(&mut e, 90.0);
+        try_all(&mut e, &[7.0, 8.0]);
+        e.choose_style(LineStyle::Wave);
+        try_all(&mut e, &[9.0, 10.0]);
+        assert_eq!(widths(&e), [12.0, 10.0]);
+        assert!(e.undo() && widths(&e) == [12.0, 8.0]);
+        assert!(e.undo() && e.undo());
+        assert_eq!(widths(&e), [12.0, 4.0]);
+    }
+
+    #[test]
+    fn heads_and_bends_belong_to_arrows_only() {
+        let arrows = |e: &Editing| -> Vec<(Head, Bend)> {
+            let all = shapes(e).into_iter().filter_map(|shape| match shape {
+                Shape::Arrow { head, course, .. } => Some((head, course.bend())),
+                _ => None,
+            });
+            all.collect()
+        };
+        let mut e = editing();
+        e.take(Tool::Arrow);
+        e.choose_head(Head::Solid);
+        e.choose_bend(Bend::Curve);
+        drag(&mut e, pt(20.0, 60.0), pt(220.0, 60.0));
+        e.choose_head(Head::Dot);
+        e.choose_bend(Bend::Straight);
+        drag(&mut e, pt(20.0, 200.0), pt(220.0, 200.0));
+        let both = [(Head::Solid, Bend::Curve), (Head::Dot, Bend::Straight)];
+        assert_eq!(arrows(&e), both);
+
+        // The curve is held where it runs, and its middle bends it further.
+        assert_eq!(e.under(pt(120.0, 60.0), REACH), Under::Ground);
+        drag(&mut e, pt(120.0, 16.0), pt(130.0, 100.0));
+        assert_eq!((e.choices().head, e.choices().bend), both[0]);
+        assert!(matches!(
+            e.under(pt(130.0, 100.0), REACH),
+            Under::Grip(_, Handle::Bend)
+        ));
+        e.choose_bend(Bend::Corner);
+        assert_eq!(arrows(&e)[0], (Head::Solid, Bend::Corner));
+        assert!(e.undo() && arrows(&e) == both);
+
+        // Chosen while a box is in the hand, it is only for the next arrow.
+        e.take(Tool::Figure);
+        drag(&mut e, pt(300.0, 20.0), pt(380.0, 80.0));
+        drag(&mut e, pt(300.0, 50.0), pt(290.0, 50.0));
+        let revision = e.revision();
+        e.choose_head(Head::Bars);
+        e.choose_bend(Bend::Step);
+        assert_eq!((e.revision(), e.choices().head), (revision, Head::Bars));
     }
 
     #[test]

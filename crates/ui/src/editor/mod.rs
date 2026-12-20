@@ -21,8 +21,8 @@ use application::{
 };
 use domain::{
     document::{
-        Badge, Choices, Dash, Document, DocumentError, Figure, Fit, FontName, Handle, Icon, Line,
-        LineWidth, Mark, MarkId, PicRect, Swatch, TEXT_SIZE,
+        Badge, Bend, Choices, Document, DocumentError, Figure, Fit, FontName, Handle, Head, Icon,
+        LineStyle, LineWidth, Mark, MarkId, PicRect, Swatch, TEXT_SIZE,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     motion::{self, Motion, mix},
@@ -40,7 +40,7 @@ use crate::{
 };
 use font_list::FontList;
 use icon_grid::IconGrid;
-use line_menu::LineMenu;
+use line_menu::{LineMenu, Offer};
 use plan::{Plan, Tray};
 use popup::{Answer, Popup};
 
@@ -118,7 +118,11 @@ pub enum EditorCommand {
     /// Opens or closes the lines.
     Lines,
     Width(LineWidth),
-    Dash(Dash),
+    Thinner,
+    Thicker,
+    Style(LineStyle),
+    Bend(Bend),
+    Head(Head),
     /// Chooses a picture from a file to put on this one.
     Browse,
     /// Answers to the question before closing.
@@ -466,13 +470,15 @@ impl Editor {
             EditorCommand::Fonts if popup.is_none() => self.open_fonts(studio),
             EditorCommand::Lines if !matches!(popup, Some(Popup::Lines(_))) => self.open_lines(),
             EditorCommand::Fonts | EditorCommand::Icons | EditorCommand::Lines => {}
-            EditorCommand::Width(width) => {
-                let line = self.choices().line;
-                self.use_line(Line { width, ..line }, popup);
-            }
-            EditorCommand::Dash(dash) => {
-                let line = self.choices().line;
-                self.use_line(Line { dash, ..line }, popup);
+            EditorCommand::Width(_)
+            | EditorCommand::Thinner
+            | EditorCommand::Thicker
+            | EditorCommand::Style(_)
+            | EditorCommand::Bend(_)
+            | EditorCommand::Head(_) => {
+                // It was open and stays so.
+                self.popup = popup;
+                self.use_line(command);
             }
             EditorCommand::Font(row) => {
                 if let Some(Popup::Fonts(list)) = popup
@@ -533,20 +539,54 @@ impl Editor {
     }
 
     fn open_lines(&mut self) {
-        let has_dashes = self.editing.tool() != Tool::Icon;
+        let offer = self.offer();
         let button = self.plan.line_button(self.tray());
-        let place = self.plan.popup(button, line_menu::size(has_dashes));
-        let menu = LineMenu::new(self.choices().line, has_dashes, place);
+        let place = self.plan.popup(button, line_menu::size(offer));
+        let menu = LineMenu::new(self.choices().clone(), offer, place);
         self.popup = Some(Popup::Lines(menu));
     }
 
-    /// For the mark that was touched last, and for what comes next. `popup` was open and stays so.
-    fn use_line(&mut self, line: Line, mut popup: Option<Popup>) {
-        self.editing.choose_line(line);
-        if let Some(Popup::Lines(menu)) = &mut popup {
-            menu.show(line);
+    /// What people can choose for the lines of the tool in the hand.
+    fn offer(&self) -> Offer {
+        match self.editing.tool() {
+            Tool::Icon => Offer::Widths,
+            Tool::Arrow => Offer::Arrows,
+            _ => Offer::Styles,
         }
-        self.popup = popup;
+    }
+
+    /// For the mark that was touched last, and for what comes next.
+    fn use_line(&mut self, command: EditorCommand) {
+        let now = self.choices().line.width;
+        match command {
+            EditorCommand::Width(width) => self.editing.choose_width(width),
+            EditorCommand::Thinner => self.editing.choose_width(now.changed(-1.0)),
+            EditorCommand::Thicker => self.editing.choose_width(now.changed(1.0)),
+            EditorCommand::Style(style) => self.editing.choose_style(style),
+            EditorCommand::Bend(bend) => self.editing.choose_bend(bend),
+            EditorCommand::Head(head) => self.editing.choose_head(head),
+            _ => return,
+        }
+        let now = self.editing.choices().clone();
+        if let Some(Popup::Lines(menu)) = &mut self.popup {
+            menu.show(now);
+        }
+    }
+
+    /// The pointer went to this spot with the knob of the widths in its hand, if `is_press` or before.
+    fn slide_width(&mut self, at: PxPoint, is_press: bool) {
+        let at = self.scale.point_dip(at);
+        let Some(Popup::Lines(menu)) = &mut self.popup else {
+            return;
+        };
+        let width = if is_press {
+            menu.press(at)
+        } else {
+            menu.slide(at)
+        };
+        if let Some(width) = width.filter(|width| *width != self.choices().line.width) {
+            self.use_line(EditorCommand::Width(width));
+        }
     }
 
     /// What is full of colour has no line.
@@ -669,7 +709,9 @@ impl Editor {
         let Some(popup) = &mut self.popup else {
             return Change::Nothing;
         };
-        popup.turn_wheel(notches);
+        if let Some(command) = popup.turn_wheel(notches) {
+            self.use_line(command);
+        }
         Change::Anything
     }
 
@@ -786,6 +828,7 @@ impl Editor {
             }
             Hand::Lost => {
                 self.editing.call_off();
+                self.let_knob_go();
                 if let Some(writing) = &mut self.writing {
                     writing.field.let_go();
                 }
@@ -862,7 +905,9 @@ impl Editor {
     fn press(&mut self, at: PxPoint, shift: bool, studio: &Studio) {
         if let Some(popup) = &self.popup {
             // A click beside it closes it. It starts nothing new.
-            if !popup.contains(self.scale.point_dip(at)) {
+            if popup.contains(self.scale.point_dip(at)) {
+                self.slide_width(at, true);
+            } else {
                 self.popup = None;
             }
             return;
@@ -891,6 +936,7 @@ impl Editor {
     }
 
     fn drag(&mut self, at: PxPoint, constrain: bool, studio: &Studio) {
+        self.slide_width(at, false);
         if let Some(writing) = &mut self.writing {
             writing.field.drag(self.scale.dip(at.x) - writing.place.x);
             self.lay_field(studio);
@@ -900,7 +946,14 @@ impl Editor {
         self.editing.drag(spot, constrain);
     }
 
+    fn let_knob_go(&mut self) {
+        if let Some(Popup::Lines(menu)) = &mut self.popup {
+            menu.let_go();
+        }
+    }
+
     fn let_go(&mut self, studio: &Studio) {
+        self.let_knob_go();
         if let Some(writing) = &mut self.writing {
             writing.field.let_go();
             return;
@@ -931,7 +984,7 @@ impl Editor {
                 Handle::TopRight | Handle::BottomLeft => Cursor::Rising,
                 Handle::Top | Handle::Bottom => Cursor::Tall,
                 Handle::Left | Handle::Right => Cursor::Wide,
-                Handle::Start | Handle::End => Cursor::Move,
+                Handle::Start | Handle::End | Handle::Bend => Cursor::Move,
             },
         }
     }

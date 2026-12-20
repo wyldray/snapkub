@@ -8,8 +8,8 @@ use application::{
 };
 use domain::{
     document::{
-        BACKGROUND_CORNER, BADGE_RADIUS, BADGE_TIP, Badge, DOWN, Dash, Figure, FontName, Icon,
-        Line, LineWidth, PicPoint, PicRect, Shape, Swatch,
+        BACKGROUND_CORNER, BADGE_RADIUS, BADGE_TIP, Badge, Bend, Choices, DOWN, Figure, FontName,
+        Head, Icon, LineStyle, PicPoint, PicRect, Shape, Swatch,
     },
     geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
     picture::{Picture, cut},
@@ -17,7 +17,8 @@ use domain::{
 };
 
 use super::{
-    Bar, Done, Editor, EditorCommand, Home, centred, choice, line_menu,
+    Bar, Done, Editor, EditorCommand, Home, centred, choice,
+    line_menu::{self, Offer},
     plan::{self, Tray},
     popup::Popup,
 };
@@ -58,6 +59,7 @@ const CROP_DASH: [f32; 2] = [8.0, 6.0];
 const NOTE_QUESTION: u32 = 1;
 const NOTE_HINT: u32 = 2;
 const NOTE_SIZE: u32 = 3;
+const NOTE_WIDTH: u32 = 4;
 
 /// The buttons of the tools, from top to bottom: what they do, what they are called and their icon.
 const TOOL_BUTTONS: [(EditorCommand, [&str; 2], &str); plan::TOOLS] = [
@@ -143,7 +145,7 @@ impl View for Editor {
                 }
                 if matches!(tray, Tray::Line | Tray::Figures | Tray::Icon) {
                     let place = self.plan.line_button(tray);
-                    let button = Control::plain(EditorCommand::Lines, place).tip(words::LINES_TIP);
+                    let button = Control::plain(EditorCommand::Lines, place).tip(self.lines_tip());
                     all.push(or_off(self.has_line(), button));
                 }
             }
@@ -290,8 +292,8 @@ impl View for Editor {
             EditorCommand::Figure(figure) => {
                 let r = centred(c.place, TOOL_ICON);
                 let r = DipRect::new(r.x + 2.0, r.y + 3.0, r.w - 4.0, r.h - 6.0);
-                let nib = (!self.choices().is_filled).then(|| icons::STROKE.into());
-                sheet::paint_figure(p, figure, r, 0.4, nib, ink);
+                let line = (!self.choices().is_filled).then(|| icons::STROKE.into());
+                sheet::paint_figure(p, figure, r, 0.4, line, ink);
             }
             EditorCommand::Filled => {
                 let r = centred(c.place, ICON);
@@ -325,20 +327,15 @@ impl View for Editor {
             EditorCommand::Lines => {
                 let r = c.place;
                 let sample = DipRect::new(r.x, r.y, r.w - OPENS - 4.0, r.h);
-                let line = match self.editing.tool() {
-                    Tool::Icon => Line {
-                        dash: Dash::Solid,
-                        ..self.choices().line
-                    },
-                    _ => self.choices().line,
-                };
-                // Smaller, so that there is room for more than one dash.
-                line_menu::paint_sample(p, sample, line, 0.6, ink);
+                line_menu::paint_sample(p, sample, self.choices(), self.offer(), ink);
                 paint_opens(r, p, theme);
             }
-            EditorCommand::Width(_) | EditorCommand::Dash(_) => {
-                line_menu::paint_choice(c, p, ink);
-            }
+            EditorCommand::Width(_)
+            | EditorCommand::Thinner
+            | EditorCommand::Thicker
+            | EditorCommand::Style(_)
+            | EditorCommand::Bend(_)
+            | EditorCommand::Head(_) => line_menu::paint_choice(c, p, ink),
             EditorCommand::Fonts => self.paint_font_button(c.place, p, theme),
             EditorCommand::Font(row) => {
                 if let Some(Popup::Fonts(fonts)) = &self.popup {
@@ -416,20 +413,33 @@ impl View for Editor {
                 Spoken::new(words::ICONS_TIP).hint(icon_name(now))
             }
             EditorCommand::Lines => {
-                let Line { width, dash } = self.choices().line;
-                let now = match self.editing.tool() {
-                    Tool::Icon => width_name(width).to_owned(),
-                    _ => format!("{} {}", width_name(width), dash_name(dash)),
-                };
-                Spoken::new(words::LINES_TIP).hint(&now)
+                let Choices {
+                    line, bend, head, ..
+                } = self.choices();
+                let mut now = words::width(line.width.number());
+                let offer = self.offer();
+                if offer >= Offer::Styles {
+                    now = format!("{now} {}", style_name(line.style));
+                }
+                if offer >= Offer::Arrows {
+                    now = format!("{now} {} {}", bend_name(*bend), head_name(*head));
+                }
+                Spoken::new(self.lines_tip()).hint(&now)
             }
-            EditorCommand::Width(width) => {
-                let is_on = self.choices().line.width == width;
-                Spoken::new(width_name(width)).role(Role::Choice(is_on))
+            EditorCommand::Width(_) => Spoken::named(""),
+            EditorCommand::Thinner => Spoken::new(words::WIDTH_STEPS[0]),
+            EditorCommand::Thicker => Spoken::new(words::WIDTH_STEPS[1]),
+            EditorCommand::Style(style) => {
+                let is_on = self.choices().line.style == style;
+                Spoken::new(style_name(style)).role(Role::Choice(is_on))
             }
-            EditorCommand::Dash(dash) => {
-                let is_on = self.choices().line.dash == dash;
-                Spoken::new(dash_name(dash)).role(Role::Choice(is_on))
+            EditorCommand::Bend(bend) => {
+                let is_on = self.choices().bend == bend;
+                Spoken::new(bend_name(bend)).role(Role::Choice(is_on))
+            }
+            EditorCommand::Head(head) => {
+                let is_on = self.choices().head == head;
+                Spoken::new(head_name(head)).role(Role::Choice(is_on))
             }
             EditorCommand::Fonts => {
                 Spoken::named(&words::font(self.font_name())).hint(words::FONT_TIP)
@@ -466,6 +476,9 @@ impl View for Editor {
         if let Some(place) = self.size_place() {
             notes.push(Note::new(NOTE_SIZE, self.size_words(), place));
         }
+        if let Some(Popup::Lines(menu)) = &self.popup {
+            notes.push(Note::new(NOTE_WIDTH, menu.width_in_words(), menu.number()));
+        }
         notes
     }
 
@@ -475,7 +488,7 @@ impl View for Editor {
             return vec![question.to_owned()];
         }
         if let Some(chosen) = self.popup.as_ref().and_then(Popup::news) {
-            return vec![chosen.to_owned()];
+            return vec![chosen];
         }
         match self.done {
             Some((Done::Copied, _)) => vec![words::COPIED.to_owned()],
@@ -792,6 +805,7 @@ impl Editor {
         match self.editing.picked() {
             _ if self.is_writing() => [name, words::WRITING],
             Picked::Mark(_) if self.points() => [name, words::PICKED_TIP],
+            Picked::Mark(_) if self.bends() => [name, words::PICKED_BEND],
             Picked::Mark(_) => [name, words::PICKED],
             Picked::Nothing if self.points() => [name, words::STEP_TIP],
             Picked::Nothing if wanted == HOLDS_PICTURES && self.has_pictures() => {
@@ -799,6 +813,18 @@ impl Editor {
             }
             _ => [name, hint],
         }
+    }
+
+    fn lines_tip(&self) -> &'static str {
+        match self.offer() {
+            Offer::Arrows => words::ARROW_LINES_TIP,
+            Offer::Widths | Offer::Styles => words::LINES_TIP,
+        }
+    }
+
+    /// Whether arrows that have a point to bend them by are in the hand.
+    fn bends(&self) -> bool {
+        self.editing.tool() == Tool::Arrow && self.choices().bend != Bend::Straight
     }
 
     /// Whether step numbers with a tip are in the hand.
@@ -867,15 +893,21 @@ fn or_off(is_on: bool, c: Control<EditorCommand>) -> Control<EditorCommand> {
     }
 }
 
-fn width_name(width: LineWidth) -> &'static str {
-    let at = LineWidth::ALL.iter().position(|w| *w == width);
-    let name = at.and_then(|i| words::WIDTHS.get(i));
+fn style_name(style: LineStyle) -> &'static str {
+    let at = LineStyle::ALL.iter().position(|s| *s == style);
+    let name = at.and_then(|i| words::STYLES.get(i));
     name.copied().unwrap_or_default()
 }
 
-fn dash_name(dash: Dash) -> &'static str {
-    let at = Dash::ALL.iter().position(|d| *d == dash);
-    let name = at.and_then(|i| words::DASHES.get(i));
+fn bend_name(bend: Bend) -> &'static str {
+    let at = Bend::ALL.iter().position(|b| *b == bend);
+    let name = at.and_then(|i| words::BENDS.get(i));
+    name.copied().unwrap_or_default()
+}
+
+fn head_name(head: Head) -> &'static str {
+    let at = Head::ALL.iter().position(|h| *h == head);
+    let name = at.and_then(|i| words::HEADS.get(i));
     name.copied().unwrap_or_default()
 }
 

@@ -10,7 +10,7 @@ use std::{
 
 use application::ports::PortError;
 use domain::{
-    document::{Dash, FontName},
+    document::FontName,
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, Trace},
     scaling::{fit, scaled},
@@ -119,24 +119,15 @@ impl Type {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Nib {
     pub width: f32,
-    pub dash: Dash,
+    /// How long a dash, the gap after it, the next dash and so on are, in line widths. Round ends make
+    /// each dash one width longer and each gap as much shorter. Empty without gaps.
+    pub gaps: &'static [f32],
 }
 
 impl From<f32> for Nib {
     /// Without gaps.
     fn from(width: f32) -> Self {
-        let dash = Dash::Solid;
-        Self { width, dash }
-    }
-}
-
-/// How long a dash and the gap after it are, in line widths. Round ends make each dash one width longer
-/// and the gap as much shorter.
-fn pattern(dash: Dash) -> Option<[f32; 2]> {
-    match dash {
-        Dash::Solid => None,
-        Dash::Dashed => Some([2.2, 2.6]),
-        Dash::Dotted => Some([0.0, 2.0]),
+        Self { width, gaps: &[] }
     }
 }
 
@@ -554,17 +545,15 @@ fn cut_short(start: &str) -> String {
 /// How exactly the way around a figure is measured, in drawing units.
 const LENGTH_TOLERANCE: f32 = 0.25;
 
-/// `dash` stretched a little, so that it fits a whole number of times into `length`.
-fn closed_up(dash: [f32; 2], length: f32) -> [f32; 2] {
-    let one = dash[0] + dash[1];
+/// `gaps` stretched a little, so that they fit a whole number of times into `length`.
+fn closed_up(gaps: &[f32], length: f32) -> Vec<f32> {
+    let one: f32 = gaps.iter().sum();
     let times = (length / one).round().max(1.0);
     let stretch = length / (one * times);
     // A figure can be so small that there is no way around it.
-    if stretch.is_finite() && stretch > 0.0 {
-        dash.map(|v| v * stretch)
-    } else {
-        dash
-    }
+    let is_sound = stretch.is_finite() && stretch > 0.0;
+    let stretch = if is_sound { stretch } else { 1.0 };
+    gaps.iter().map(|v| v * stretch).collect()
 }
 
 fn area(r: DipRect) -> D2D_RECT_F {
@@ -676,7 +665,7 @@ impl Painter<'_> {
     /// A line around `r`, centred on its edge.
     pub fn outline(&self, r: DipRect, radius: f32, nib: impl Into<Nib>, colour: Colour) {
         let nib = nib.into();
-        if nib.dash != Dash::Solid {
+        if !nib.gaps.is_empty() {
             // SAFETY: as in `fill`.
             let shape = unsafe {
                 let factory = &self.studio.factory;
@@ -724,20 +713,21 @@ impl Painter<'_> {
             return;
         };
         let (factory, width) = (&self.studio.factory, nib.width);
-        let style = pattern(nib.dash).and_then(|dash| {
-            let dash = if is_closed {
+        let has_gaps = !nib.gaps.is_empty();
+        let style = has_gaps.then_some(nib.gaps).and_then(|gaps| {
+            let gaps = if is_closed {
                 // SAFETY: as in `fill`.
                 let length = unsafe { shape.ComputeLength(None, LENGTH_TOLERANCE) };
-                closed_up(dash, length.ok()? / width)
+                closed_up(gaps, length.ok()? / width)
             } else {
-                dash
+                gaps.to_vec()
             };
             let properties = D2D1_STROKE_STYLE_PROPERTIES {
                 dashStyle: D2D1_DASH_STYLE_CUSTOM,
                 ..ROUND
             };
             // SAFETY: the description outlives the call.
-            unsafe { factory.CreateStrokeStyle(&properties, Some(&dash)) }.ok()
+            unsafe { factory.CreateStrokeStyle(&properties, Some(&gaps)) }.ok()
         });
         let style = style.as_ref().unwrap_or(&self.studio.round);
         // SAFETY: as in `fill`.

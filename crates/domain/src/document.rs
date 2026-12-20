@@ -8,9 +8,11 @@
 
 mod badge;
 mod choices;
+mod course;
 mod figure;
 mod fit;
 mod geom;
+mod head;
 mod history;
 mod icon;
 mod line;
@@ -24,20 +26,21 @@ use std::sync::Arc;
 
 pub use badge::{BADGE_TIP, Badge, DOWN};
 pub use choices::Choices;
+pub use course::{Bend, Course};
 pub use figure::{Figure, ROUND_CORNER};
 pub use fit::Fit;
 pub use geom::{Circle, PicPoint, PicRect};
+pub use head::{Arrow, Head, Part};
 pub use history::{History, MAX_UNDO_STEPS};
 pub use icon::{ICON_LINE, ICON_SIZE, Icon};
-pub use line::{Dash, Line, LineWidth};
+pub use line::{DOUBLE_APART, DOUBLE_WIDTH, Line, LineStyle, LineWidth, WAVE_HEIGHT, WAVE_LENGTH};
 pub use mark::{
-    ARROW_HEAD_ANGLE, ARROW_HEAD_LENGTH, ARROW_WIDTH, BADGE_FONT_SIZE, BADGE_RADIUS, FIGURE_WIDTH,
-    FontName, HIGHLIGHTER_ALPHA, MAX_FONT_GROWTH, MAX_FONT_NAME_CHARS, MAX_TEXT_CHARS, Mark,
-    MarkId, PEN_WIDTH, Shape, Swatch, TEXT_SIZE, Text,
+    BADGE_FONT_SIZE, BADGE_RADIUS, FontName, HIGHLIGHTER_ALPHA, MAX_FONT_GROWTH,
+    MAX_FONT_NAME_CHARS, MAX_TEXT_CHARS, Mark, MarkId, Shape, Swatch, TEXT_SIZE, Text,
 };
 pub use redact::COVER_ARGB;
 pub use reshape::Handle;
-pub use shape::{TEXT_LINE_HEIGHT, arrow_head, badge_circle};
+pub use shape::{TEXT_LINE_HEIGHT, badge_circle};
 pub use stroke::{MAX_STROKE_POINTS, Stroke, StrokeBuilder};
 
 use crate::geometry::{PxRect, PxSize};
@@ -80,6 +83,8 @@ pub enum DocumentError {
     EmptyText,
     #[error("only text marks have text")]
     NotText,
+    #[error("only arrows have a head and a bend")]
+    NotArrow,
     #[error("only step numbers have a badge")]
     NotStep,
     #[error("only figures have another figure in the same box")]
@@ -211,32 +216,36 @@ impl Document {
         redact::copy_covered(&self.picture, &covers, self.crop(), rows);
     }
 
-    /// An arrow as dragged. With `snap` (Shift) it turns in 45 degree steps. Use the same call to show
-    /// the arrow while dragging and to add it afterwards, so what is shown is what is made.
+    /// An arrow as dragged between two ends. With `snap` (Shift) it turns in 45 degree steps. Use the
+    /// same call to show the arrow while dragging and to add it afterwards, so what is shown is what is
+    /// made.
     pub fn arrow_from_drag(
         &self,
-        from: PicPoint,
-        to: PicPoint,
+        [from, to]: [PicPoint; 2],
         colour: Swatch,
-        line: Line,
+        choices: &Choices,
         snap: bool,
     ) -> Shape {
         let area = self.area();
-        if snap && from.is_finite() && to.is_finite() {
-            let from = area.clamp_point(from);
-            let to = snap_to_45(from, area.clamp_point(to), area);
-            return Shape::Arrow {
-                from,
-                to,
-                colour,
-                line,
-            };
-        }
+        // What is no number stays one, and is refused later.
+        let is_sound = from.is_finite() && to.is_finite();
+        let (from, to) = if is_sound {
+            (area.clamp_point(from), area.clamp_point(to))
+        } else {
+            (from, to)
+        };
+        let to = if snap && is_sound {
+            snap_to_45(from, to, area)
+        } else {
+            to
+        };
         Shape::Arrow {
             from,
             to,
+            course: choices.bend.course(from, to, area),
             colour,
-            line,
+            line: choices.line,
+            head: choices.head,
         }
     }
 
@@ -473,10 +482,52 @@ impl Document {
         self.replacing(index, shape)
     }
 
-    /// The mark drawn with another line. Refused for marks without one.
-    pub fn with_line(&self, id: MarkId, line: Line) -> Result<Self, DocumentError> {
+    /// The mark drawn with a thicker or thinner line. Refused for marks without one.
+    pub fn with_width(&self, id: MarkId, width: LineWidth) -> Result<Self, DocumentError> {
+        self.with_line(id, |line| Line { width, ..line })
+    }
+
+    /// The mark drawn with a line of another style. Refused for marks without one.
+    pub fn with_style(&self, id: MarkId, style: LineStyle) -> Result<Self, DocumentError> {
+        self.with_line(id, |line| Line { style, ..line })
+    }
+
+    fn with_line(
+        &self,
+        id: MarkId,
+        change: impl FnOnce(Line) -> Line,
+    ) -> Result<Self, DocumentError> {
         let (index, mark) = self.find(id)?;
-        let shape = mark.shape.relined(line).ok_or(DocumentError::NoLine)?;
+        let line = mark.shape.line().ok_or(DocumentError::NoLine)?;
+        let shape = mark.shape.relined(change(line));
+        self.replacing(index, shape.ok_or(DocumentError::NoLine)?)
+    }
+
+    /// The arrow with another head. Refused for every other mark.
+    pub fn with_head(&self, id: MarkId, wanted: Head) -> Result<Self, DocumentError> {
+        let (index, mark) = self.find(id)?;
+        let mut shape = mark.shape.clone();
+        let Shape::Arrow { head, .. } = &mut shape else {
+            return Err(DocumentError::NotArrow);
+        };
+        *head = wanted;
+        self.replacing(index, shape)
+    }
+
+    /// The arrow with another way between its ends. One that has such a way already keeps its shape.
+    /// Refused for every other mark.
+    pub fn with_bend(&self, id: MarkId, wanted: Bend) -> Result<Self, DocumentError> {
+        let (index, mark) = self.find(id)?;
+        let mut shape = mark.shape.clone();
+        let Shape::Arrow {
+            from, to, course, ..
+        } = &mut shape
+        else {
+            return Err(DocumentError::NotArrow);
+        };
+        if course.bend() != wanted {
+            *course = wanted.course(*from, *to, self.area());
+        }
         self.replacing(index, shape)
     }
 
@@ -646,18 +697,25 @@ impl Document {
             Shape::Arrow {
                 from,
                 to,
+                course,
                 colour,
                 line,
+                head,
             } => {
                 let (from, to) = (self.fitted_point(from)?, self.fitted_point(to)?);
+                if let Some(point) = course.point() {
+                    self.fitted_point(point)?;
+                }
                 if from.distance(to) < MIN_DRAG {
                     return Err(DocumentError::TooSmall);
                 }
                 Shape::Arrow {
                     from,
                     to,
+                    course: course.mapped(|p| area.clamp_point(p)),
                     colour,
                     line,
+                    head,
                 }
             }
             Shape::Figure {
@@ -933,8 +991,10 @@ mod tests {
             Shape::Arrow {
                 from: pt(10.0, 10.0),
                 to: pt(40.0, 30.0),
+                course: Course::Curve(pt(12.0, 28.0)),
                 colour: Swatch::Green,
                 line: Line::default(),
+                head: Head::default(),
             },
             frame(10.0, 10.0, 40.0, 30.0),
             Shape::Text {
@@ -1008,10 +1068,9 @@ mod tests {
         let (d, a) = add(
             &d,
             d.arrow_from_drag(
-                pt(20.0, 150.0),
-                pt(80.0, 150.0),
+                [pt(20.0, 150.0), pt(80.0, 150.0)],
                 Swatch::Blue,
-                Line::default(),
+                &Choices::default(),
                 false,
             ),
         );
@@ -1170,8 +1229,10 @@ mod tests {
             Shape::Arrow {
                 from: pt(nan, 0.0),
                 to: pt(50.0, 50.0),
+                course: Course::Straight,
                 colour: Swatch::Blue,
                 line: Line::default(),
+                head: Head::default(),
             },
             Shape::Text {
                 at: pt(nan, nan),
@@ -1205,10 +1266,9 @@ mod tests {
             DocumentError::NotFinite
         );
         let arrow = d.arrow_from_drag(
-            pt(nan, 0.0),
-            pt(10.0, 10.0),
+            [pt(nan, 0.0), pt(10.0, 10.0)],
             Swatch::Blue,
-            Line::default(),
+            &Choices::default(),
             true,
         );
         assert_eq!(d.with_mark(arrow).unwrap_err(), DocumentError::NotFinite);
@@ -1239,8 +1299,10 @@ mod tests {
         let dot = d.with_mark(Shape::Arrow {
             from: pt(5.0, 5.0),
             to: pt(5.5, 5.5),
+            course: Course::Straight,
             colour: Swatch::Blue,
             line: Line::default(),
+            head: Head::default(),
         });
         assert_eq!(dot.unwrap_err(), DocumentError::TooSmall);
         // A frame or a cover dragged right off the picture has nothing left.
@@ -1256,10 +1318,9 @@ mod tests {
         let (d, a) = add(
             &d,
             d.arrow_from_drag(
-                pt(100.0, 100.0),
-                pt(260.0, 112.0),
+                [pt(100.0, 100.0), pt(260.0, 112.0)],
                 Swatch::Orange,
-                Line::default(),
+                &Choices::default(),
                 true,
             ),
         );

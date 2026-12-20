@@ -53,7 +53,7 @@ impl Popup {
             Self::Fonts(list) => list.lay(plan.popup(plan.tray(tray), font_list::SIZE)),
             Self::Icons(grid) => grid.lay(plan.popup(plan.icons_button(), icon_grid::SIZE)),
             Self::Lines(menu) => {
-                let size = line_menu::size(menu.has_dashes());
+                let size = line_menu::size(menu.offer());
                 menu.lay(plan.popup(plan.line_button(tray), size));
             }
         }
@@ -75,9 +75,15 @@ impl Popup {
         }
     }
 
-    pub fn turn_wheel(&mut self, notches: f32) {
-        if let Self::Fonts(list) = self {
-            list.turn_wheel(notches);
+    /// Answers with what the wheel chose, if it chooses something here.
+    pub fn turn_wheel(&mut self, notches: f32) -> Option<EditorCommand> {
+        match self {
+            Self::Fonts(list) => {
+                list.turn_wheel(notches);
+                None
+            }
+            Self::Icons(_) => None,
+            Self::Lines(menu) => Some(menu.turn_wheel(notches)),
         }
     }
 
@@ -106,11 +112,11 @@ impl Popup {
     }
 
     /// What Enter would take.
-    pub fn news(&self) -> Option<&str> {
+    pub fn news(&self) -> Option<String> {
         match self {
-            Self::Fonts(list) => list.news(),
-            Self::Icons(grid) => grid.news(),
-            Self::Lines(menu) => menu.news(),
+            Self::Fonts(list) => list.news().map(str::to_owned),
+            Self::Icons(grid) => grid.news().map(str::to_owned),
+            Self::Lines(menu) => Some(menu.news()),
         }
     }
 }

@@ -90,21 +90,25 @@ impl Figure {
 
     /// Whether a point is on the line of the figure, give or take `reach`, or inside a filled one.
     pub(super) fn is_under(self, r: PicRect, is_filled: bool, p: PicPoint, reach: f32) -> bool {
-        let corners = self.corners(r);
-        let next = corners.iter().cycle().skip(1);
-        let mut is_inside = false;
-        for (a, b) in corners.iter().zip(next) {
-            if distance_to_segment(p, *a, *b) <= reach {
-                return true;
-            }
-            // Every side that a line from the point to the far right crosses changes the answer.
-            if (a.y > p.y) != (b.y > p.y) {
-                let x = a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x);
-                is_inside ^= x > p.x;
-            }
-        }
-        is_filled && is_inside
+        is_on(&self.corners(r), is_filled, p, reach)
     }
+}
+
+/// Whether a point is on the line around `corners`, give or take `reach`, or inside a filled one.
+pub(super) fn is_on(corners: &[PicPoint], is_filled: bool, p: PicPoint, reach: f32) -> bool {
+    let next = corners.iter().cycle().skip(1);
+    let mut is_inside = false;
+    for (a, b) in corners.iter().zip(next) {
+        if distance_to_segment(p, *a, *b) <= reach {
+            return true;
+        }
+        // Every side that a line from the point to the far right crosses changes the answer.
+        if (a.y > p.y) != (b.y > p.y) {
+            let x = a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x);
+            is_inside ^= x > p.x;
+        }
+    }
+    is_filled && is_inside
 }
 
 /// The corner of a star or a pentagon after `tenths` of the way around, from the top, as shares of the

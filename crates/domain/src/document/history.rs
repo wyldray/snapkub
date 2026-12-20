@@ -87,18 +87,36 @@ impl History {
         if next.looks_like(self.current()) {
             return;
         }
-        let revision = self.next_revision;
-        self.next_revision = self.next_revision.saturating_add(1);
-        let entry = Entry {
-            document: next,
-            revision,
-        };
+        let entry = self.numbered(next);
         let before = std::mem::replace(&mut self.present, entry);
         match self.drag {
             Drag::None => self.step_on_from(before),
             Drag::Begun => self.drag = Drag::Going(before),
             Drag::Going(_) => {}
         }
+    }
+
+    /// Makes `next` the current document as a part of the last step, for changes that people try one
+    /// after the other. Not for use during a drag.
+    pub fn amend(&mut self, next: Document) {
+        match self.past.back() {
+            None => return self.commit(next),
+            // Back where they began: that is no step.
+            Some(before) if before.document.looks_like(&next) => {
+                if let Some(before) = self.past.pop_back() {
+                    self.present = before;
+                }
+            }
+            Some(_) if next.looks_like(self.current()) => return,
+            Some(_) => self.present = self.numbered(next),
+        }
+        self.future.clear();
+    }
+
+    fn numbered(&mut self, document: Document) -> Entry {
+        let revision = self.next_revision;
+        self.next_revision = self.next_revision.saturating_add(1);
+        Entry { document, revision }
     }
 
     /// Redo is forgotten, since it belonged to a different future.
@@ -282,6 +300,27 @@ mod tests {
         assert_eq!(marks(&h), 0);
         assert!(h.redo() && h.redo());
         assert_eq!(moved_to(&h), 40.0);
+    }
+
+    #[test]
+    fn what_people_try_one_after_the_other_is_one_step() {
+        let mut h = History::new(blank());
+        h.commit(with_step(&blank(), 10.0));
+        let safe = h.revision();
+        h.mark_saved_as(safe);
+        h.commit(with_step(h.current(), 20.0));
+        let one = h.current().without_mark(h.current().marks()[1].id).unwrap();
+        h.amend(with_step(&one, 30.0));
+        h.amend(with_step(&one, 40.0));
+        assert_eq!(marks(&h), 2);
+        assert!(h.is_dirty());
+        assert!(h.undo());
+        assert_eq!((marks(&h), h.revision()), (1, safe));
+        assert!(h.redo());
+        // Back to how it was before the first try: nothing to undo, and nothing to lose.
+        h.amend(one);
+        assert_eq!((marks(&h), h.is_dirty(), h.can_redo()), (1, false, false));
+        assert!(h.undo() && !h.can_undo());
     }
 
     #[test]

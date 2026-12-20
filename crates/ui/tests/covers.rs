@@ -4,8 +4,8 @@
 
 use domain::{
     document::{
-        Badge, Document, Figure, Handle, Icon, Line, MarkId, PicPoint, PicRect, Shape, Stroke,
-        Swatch, Text,
+        Badge, Bend, Document, Figure, Handle, Head, Icon, Line, LineStyle, LineWidth, MarkId,
+        PicPoint, PicRect, Shape, Stroke, Swatch, Text,
     },
     geometry::{PxPoint, PxRect, PxSize},
     picture::Picture,
@@ -43,11 +43,15 @@ impl Dice {
     fn shape(&mut self, placed: &Picture) -> Option<Shape> {
         let (from, to, colour) = (self.spot(), self.spot(), self.colour());
         let stroke = || Stroke::new(&[from, to]);
-        Some(match self.below(12) {
+        let line = Line {
+            width: LineWidth::nearest(self.between(1.0, 12.0)),
+            style: LineStyle::ALL[self.below(8) as usize],
+        };
+        Some(match self.below(13) {
             0 => Shape::Pen {
                 stroke: stroke()?,
                 colour,
-                line: Line::default(),
+                line,
             },
             1 => Shape::Highlighter {
                 rect: PicRect::between(from, to),
@@ -68,19 +72,27 @@ impl Dice {
             4 => Shape::Figure {
                 rect: PicRect::between(from, to),
                 colour,
-                line: Line::default(),
+                line,
                 figure: Figure::ALL[self.below(8) as usize],
                 is_filled: self.below(2) == 0,
             },
             5 => Shape::Icon {
                 rect: PicRect::between(from, from.offset(40.0, 40.0)),
                 colour,
-                line: Line::default(),
+                line,
                 icon: Icon::Info,
             },
             6 => Shape::Picture {
                 rect: PicRect::between(from, from.offset(to.x / 4.0 + 8.0, to.y / 4.0 + 8.0)),
                 picture: placed.clone(),
+            },
+            7 => Shape::Arrow {
+                from,
+                to,
+                course: Bend::ALL[self.below(4) as usize].course(from, to, PicRect::of_size(SIZE)),
+                colour,
+                line,
+                head: Head::ALL[self.below(8) as usize],
             },
             _ => {
                 let (w, h) = (self.between(-90.0, 90.0), self.between(-20.0, 20.0));

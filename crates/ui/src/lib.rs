@@ -26,6 +26,7 @@ pub mod setup_page;
 pub mod sheet;
 mod step_badge;
 pub mod strings;
+mod strokes;
 pub mod surface;
 mod svg_path;
 pub mod switch;

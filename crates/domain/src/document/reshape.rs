@@ -7,8 +7,8 @@ use super::badge::direction;
 use super::geom::{PicPoint, PicRect};
 use super::mark::Shape;
 
-/// A grip on a selected mark. Boxes and strokes have the eight round the box; arrows have their two ends,
-/// and step numbers that point have their tip.
+/// A grip on a selected mark. Boxes and strokes have the eight round the box; arrows have their two ends
+/// and their bend, and step numbers that point have their tip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
     TopLeft,
@@ -21,6 +21,8 @@ pub enum Handle {
     Left,
     Start,
     End,
+    /// What shapes the way between the ends of an arrow.
+    Bend,
 }
 
 impl Handle {
@@ -109,7 +111,13 @@ impl Shape {
     /// Where to draw the grips. Marks with no grips, such as text, can only be moved.
     pub fn handles(&self, density: f32) -> Vec<(Handle, PicPoint)> {
         match self {
-            Self::Arrow { from, to, .. } => vec![(Handle::Start, *from), (Handle::End, *to)],
+            Self::Arrow {
+                from, to, course, ..
+            } => {
+                let bend = course.grip(*from, *to).map(|at| (Handle::Bend, at));
+                let ends = [(Handle::Start, *from), (Handle::End, *to)];
+                ends.into_iter().chain(bend).collect()
+            }
             Self::Pen { .. }
             | Self::Highlighter { .. }
             | Self::Figure { .. }
@@ -138,11 +146,26 @@ impl Shape {
     ) -> Option<Self> {
         let mut shape = self.clone();
         match &mut shape {
-            Self::Arrow { from, to: tip, .. } => match handle {
-                Handle::Start => *from = end_for(*tip, to, constrain, area),
-                Handle::End => *tip = end_for(*from, to, constrain, area),
-                _ => return None,
-            },
+            Self::Arrow {
+                from,
+                to: tip,
+                course,
+                ..
+            } => {
+                let old = [*from, *tip];
+                match handle {
+                    Handle::Start => *from = end_for(*tip, to, constrain, area),
+                    Handle::End => *tip = end_for(*from, to, constrain, area),
+                    Handle::Bend if course.point().is_some() => {
+                        *course = course.shaped(to, old, constrain);
+                    }
+                    _ => return None,
+                }
+                let new = [*from, *tip];
+                if new != old {
+                    *course = course.stretched(old, new, area);
+                }
+            }
             Self::Figure { rect, .. } | Self::Highlighter { rect, .. } => {
                 *rect = dragged_box(*rect, handle, to, constrain, area)?;
             }
@@ -240,7 +263,9 @@ fn rescale(v: f32, from: (f32, f32), onto: (f32, f32)) -> f32 {
 mod tests {
     use super::*;
     use crate::document::badge::{Badge, DOWN};
+    use crate::document::course::Course;
     use crate::document::figure::Figure;
+    use crate::document::head::Head;
     use crate::document::icon::Icon;
     use crate::document::line::Line;
     use crate::document::mark::Swatch;
@@ -383,8 +408,10 @@ mod tests {
         let a = Shape::Arrow {
             from: pt(100.0, 100.0),
             to: pt(200.0, 100.0),
+            course: Course::Straight,
             colour: Swatch::Blue,
             line: Line::default(),
+            head: Head::default(),
         };
         let moved = a
             .reshaped(Handle::End, pt(230.0, 40.0), false, AREA)

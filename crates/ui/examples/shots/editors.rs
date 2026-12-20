@@ -7,7 +7,7 @@ use std::{
 
 use application::edit::{Editing, Tool};
 use domain::{
-    document::{Badge, Dash, Figure, Icon, LineWidth, Swatch},
+    document::{Badge, Bend, Figure, Head, Icon, LineStyle, LineWidth, Swatch},
     geometry::{DipPoint, DipRect, PxPoint, PxSize, Scale},
     picture::Picture,
 };
@@ -20,6 +20,9 @@ use ui::{
 };
 
 use crate::{report, shot};
+
+/// How large the picture is that people draw on, in design units.
+const PIECE: (f32, f32) = (616.0, 368.0);
 
 struct Desk<'a> {
     studio: &'a Studio,
@@ -131,7 +134,6 @@ fn landscape(studio: &Studio, scale: Scale) -> Picture {
 }
 
 pub fn editors(studio: &Studio, dir: &Path) {
-    const PIECE: (f32, f32) = (616.0, 368.0);
     let free = PxSize::new(2560, 1368);
     let rest = Touch::default();
     let settle = |desk: &mut Desk| {
@@ -232,41 +234,7 @@ pub fn editors(studio: &Studio, dir: &Path) {
         shot(studio, dir, name, &figures.editor, dark, 144, rest);
     }
 
-    let mut lines = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
-    let widths = || LineWidth::ALL.into_iter().zip(0i16..);
-    for (dash, column) in Dash::ALL.into_iter().zip(0i16..) {
-        for (width, row) in widths() {
-            lines.choose(Command::Dash(dash));
-            lines.choose(Command::Width(width));
-            let (x, y) = (f32::from(40 + column * 190), f32::from(36 + row * 62));
-            let colour = [Swatch::Orange, Swatch::Blue, Swatch::Yellow, Swatch::Green]
-                [usize::from(row.unsigned_abs())];
-            lines.drag(Tool::Arrow, colour, &[(x, y + 34.0), (x + 60.0, y)]);
-            let figure =
-                [Figure::Box, Figure::Ellipse, Figure::Star][usize::from(column.unsigned_abs())];
-            lines.choose(Command::Tool(Tool::Figure));
-            lines.choose(Command::Figure(figure));
-            lines.drag(
-                Tool::Figure,
-                colour,
-                &[(x + 84.0, y - 4.0), (x + 144.0, y + 38.0)],
-            );
-        }
-    }
-    for (width, row) in widths() {
-        lines.choose(Command::Tool(Tool::Icon));
-        lines.choose(Command::Icon(Icon::Warning));
-        lines.choose(Command::Width(width));
-        let at = (f32::from(70 + row * 80), 320.0);
-        lines.drag(Tool::Icon, Swatch::Orange, &[at]);
-    }
-    lines.choose(Command::Tool(Tool::Arrow));
-    lines.choose(Command::Width(LineWidth::Thick));
-    lines.choose(Command::Dash(Dash::Dashed));
-    lines.choose(Command::Lines);
-    for (name, dark) in [("editor-lines", false), ("editor-lines-dark", true)] {
-        shot(studio, dir, name, &lines.editor, dark, 144, rest);
-    }
+    line_shots(studio, dir, free, rest);
 
     let mut icons = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
     for (i, icon) in Icon::all().enumerate() {
@@ -340,4 +308,75 @@ pub fn editors(studio: &Studio, dir: &Path) {
     let mut desk = Desk::new(studio, (40.0, 16.0), Home::Clipboard, 192, dense);
     desk.choose(Command::Tool(Tool::Figure));
     shot(studio, dir, "editor-tiny", &desk.editor, true, 192, rest);
+}
+
+/// Every style, every head on every way, and widths from one end to the other.
+fn line_shots(studio: &Studio, dir: &Path, free: PxSize, rest: Touch) {
+    let colours = [Swatch::Orange, Swatch::Blue, Swatch::Green, Swatch::Black];
+    let colour = |i: usize| colours[i % colours.len()];
+    let mut styles = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
+    for (i, style) in LineStyle::ALL.into_iter().enumerate() {
+        let y = 26.0 + 46.0 * i as f32;
+        styles.choose(Command::Style(style));
+        let wave = |step: u8| {
+            let x = f32::from(step) * 4.0;
+            (470.0 + x, y + 10.0 * (x / 18.0).sin())
+        };
+        let scribble: Vec<(f32, f32)> = (0..30).map(wave).collect();
+        styles.drag(Tool::Pen, colour(i), &scribble);
+        styles.drag(Tool::Arrow, colour(i), &[(20.0, y), (190.0, y)]);
+        let figures = [Figure::Round, Figure::Ellipse, Figure::Star];
+        for (figure, x) in figures.into_iter().zip([220.0, 310.0, 395.0]) {
+            styles.choose(Command::Tool(Tool::Figure));
+            styles.choose(Command::Figure(figure));
+            let corners = [(x, y - 17.0), (x + 66.0, y + 17.0)];
+            styles.drag(Tool::Figure, colour(i), &corners);
+        }
+    }
+    styles.choose(Command::Tool(Tool::Pen));
+    styles.choose(Command::Style(LineStyle::DashDot));
+    styles.choose(Command::Lines);
+
+    let mut arrows = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
+    for (row, bend) in Bend::ALL.into_iter().enumerate() {
+        for (column, head) in Head::ALL.into_iter().enumerate() {
+            arrows.choose(Command::Bend(bend));
+            arrows.choose(Command::Head(head));
+            let (x, y) = (18.0 + 74.0 * column as f32, 70.0 + 92.0 * row as f32);
+            let ends = [(x, y), (x + 50.0, y - 46.0)];
+            arrows.drag(Tool::Arrow, colour(column), &ends);
+        }
+    }
+    let mut widths = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
+    widths.choose(Command::Head(Head::Solid));
+    let mut y = 12.0;
+    for units in [1.0, 2.0, 3.0, 4.0, 6.0, 9.0, 14.0, 22.0] {
+        widths.choose(Command::Width(LineWidth::nearest(units)));
+        y += 14.0 + 1.5 * units;
+        widths.drag(Tool::Arrow, Swatch::Blue, &[(30.0, y), (330.0, y)]);
+        widths.choose(Command::Tool(Tool::Icon));
+        widths.choose(Command::Icon(Icon::Warning));
+        widths.drag(Tool::Icon, Swatch::Orange, &[(400.0, y)]);
+        y += 14.0 + 1.5 * units;
+    }
+    for desk in [&mut arrows, &mut widths] {
+        desk.choose(Command::Tool(Tool::Arrow));
+        desk.choose(Command::Lines);
+    }
+    for (name, desk) in [
+        ("editor-lines", &styles),
+        ("editor-arrows", &arrows),
+        ("editor-widths", &widths),
+    ] {
+        shot(studio, dir, name, &desk.editor, false, 144, rest);
+        shot(
+            studio,
+            dir,
+            &format!("{name}-dark"),
+            &desk.editor,
+            true,
+            144,
+            rest,
+        );
+    }
 }

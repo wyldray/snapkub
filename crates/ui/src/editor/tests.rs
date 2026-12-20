@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use domain::{
-    document::{Badge, Figure, Icon, MAX_MARKS, PicPoint, Shape},
+    document::{Badge, Figure, Icon, Line, MAX_MARKS, PicPoint, Shape},
     picture::Picture,
 };
 
@@ -407,15 +407,17 @@ fn the_lines_stay_open_while_people_choose_and_change_what_was_touched_last() {
     desk.drag((150, 100), (150, 140));
     desk.choose(EditorCommand::Lines);
     assert_named(&desk.editor, "lines");
-    desk.choose(EditorCommand::Width(LineWidth::Heavy));
-    desk.choose(EditorCommand::Dash(Dash::Dashed));
+    desk.choose(EditorCommand::Width(LineWidth::nearest(11.0)));
+    desk.choose(EditorCommand::Thicker);
+    desk.choose(EditorCommand::Style(LineStyle::Dashed));
+    desk.choose(EditorCommand::Head(Head::Solid));
     let wanted = Line {
-        width: LineWidth::Heavy,
-        dash: Dash::Dashed,
+        width: LineWidth::nearest(12.0),
+        style: LineStyle::Dashed,
     };
     assert_eq!(line(&desk), Some(wanted));
     assert_eq!(
-        kind(&desk, EditorCommand::Dash(Dash::Dashed)),
+        kind(&desk, EditorCommand::Style(LineStyle::Dashed)),
         Some(Kind::Main)
     );
     assert!(desk.editor.popup.is_some());
@@ -428,9 +430,12 @@ fn the_lines_stay_open_while_people_choose_and_change_what_was_touched_last() {
     // Icons have widths only, and what is full of colour has no line at all.
     desk.tool(Tool::Icon);
     desk.choose(EditorCommand::Lines);
-    assert!(kind(&desk, EditorCommand::Width(LineWidth::Thin)).is_some());
-    assert!(kind(&desk, EditorCommand::Dash(Dash::Solid)).is_none());
+    assert!(kind(&desk, EditorCommand::Thinner).is_some());
+    assert!(kind(&desk, EditorCommand::Style(LineStyle::Solid)).is_none());
     desk.tool(Tool::Figure);
+    desk.choose(EditorCommand::Lines);
+    assert!(kind(&desk, EditorCommand::Style(LineStyle::Solid)).is_some());
+    assert!(kind(&desk, EditorCommand::Head(Head::Open)).is_none());
     assert_eq!(kind(&desk, EditorCommand::Lines), Some(Kind::Plain));
     desk.choose(EditorCommand::Filled);
     assert_eq!(kind(&desk, EditorCommand::Lines), Some(Kind::Off));
@@ -707,6 +712,83 @@ fn drawing_only_what_changed_looks_like_drawing_everything() {
         // What is left is too narrow for the next round.
         desk.choose(EditorCommand::Undo);
     }
+}
+
+#[test]
+fn the_knob_makes_lines_thicker_while_it_is_dragged_and_that_is_one_step() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Arrow);
+    desk.drag((100, 100), (300, 100));
+    desk.drag((150, 100), (150, 140));
+    let width = |desk: &Desk| {
+        let last = desk.editor.document().marks().last();
+        let line = last.and_then(|mark| mark.shape.line());
+        line.map(|line| line.width.units())
+    };
+    desk.choose(EditorCommand::Lines);
+    let places: Vec<DipRect> = [EditorCommand::Thinner, EditorCommand::Thicker]
+        .into_iter()
+        .filter_map(|command| {
+            let controls = desk.editor.controls();
+            controls
+                .iter()
+                .find(|c| c.command == command)
+                .map(|c| c.place)
+        })
+        .collect();
+    let middle = (places[0].right() + places[1].x) / 2.0;
+    let mut hand = |what, x: f32| {
+        let scale = desk.editor.scale;
+        let at = PxPoint::new(scale.px(x), scale.px(places[0].centre().y));
+        desk.editor.hand(what, at, false, &desk.studio)
+    };
+    assert_eq!(hand(Hand::Down, middle), Change::Anything);
+    for more in [5.0, 10.0, 400.0, -30.0] {
+        hand(Hand::Drag, middle + more);
+    }
+    hand(Hand::Up, middle - 30.0);
+    // The knob is free again.
+    hand(Hand::Over, middle + 50.0);
+    let thin = width(&desk).unwrap();
+    assert!(thin > 1.0 && thin < 11.0, "{thin}");
+    assert!(desk.editor.popup.is_some());
+    assert_eq!(desk.editor.turn_wheel(1.0), Change::Anything);
+    assert_eq!(width(&desk), Some(thin + 1.0));
+    assert_eq!(desk.key(ESCAPE, false), None);
+    assert_eq!(desk.key(Z, true), None);
+    assert_eq!(width(&desk), Some(LineWidth::default().units()));
+}
+
+#[test]
+fn an_arrow_is_bent_by_its_middle_and_the_hint_says_so() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Arrow);
+    desk.choose(EditorCommand::Bend(Bend::Curve));
+    desk.drag((100, 200), (300, 200));
+    let middle = |desk: &Desk| {
+        let mark = desk.editor.document().marks().last()?;
+        let Shape::Arrow {
+            from, to, course, ..
+        } = &mark.shape
+        else {
+            return None;
+        };
+        let way = course.points(*from, *to);
+        way.get(way.len() / 2).map(|p| (p.x.round(), p.y.round()))
+    };
+    let (x, y) = middle(&desk).unwrap();
+    assert!(y < 200.0);
+    desk.drag((x as i32, y as i32), (220, 260));
+    let (x, y) = middle(&desk).unwrap();
+    assert!(
+        (x - 220.0).abs() < 2.0 && (y - 260.0).abs() < 2.0,
+        "{x} {y}"
+    );
+    assert_eq!(desk.editor.hint()[1], words::PICKED_BEND);
+    desk.choose(EditorCommand::Bend(Bend::Straight));
+    let (_, y) = middle(&desk).unwrap();
+    assert!((y - 200.0).abs() < 2.0, "{y}");
+    assert_eq!(desk.editor.hint()[1], words::PICKED);
 }
 
 #[test]

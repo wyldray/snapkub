@@ -242,6 +242,8 @@ pub mod editor {
     pub const BACKDROP: [&str; 2] = ["พื้นหลัง (G)", "กดซ้ำเพื่อเอาออก"];
     /// Instead of what to do, while a mark that is there already is picked.
     pub const PICKED: &str = "ลากเพื่อย้าย กด Delete เพื่อลบ";
+    /// For arrows with a point in the middle that bends them.
+    pub const PICKED_BEND: &str = "ลากเพื่อย้าย ลากจุดกลางเพื่อดัดเส้น";
     pub const PICKED_TIP: &str = "ลากเพื่อย้าย ลากปลายแหลมเพื่อหมุน";
     /// Instead of what `STEP` says, for numbers with a tip.
     pub const STEP_TIP: &str = "คลิกจุดที่อยากชี้ ลากเพื่อหมุนไปทางอื่น";
@@ -277,10 +279,36 @@ pub mod editor {
     pub const FILLED: &str = "ระบายสีเต็มรูป";
 
     pub const LINES_TIP: &str = "ปรับเส้น";
-    /// In the order of `LineWidth::ALL`.
-    pub const WIDTHS: [&str; 4] = ["เส้นบาง", "เส้นหนาปกติ", "เส้นหนา", "เส้นหนามาก"];
-    /// In the order of `Dash::ALL`.
-    pub const DASHES: [&str; 3] = ["เส้นทึบ", "เส้นประ", "เส้นจุด"];
+    pub const ARROW_LINES_TIP: &str = "ปรับเส้นและหัวลูกศร";
+    /// One step thinner, and one step thicker.
+    pub const WIDTH_STEPS: [&str; 2] = ["บางลง", "หนาขึ้น"];
+    pub fn width(units: u8) -> String {
+        format!("ความหนา {units}")
+    }
+    /// In the order of `LineStyle::ALL`.
+    pub const STYLES: [&str; 8] = [
+        "เส้นทึบ",
+        "เส้นประ",
+        "เส้นประยาว",
+        "เส้นจุด",
+        "เส้นประสลับจุด",
+        "เส้นประสลับสองจุด",
+        "เส้นคู่",
+        "เส้นคลื่น",
+    ];
+    /// In the order of `Bend::ALL`.
+    pub const BENDS: [&str; 4] = ["แนวตรง", "แนวโค้ง", "หักมุมเดียว", "หักสองมุม"];
+    /// In the order of `Head::ALL`.
+    pub const HEADS: [&str; 8] = [
+        "หัวแบบเส้น",
+        "หัวทึบ",
+        "หัวแหลม",
+        "หัวกลวง",
+        "ปลายจุด",
+        "หัวสองข้าง",
+        "ขีดสองข้าง",
+        "ไม่มีหัว",
+    ];
 
     pub const ICONS_TIP: &str = "เลือกไอคอน";
     /// In the order of `Icon::all`.
