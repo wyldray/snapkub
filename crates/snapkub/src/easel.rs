@@ -75,6 +75,8 @@ pub struct Easel {
     /// How the marks in the next editor look at first, and the tool that people had in their hand last.
     choices: Choices,
     tool: Tool,
+    /// The next editor takes all of the screen, as the last one did.
+    fills_screen: bool,
 }
 
 struct Work {
@@ -110,12 +112,15 @@ impl Easel {
             saving: None,
             choices: Choices::default(),
             tool: Tool::Pen,
+            fills_screen: false,
         }
     }
 
-    /// Marks look like this from now on, until people choose something else.
-    pub fn begin_with(&mut self, choices: Choices) {
+    /// Marks look like this from now on, and editors take all of the screen or not, until people
+    /// choose something else.
+    pub fn begin_with(&mut self, choices: Choices, fills_screen: bool) {
         self.choices = choices;
+        self.fills_screen = fills_screen;
     }
 
     pub fn is_still(&self) -> bool {
@@ -251,7 +256,8 @@ impl Easel {
         let home = order.subject.home(pictures);
         let picture = order.shelf.picture()?;
         let (kit, hand) = (self.kit.clone(), (self.tool, self.choices.clone()));
-        EditorWindow::open(kit, picture, density, home, hand, Some(order.from))
+        let from = Some(order.from);
+        EditorWindow::open(kit, picture, density, home, hand, from, self.fills_screen)
     }
 
     /// While `is_choosing` the frozen screens lie on top, and no other editor may come up.
@@ -277,6 +283,10 @@ impl Easel {
             around.asks.push(Ask::Keep(self.choices.clone()));
         }
         self.tool = work.window.tool();
+        if work.window.fills_screen() != self.fills_screen {
+            self.fills_screen = work.window.fills_screen();
+            around.asks.push(Ask::FillScreen(self.fills_screen));
+        }
         if !work.window.is_asking() && !work.window.is_closing() {
             self.then = None;
         }
@@ -423,8 +433,8 @@ impl Work {
             // The window does this itself. Here is what it could not do.
             Want::CopyWords { .. } => return Err(notice::COPY_FAILED),
             Want::Read => self.read(around)?,
-            // Saving is not over at once.
-            Want::Save | Want::PasteWords => {}
+            // Saving is not over at once, and the window does the rest itself.
+            Want::Save | Want::PasteWords | Want::Reshape | Want::Minimise => {}
         }
         Ok(())
     }

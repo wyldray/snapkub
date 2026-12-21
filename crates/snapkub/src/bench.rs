@@ -258,9 +258,10 @@ impl Bench {
         }
     }
 
-    /// Marks look like this from now on, until people choose something else.
-    pub fn begin_with(&mut self, choices: Choices) {
-        self.easel.begin_with(choices);
+    /// Marks look like this from now on, and editors take all of the screen or not, until people
+    /// choose something else.
+    pub fn begin_with(&mut self, choices: Choices, fills_screen: bool) {
+        self.easel.begin_with(choices, fills_screen);
     }
 
     /// The capture key changed.

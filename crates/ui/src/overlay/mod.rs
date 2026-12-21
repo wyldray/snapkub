@@ -291,6 +291,7 @@ impl Overlay {
             | Input::Leave
             | Input::Wheel(_)
             | Input::Activated
+            | Input::Minimised(_)
             | Input::Asked(_) => {}
         }
         None

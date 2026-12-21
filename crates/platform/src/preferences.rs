@@ -2,16 +2,18 @@
 
 use std::{mem::size_of, time::Duration};
 
+use domain::geometry::PxSize;
 use windows::{
     Win32::{
         Graphics::Gdi::{COLOR_WINDOW, GetSysColor},
         System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+            HiDpi::GetSystemMetricsForDpi,
             Input::KeyboardAndMouse::GetDoubleClickTime,
             WindowsAndMessaging::{
-                SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_ACTION,
-                SystemParametersInfoW,
+                SM_CXDOUBLECLK, SM_CYDOUBLECLK, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
+                SYSTEM_PARAMETERS_INFO_ACTION, SystemParametersInfoW,
             },
         },
     },
@@ -69,6 +71,14 @@ fn is_dark(colour: u32) -> bool {
 pub fn double_click_time() -> Duration {
     // SAFETY: takes no arguments.
     Duration::from_millis(unsafe { GetDoubleClickTime() }.into())
+}
+
+/// The second press of a double click comes within a box this large around the first, on a screen
+/// with `dpi`.
+pub fn double_click_box(dpi: u32) -> PxSize {
+    // SAFETY: takes plain numbers.
+    let side = |which| unsafe { GetSystemMetricsForDpi(which, dpi) };
+    PxSize::new(side(SM_CXDOUBLECLK), side(SM_CYDOUBLECLK))
 }
 
 /// Fills `value`, or leaves it as it was when Windows has no answer.

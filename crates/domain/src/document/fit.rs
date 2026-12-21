@@ -5,8 +5,6 @@ use super::Document;
 use super::geom::PicPoint;
 use crate::geometry::{PxPoint, PxRect, PxSize};
 
-/// How much larger than life a small picture is shown at most. Whole steps keep its pixels sharp.
-const LARGEST: f32 = 2.0;
 /// So many times as high as it is wide, a picture is higher than any screen: one that stands on its side is
 /// 1.78 times as high. Those are always shown as a whole.
 const LONG_FROM: f32 = 1.9;
@@ -28,10 +26,19 @@ pub struct Fit {
 }
 
 impl Fit {
+    /// How much larger than life a small picture is shown at most in a window of its usual size.
+    /// Whole steps keep its pixels sharp.
+    pub const LARGEST: f32 = 2.0;
+
     /// As large as `room` allows and in the middle of it. A picture that fits is never blurred: it is
     /// shown pixel for pixel, or twice as large if even that fits. A long one is as wide as `room`
     /// allows, and its upper end is in sight.
     pub fn new(document: &Document, room: PxRect) -> Self {
+        Self::up_to(document, room, Self::LARGEST)
+    }
+
+    /// As `new`, but a small picture may grow to `largest` times its size.
+    pub fn up_to(document: &Document, room: PxRect, largest: f32) -> Self {
         let kept = document.crop();
         let padding = document.padding();
         let whole = |side: i32| side.max(1) as f32 + 2.0 * padding as f32;
@@ -43,7 +50,7 @@ impl Fit {
             across.min(room.h as f32 / whole(kept.h))
         };
         let zoom = if most >= 1.0 {
-            most.min(LARGEST).floor()
+            most.min(largest.max(1.0)).floor()
         } else {
             most.max(f32::EPSILON)
         };
@@ -166,6 +173,24 @@ mod tests {
     fn a_tiny_one_is_doubled_but_never_more() {
         let fit = Fit::new(&document(40, 20), ROOM);
         assert_eq!((fit.zoom(), fit.image().w), (2.0, 80));
+    }
+
+    #[test]
+    fn a_window_that_fills_the_screen_lets_a_tiny_one_grow_further_in_whole_steps() {
+        let room = PxRect::new(100, 50, 1900, 1000);
+        let fit = Fit::up_to(&document(300, 200), room, 4.0);
+        assert_eq!(
+            (fit.zoom(), fit.image().size()),
+            (4.0, PxSize::new(1200, 800))
+        );
+        // As large as it fits, and never blurred.
+        let fit = Fit::up_to(&document(600, 400), room, 4.0);
+        assert_eq!(fit.zoom(), 2.0);
+        assert!(fit.sheet().w <= room.w && fit.sheet().h <= room.h);
+        assert_eq!(
+            Fit::up_to(&document(40, 20), ROOM, 2.0),
+            Fit::new(&document(40, 20), ROOM)
+        );
     }
 
     #[test]

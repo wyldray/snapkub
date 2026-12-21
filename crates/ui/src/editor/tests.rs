@@ -103,6 +103,95 @@ impl Desk {
 
 const ENTER: u16 = 0x0D;
 const ESCAPE: u16 = 0x1B;
+const F11: u16 = keys::F11;
+
+#[test]
+fn the_window_fills_the_screen_and_goes_back_while_the_work_in_it_stays() {
+    let mut desk = Desk::with(Home::Clipboard, PxSize::new(300, 200));
+    let (usual, corner) = (desk.editor.plan.size, desk.editor.sheet_place());
+    assert_eq!(desk.editor.fit().zoom(), 2.0);
+    desk.tool(Tool::Text);
+    desk.click((20, 20));
+    desk.write("กด");
+    // F11 belongs to the window, also while people type.
+    assert_eq!(desk.key(F11, false), Some(Want::Reshape));
+    assert!(desk.editor.fills_screen() && desk.editor.is_writing());
+    let full = desk.editor.plan.size;
+    assert!(full.w > usual.w && full.h > usual.h);
+    // Larger and still sharp, and what comes out is as large as before.
+    assert_eq!(desk.editor.fit().zoom(), 4.0);
+    assert_eq!(
+        desk.editor.finished(&desk.studio).unwrap().size(),
+        PxSize::new(300, 200)
+    );
+    let scene = assert_named(&desk.editor, "filling the screen");
+    // The key is said apart from the name.
+    let name = words::USUAL_SIZE.split(" (").next().unwrap();
+    assert!(named(&scene, name).role == Role::Button);
+    named(&scene, words::MINIMISE);
+    // A drag lands where it is on the picture, however large that is shown.
+    desk.tool(Tool::Highlighter);
+    desk.drag((40, 40), (120, 80));
+    let mark = desk
+        .editor
+        .document()
+        .marks()
+        .last()
+        .map(|m| m.shape.extent());
+    // In the pixel of the picture under the middle of the pixel on the screen.
+    let place = mark.map(|r| [r.left, r.top, r.right, r.bottom].map(f32::floor));
+    assert_eq!(place, Some([10.0, 10.0, 30.0, 20.0]));
+    assert_eq!(desk.choose(EditorCommand::FillScreen), Some(Want::Reshape));
+    assert_eq!(
+        (desk.editor.plan.size, desk.editor.sheet_place()),
+        (usual, corner)
+    );
+    assert_eq!(desk.marks(), 2);
+}
+
+#[test]
+fn a_picture_as_large_as_the_screen_has_no_screen_left_to_fill() {
+    let mut desk = Desk::with(Home::Clipboard, FREE);
+    let controls = desk.editor.controls();
+    let fill = controls
+        .iter()
+        .find(|c| c.command == EditorCommand::FillScreen);
+    assert_eq!(
+        fill.map(|c| (c.kind, c.tip)),
+        Some((Kind::Off, Some(words::FILLS_ALREADY)))
+    );
+    // Nothing that was open goes away for nothing.
+    desk.choose(EditorCommand::Fonts);
+    assert_eq!(desk.key(F11, false), None);
+    assert!(!desk.editor.fills_screen() && desk.editor.popup.is_some());
+}
+
+#[test]
+fn f11_fills_the_screen_also_while_the_list_of_fonts_is_open() {
+    let mut desk = Desk::with(Home::Clipboard, PxSize::new(300, 200));
+    desk.tool(Tool::Text);
+    desk.choose(EditorCommand::Fonts);
+    assert!(desk.editor.popup.is_some());
+    assert_eq!(desk.key(F11, false), Some(Want::Reshape));
+    assert!(desk.editor.fills_screen());
+}
+
+#[test]
+fn going_down_to_the_taskbar_leaves_the_question_and_the_words_as_they_are() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Arrow);
+    desk.drag((50, 50), (200, 200));
+    assert_eq!(desk.choose(EditorCommand::Close), None);
+    assert_eq!(desk.choose(EditorCommand::Minimise), Some(Want::Minimise));
+    assert!(desk.editor.is_asking());
+    desk.escape();
+    desk.tool(Tool::Text);
+    desk.click((20, 20));
+    desk.write("กด");
+    assert_eq!(desk.choose(EditorCommand::Minimise), Some(Want::Minimise));
+    assert!(desk.editor.is_writing());
+    assert_eq!(desk.texts(), Vec::<String>::new());
+}
 
 #[test]
 fn the_main_button_does_what_the_picture_needs() {

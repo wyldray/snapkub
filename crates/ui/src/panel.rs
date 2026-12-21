@@ -16,8 +16,13 @@ use domain::{
     picture::Picture,
 };
 use platform::{
-    clipboard::words, dib::Dib, event_loop::Next, focus, hotkey::BorrowedKeys,
-    preferences::Preferences, session_end::Objection,
+    clipboard::words,
+    dib::Dib,
+    event_loop::Next,
+    focus,
+    hotkey::BorrowedKeys,
+    preferences::{self, Preferences},
+    session_end::Objection,
 };
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
@@ -207,6 +212,8 @@ pub enum PanelEvent<C> {
     Wheel(f32),
     /// The panel was moved by hand.
     Moved,
+    /// Two quick clicks where the panel can be held to move it.
+    ClickedTwice,
     /// A key the panel has no use for itself.
     Key(KeyPress),
     /// Esc.
@@ -302,8 +309,13 @@ impl Pose {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grip<C> {
-    /// The whole panel, held at this spot, and whether it has moved.
-    Panel { at: PxPoint, moved: bool },
+    /// The whole panel, held at this spot, whether it has moved, and when the press was, in
+    /// Windows' milliseconds.
+    Panel {
+        at: PxPoint,
+        moved: bool,
+        pressed: u32,
+    },
     /// A button that can be carried, and whether it has left its place.
     Button { what: C, from: PxPoint, left: bool },
     /// A drag that began on the canvas. It goes on outside.
@@ -339,6 +351,11 @@ pub struct Panel<V: View> {
     /// How long the last look at what is behind took.
     pouring: Duration,
     grip: Option<Grip<V::Command>>,
+    /// When the press was, in Windows' milliseconds, and where on the screen, when people last
+    /// clicked where the panel can be held.
+    clicked: Option<(u32, PxPoint)>,
+    /// Down in the taskbar.
+    down: bool,
     stale: bool,
     /// What looks different while not everything is stale. These never overlap.
     stale_parts: Vec<PxRect>,
@@ -437,6 +454,8 @@ impl<V: View> Panel<V> {
             resting: Instant::now(),
             pouring: Duration::ZERO,
             grip: None,
+            clicked: None,
+            down: false,
             stale: true,
             stale_parts: Vec::new(),
             numbers: Numbers::default(),
@@ -497,6 +516,34 @@ impl<V: View> Panel<V> {
     pub fn give_way<W: View>(&self, front: &Panel<W>) {
         self.layer.lie_behind(&front.shade);
         self.shade.lie_behind(&self.layer);
+    }
+
+    /// Goes down to the taskbar, as a click on its button there does.
+    pub fn minimise(&mut self) {
+        self.layer.minimise();
+        self.go_down(true);
+    }
+
+    /// The panel went down to the taskbar, or came back from there. Its shadow does not go along on
+    /// its own.
+    fn go_down(&mut self, down: bool) {
+        self.down = down;
+        if down {
+            self.shade.hide();
+            // Nothing is under the pointer any more, so no tip may come up where the panel was.
+            self.tip = None;
+            self.pointer = None;
+            self.touch.hover = None;
+        } else {
+            self.shade.reveal();
+            // Windows puts it back where it was, which may not be where it stands now.
+            self.stale = true;
+        }
+    }
+
+    /// What the window covers at this moment, while it comes and goes too.
+    pub fn covers(&self) -> PxRect {
+        self.shown
     }
 
     /// Lies above all ordinary windows again.
@@ -757,11 +804,15 @@ impl<V: View> Panel<V> {
                     self.grip = None;
                     return Some(hand(Hand::Lost, PxPoint::default()));
                 }
-                self.drop_grip()
+                self.drop_grip(false)
             }
             Input::Deactivated => {
                 focus::remember();
                 Some(PanelEvent::Left)
+            }
+            Input::Minimised(down) => {
+                self.go_down(down);
+                None
             }
             Input::Close => Some(PanelEvent::Closed),
             Input::SessionEnds => Some(PanelEvent::SessionEnds),
@@ -864,12 +915,18 @@ impl<V: View> Panel<V> {
                 Some(hand(if is_on { Hand::Over } else { Hand::Away }, at))
             }
             Some(Grip::Canvas) => Some(hand(Hand::Drag, at)),
-            Some(Grip::Panel { at: from, .. }) => {
+            Some(Grip::Panel {
+                at: from, pressed, ..
+            }) => {
                 if at == from {
                     return None;
                 }
                 let moved = true;
-                self.grip = Some(Grip::Panel { at: from, moved });
+                self.grip = Some(Grip::Panel {
+                    at: from,
+                    moved,
+                    pressed,
+                });
                 let to = self.stand.corner;
                 self.carry_to(PxPoint::new(to.x + at.x - from.x, to.y + at.y - from.y));
                 // The window follows the pointer, so the pointer stays where it was on it.
@@ -909,10 +966,17 @@ impl<V: View> Panel<V> {
     }
 
     fn hold(&mut self, at: PxPoint) -> Option<PanelEvent<V::Command>> {
+        // Only the very next press can be the second of a double click.
+        let last = self.clicked.take();
         let on = self.control_at(at);
         let is_canvas = on.is_none() && self.view.canvas().is_some_and(|c| c.contains(at));
-        if on.is_none() && !is_canvas && !self.view.can_drag(self.dip(at)) {
+        let is_frame = on.is_none() && !is_canvas;
+        if is_frame && !self.view.can_drag(self.dip(at)) {
             return None;
+        }
+        let pressed = self.inbox.press_time();
+        if is_frame && self.is_second_press(last, pressed, self.on_screen(at)) {
+            return Some(PanelEvent::ClickedTwice);
         }
         self.inbox.hold_mouse(self.layer.handle());
         if is_canvas {
@@ -933,7 +997,13 @@ impl<V: View> Panel<V> {
                     });
                 self.show_press(Some(i));
             }
-            None => self.grip = Some(Grip::Panel { at, moved: false }),
+            None => {
+                self.grip = Some(Grip::Panel {
+                    at,
+                    moved: false,
+                    pressed,
+                });
+            }
         }
         None
     }
@@ -946,7 +1016,7 @@ impl<V: View> Panel<V> {
             return Some(hand(Hand::Up, at));
         }
         self.show_press(None);
-        if let Some(event) = self.drop_grip() {
+        if let Some(event) = self.drop_grip(true) {
             return Some(event);
         }
         let i = held.filter(|i| self.control_at(at) == Some(*i))?;
@@ -954,17 +1024,42 @@ impl<V: View> Panel<V> {
         self.chosen(i)
     }
 
-    fn drop_grip(&mut self) -> Option<PanelEvent<V::Command>> {
+    /// Only a press that was `released` can be the first of a double click.
+    fn drop_grip(&mut self, released: bool) -> Option<PanelEvent<V::Command>> {
+        self.clicked = None;
         match self.grip.take()? {
             Grip::Panel { moved: true, .. } => {
                 self.settle();
                 Some(PanelEvent::Moved)
             }
+            Grip::Panel { at, pressed, .. } => {
+                self.clicked = released.then(|| (pressed, self.on_screen(at)));
+                None
+            }
             Grip::Button {
                 what, left: true, ..
             } => Some(PanelEvent::Dropped(what)),
-            Grip::Panel { .. } | Grip::Button { .. } | Grip::Canvas => None,
+            Grip::Button { .. } | Grip::Canvas => None,
         }
+    }
+
+    /// Whether a press at `spot` on the screen, `pressed` in Windows' milliseconds, comes so soon and
+    /// so near after the `last` click where the panel can be held that both are a double click.
+    fn is_second_press(&self, last: Option<(u32, PxPoint)>, pressed: u32, spot: PxPoint) -> bool {
+        let soon = preferences::double_click_time().as_millis();
+        let near = preferences::double_click_box(self.stand.scale.dpi());
+        last.is_some_and(|(then, there)| {
+            let is_soon = u128::from(pressed.wrapping_sub(then)) <= soon;
+            is_soon
+                && 2 * (spot.x - there.x).abs() <= near.w
+                && 2 * (spot.y - there.y).abs() <= near.h
+        })
+    }
+
+    /// Where `at` on the panel is on the screen.
+    fn on_screen(&self, at: PxPoint) -> PxPoint {
+        let corner = self.stand.corner;
+        PxPoint::new(corner.x + at.x, corner.y + at.y)
     }
 
     fn chosen(&self, i: usize) -> Option<PanelEvent<V::Command>> {
@@ -1122,6 +1217,11 @@ impl<V: View> Panel<V> {
             self.give_keyboard_back();
         }
         if self.phase == Phase::Closed {
+            return Next::Wait;
+        }
+        // Nobody sees it, and a place given now would take it out of the taskbar. It is drawn again
+        // when it comes back.
+        if self.down && !self.is_closing() {
             return Next::Wait;
         }
         self.stale |= pressing;

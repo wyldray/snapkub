@@ -1,7 +1,7 @@
 //! Where everything is in the editor's window, in design units.
 
 use domain::{
-    document::{BACKGROUND_PADDING, Badge, Document, Figure},
+    document::{BACKGROUND_PADDING, Badge, Document, Figure, Fit},
     geometry::{DipRect, DipSize, PxSize, Scale},
 };
 
@@ -56,7 +56,13 @@ const LEAST: DipSize = DipSize {
 /// What stays free around the window on a small screen.
 const AROUND: f32 = 8.0;
 /// Below this there is no room for the app's name.
-const NAME_FROM: f32 = 740.0;
+const NAME_FROM: f32 = 828.0;
+/// In a window that fills the screen a small picture may grow this much, in whole steps so that it
+/// stays sharp.
+const LARGEST_FILLING: f32 = 4.0;
+/// The buttons for the window itself, as in other windows: down to the taskbar, all of the screen,
+/// and closing.
+pub const WINDOW_BUTTONS: usize = 3;
 
 /// What the tool in the hand adds to the colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,12 +110,15 @@ impl Tray {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plan {
     pub size: DipSize,
+    /// The window takes all of the screen.
+    pub fills: bool,
 }
 
 impl Plan {
     /// Large enough to show the picture as large as it is, with a backdrop too, as long as the screen
-    /// has the room. `free` is the part of the screen that windows can use.
-    pub fn new(document: &Document, scale: Scale, free: PxSize) -> Self {
+    /// has the room, or all of the screen if it `fills` it. `free` is the part of the screen that
+    /// windows can use.
+    pub fn new(document: &Document, scale: Scale, free: PxSize, fills: bool) -> Self {
         let picture = document.picture().size();
         let pad = 2.0 * BACKGROUND_PADDING * document.density();
         let side = |px: i32| (px as f32 + pad) / scale.factor();
@@ -118,11 +127,26 @@ impl Plan {
             h: side(picture.h) + TOOLS_TOP + BOTTOM,
         };
         let most = |px: i32| scale.dip(px) - 2.0 * AROUND;
-        Self {
-            size: DipSize {
+        let size = if fills {
+            DipSize {
+                w: most(free.w),
+                h: most(free.h),
+            }
+        } else {
+            DipSize {
                 w: wanted.w.max(LEAST.w).min(most(free.w)),
                 h: wanted.h.max(LEAST.h).min(most(free.h)),
-            },
+            }
+        };
+        Self { size, fills }
+    }
+
+    /// How much larger than life a small picture may be shown.
+    pub fn largest_zoom(&self) -> f32 {
+        if self.fills {
+            LARGEST_FILLING
+        } else {
+            Fit::LARGEST
         }
     }
 
@@ -166,13 +190,14 @@ impl Plan {
         (self.size.w >= NAME_FROM).then(|| DipRect::new(x, BUTTONS_TOP, 120.0, PANE))
     }
 
-    pub fn close_pane(&self) -> DipRect {
-        let x = self.size.w - EDGE - PANE;
-        DipRect::new(x, BUTTONS_TOP, PANE, PANE)
+    /// Holds the buttons for the window itself.
+    pub fn window_pane(&self) -> DipRect {
+        let w = WINDOW_BUTTONS as f32 * BUTTON + 2.0 * PANE_PAD;
+        DipRect::new(self.size.w - EDGE - w, BUTTONS_TOP, w, PANE)
     }
 
     pub fn main(&self) -> DipRect {
-        left_of(self.close_pane(), MAIN)
+        left_of(self.window_pane(), MAIN)
     }
 
     /// Holds `icons` square buttons and the one for saving.
@@ -373,7 +398,7 @@ mod tests {
         let scale = Scale::from_dpi(dpi);
         let picture = Picture::new(picture, pixels).unwrap();
         let document = Document::new(picture).at_density(scale.factor());
-        Plan::new(&document, scale, free)
+        Plan::new(&document, scale, free, false)
     }
 
     const SMALL: PxSize = PxSize::new(300, 200);
@@ -383,7 +408,8 @@ mod tests {
         let plan = plan(SMALL, 144, PxSize::new(2560, 1368));
         assert_eq!(plan.size, LEAST);
         assert_eq!(plan.tool(0), DipRect::new(19.0, 83.0, 44.0, 44.0));
-        assert_eq!(plan.main(), DipRect::new(898.0, 12.0, 150.0, 48.0));
+        assert_eq!(plan.main(), DipRect::new(810.0, 12.0, 150.0, 48.0));
+        assert_eq!(plan.window_pane(), DipRect::new(970.0, 12.0, 136.0, 48.0));
         assert_eq!(plan.out_pane(2).w, 208.0);
         assert_eq!(plan.steps_pane(2).w, 136.0);
     }
@@ -401,6 +427,22 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_fills_the_screen_takes_all_of_it_but_the_edge() {
+        let free = PxSize::new(1920, 1032);
+        let scale = Scale::from_dpi(96);
+        let usual = plan(SMALL, 96, free);
+        let document = Document::new(Picture::new(SMALL, vec![0; 60_000]).unwrap());
+        let full = Plan::new(&document, scale, free, true);
+        assert_eq!(full.size, DipSize::new(1904.0, 1016.0));
+        assert!(full.room().w > usual.room().w && full.room().h > usual.room().h);
+        assert_eq!((usual.largest_zoom(), full.largest_zoom()), (2.0, 4.0));
+        // A picture as large as the screen gets all of it anyway.
+        let large = Document::new(Picture::new(free, vec![0; 1920 * 1032]).unwrap());
+        let both = [false, true].map(|fills| Plan::new(&large, scale, free, fills).size);
+        assert_eq!(both[0], both[1]);
+    }
+
+    #[test]
     fn nothing_is_out_of_reach_on_a_small_screen() {
         // 1080 lines at 200%, less the taskbar, and an old notebook at 125%.
         for (dpi, free) in [(192, PxSize::new(1920, 984)), (120, PxSize::new(1366, 708))] {
@@ -409,6 +451,9 @@ mod tests {
             assert!(tools.bottom() <= plan.size.h - EDGE + 0.01, "{plan:?}");
             assert!(plan.tool(0).h >= 32.0, "{plan:?}");
             assert!(plan.steps_pane(2).x > plan.mark().right(), "{plan:?}");
+            let name = plan.name().map_or(plan.mark(), |name| name);
+            assert!(plan.steps_pane(2).x > name.right(), "{plan:?}");
+            assert!(plan.window_pane().right() <= plan.size.w - EDGE + 0.01);
             assert!(plan.room().h > 200.0, "{plan:?}");
             assert!(plan.question().x >= plan.canvas().x, "{plan:?}");
         }

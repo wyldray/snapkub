@@ -14,6 +14,10 @@ pub const PICTURE: &str = "M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H
 pub const SLIDERS: &str = "M4 8h7M18 8h2M4 16h2M13 16h7M12 8a2.7 2.7 0 1 0 5.4 0a2.7 2.7 0 1 0-5.4 0M7 16a2.7 2.7 0 1 0 5.4 0a2.7 2.7 0 1 0-5.4 0";
 pub const POWER: &str = "M12 4v7M7.5 7a7.2 7.2 0 1 0 9 0";
 pub const CLOSE: &str = "M17.5 6.5l-11 11M6.5 6.5l11 11";
+/// The buttons that every window has, beside the one for closing.
+pub const MINIMISE: &str = "M6.5 12h11";
+pub const FILL: &str = "M6.5 7.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z";
+pub const UNFILL: &str = "M9 9V7.5a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H15M6.5 10a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H7.5a1 1 0 0 1-1-1z";
 pub const EDIT: &str = "M4.5 19.5l1-4.3L16 4.8a2.3 2.3 0 0 1 3.3 3.3L8.8 18.5z";
 pub const PIN: &str = "M9 4h6l-.8 6 3.3 3.8h-11L9.8 10zM12 13.8V20.5";
 pub const SAVE: &str = "M12 4v11M7.5 10.8L12 15.3l4.5-4.5M5 19.8h14";

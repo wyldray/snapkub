@@ -39,11 +39,13 @@ pub struct EditorWindow {
     ground: (Scale, PxSize),
     /// Where the pointer was seen last.
     pointer: PxPoint,
+    /// Where the window stood before it filled the screen. It goes back there.
+    usual_at: Option<PxPoint>,
 }
 
 impl EditorWindow {
     /// `density` is the scale of the screen the picture was taken from, and `from` where people see
-    /// the picture now.
+    /// the picture now. With `fills` the window takes all of the screen.
     pub fn open(
         kit: Kit,
         picture: Picture,
@@ -51,15 +53,14 @@ impl EditorWindow {
         home: Home,
         (tool, choices): (Tool, Choices),
         from: Option<PxRect>,
+        fills: bool,
     ) -> Result<Self, PortError> {
         let near = from.map_or_else(pointer, PxRect::middle);
         let (free, scale) = work_area(near).ok_or(PortError::BadPicture)?;
         let editing = Editing::new(picture, density).with_choices(tool, choices);
-        let editor = Editor::new(editing, home, scale, free.size());
-        let size = scale.size_px(editor.size());
-        let middle = free.middle();
-        let corner = PxPoint::new(middle.x - size.w / 2, middle.y - size.h / 2);
-        let place = PxRect::new(corner.x, corner.y, size.w, size.h);
+        let editor = Editor::new(editing, home, scale, free.size()).filling_screen(fills);
+        let place = centred(free, scale.size_px(editor.size()));
+        let corner = place.origin();
         let mut stand = Stand {
             listed: true,
             ..Stand::new(corner, scale)
@@ -78,6 +79,7 @@ impl EditorWindow {
             kit,
             ground: (scale, free.size()),
             pointer: PxPoint::default(),
+            usual_at: None,
         })
     }
 
@@ -113,6 +115,11 @@ impl EditorWindow {
     /// The tool in the hand.
     pub fn tool(&self) -> Tool {
         self.panel.view.tool()
+    }
+
+    /// Whether the window takes all of the screen.
+    pub fn fills_screen(&self) -> bool {
+        self.panel.view.fills_screen()
     }
 
     #[cfg(test)]
@@ -261,7 +268,32 @@ impl EditorWindow {
         };
         self.ground = ground;
         self.panel.view.arrange(ground.0, ground.1, &studio);
-        let place = self.panel.place().kept_in(free);
+        let place = if self.fills_screen() {
+            centred(free, self.panel.place().size())
+        } else {
+            self.panel.place().kept_in(free)
+        };
+        let _ = self.panel.reshape(place.origin());
+    }
+
+    /// Takes the size that the editor wants now: all of the screen it stands on, or its usual size
+    /// where it stood before.
+    fn reshape(&mut self) {
+        // It still covers what it did, so this is the screen it stands on.
+        let Some((free, _)) = work_area(self.panel.covers().middle()) else {
+            return;
+        };
+        let here = self.panel.place();
+        let place = if self.fills_screen() {
+            self.usual_at = Some(here.origin());
+            centred(free, here.size())
+        } else {
+            let back = self
+                .usual_at
+                .take()
+                .map(|at| PxRect::new(at.x, at.y, here.w, here.h));
+            back.map_or_else(|| centred(free, here.size()), |back| back.kept_in(free))
+        };
         let _ = self.panel.reshape(place.origin());
     }
 
@@ -333,6 +365,11 @@ impl EditorWindow {
                 }
                 (Change::Nothing, None)
             }
+            // As on the title of other windows.
+            PanelEvent::ClickedTwice => {
+                let want = editor.choose(EditorCommand::FillScreen, studio);
+                (Change::Anything, want)
+            }
             _ => (Change::Nothing, None),
         }
     }
@@ -352,6 +389,14 @@ impl EditorWindow {
                 if let Some(words) = self.panel.copied_words(MOST_TYPED) {
                     self.panel.view.type_words(&words, studio);
                 }
+                None
+            }
+            Want::Reshape => {
+                self.reshape();
+                None
+            }
+            Want::Minimise => {
+                self.panel.minimise();
                 None
             }
             other => Some(other),
@@ -383,6 +428,12 @@ impl EditorWindow {
         self.panel.object_to_session_end(why);
         next.sooner(self.panel.tick(now))
     }
+}
+
+/// A place of `size` in the middle of `free`.
+fn centred(free: PxRect, size: PxSize) -> PxRect {
+    let middle = free.middle();
+    PxRect::new(middle.x - size.w / 2, middle.y - size.h / 2, size.w, size.h)
 }
 
 /// Puts `panel` behind the editor while people work there, and above everything again after that.

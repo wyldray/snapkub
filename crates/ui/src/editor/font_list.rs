@@ -108,6 +108,7 @@ impl FontList {
         let page = (self.lines().h / ROW) as usize;
         match key.code {
             keys::ESC => return Answer::Close,
+            keys::F11 => return Answer::NotMine,
             keys::ENTER | keys::TAB => return Answer::Take(EditorCommand::Font(self.at)),
             keys::UP => self.go_to(self.at.saturating_sub(1), false),
             keys::DOWN => self.go_to(self.at + 1, true),

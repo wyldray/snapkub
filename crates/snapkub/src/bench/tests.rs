@@ -440,12 +440,75 @@ fn a_minimised_editor_comes_back_where_it_was() {
         high_contrast: false,
     });
     rig.run(20);
+    assert!(rig.actor().is_minimised());
     rig.bench
         .show_latest(placing::in_the_corner(card::SIZE, None));
     rig.run(20);
     rig.bench.edit_latest();
     rig.settle();
     assert_eq!(rig.actor().place(), before);
+}
+
+#[test]
+fn the_minimise_button_takes_the_shadow_along_and_both_come_back() {
+    let mut rig = Rig::new();
+    rig.capture_and_edit();
+    rig.settle();
+    let (before, seen) = (rig.actor().place(), rig.stage.shown().len());
+    rig.choose(EditorCommand::Minimise);
+    // Drawing it anew while it is down leaves it there.
+    rig.settle();
+    assert!(rig.actor().is_minimised());
+    assert_ne!(rig.actor().place(), before);
+    assert_eq!(rig.stage.shown().len(), seen - 1);
+    rig.bench
+        .show_latest(placing::in_the_corner(card::SIZE, None));
+    rig.run(20);
+    rig.bench.edit_latest();
+    rig.settle();
+    assert!(!rig.actor().is_minimised());
+    assert_eq!(rig.actor().place(), before);
+    assert_eq!(rig.stage.shown().len(), seen);
+}
+
+#[test]
+fn a_double_click_on_the_top_fills_the_screen_and_the_next_editor_does_too() {
+    let mut rig = Rig::new();
+    rig.capture_and_edit();
+    rig.settle();
+    let usual = rig.actor().place();
+    // Beside the buttons, where the window can be held.
+    let undo = rig.editor().button(EditorCommand::Undo).unwrap();
+    let top = PxPoint::new(undo.x - 80, undo.y);
+    rig.actor().click_in_turn(top);
+    rig.run(20);
+    assert!(!rig.editor().fills_screen());
+    rig.actor().click_in_turn(top);
+    rig.settle();
+    assert!(rig.editor().fills_screen());
+    let full = rig.actor().place();
+    assert!(full.w > usual.w && full.h > usual.h, "{full:?}");
+    assert_eq!(rig.asks, [Ask::FillScreen(true)]);
+    rig.actor().key(ESC);
+    rig.settle();
+    assert!(!rig.is_editing());
+    rig.capture_and_edit();
+    rig.settle();
+    assert!(rig.editor().fills_screen());
+    assert_eq!(rig.actor().place(), full);
+    // A drag there only moves the window, and the click after it is a first one.
+    let undo = rig.editor().button(EditorCommand::Undo).unwrap();
+    let top = PxPoint::new(undo.x - 80, undo.y);
+    let moved = PxPoint::new(top.x + 30, top.y);
+    rig.actor().drag(top, moved);
+    rig.settle();
+    rig.actor().click_in_turn(top);
+    rig.run(20);
+    assert!(rig.editor().fills_screen());
+    // Going back takes it to where it stood before.
+    rig.actor().key(0x7A);
+    rig.settle();
+    assert_eq!(rig.actor().place(), usual);
 }
 
 #[test]

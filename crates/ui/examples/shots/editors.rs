@@ -360,6 +360,14 @@ pub fn editors(studio: &Studio, dir: &Path) {
     let mut desk = Desk::new(studio, (900.0, 500.0), Home::Clipboard, 120, small);
     desk.fill();
     shot(studio, dir, "editor-small", &desk.editor, false, 120, rest);
+    // A small capture in a window that fills the screen, and back.
+    for (name, dark) in [("editor-fills", false), ("editor-fills-dark", true)] {
+        let mut desk = Desk::new(studio, (300.0, 180.0), Home::Clipboard, 144, free);
+        desk.choose(Command::FillScreen);
+        desk.drag(Tool::Arrow, Swatch::Orange, &[(40.0, 130.0), (190.0, 60.0)]);
+        desk.settle();
+        shot(studio, dir, name, &desk.editor, dark, 144, rest);
+    }
     let dense = PxSize::new(1920, 984);
     let mut desk = Desk::new(studio, (40.0, 16.0), Home::Clipboard, 192, dense);
     desk.choose(Command::Tool(Tool::Figure));

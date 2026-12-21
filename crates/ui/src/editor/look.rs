@@ -207,7 +207,7 @@ impl View for Editor {
         for pane in [
             self.plan.steps_pane(icons),
             self.plan.out_pane(icons),
-            self.plan.close_pane(),
+            self.plan.window_pane(),
             self.plan.tools_pane(),
         ] {
             stage.glass(pane, Glass::CLEAR, theme.clear, all);
@@ -286,6 +286,9 @@ impl View for Editor {
             EditorCommand::Pin if done == Some(Done::Pinned) => icon(icons::TICK),
             EditorCommand::Pin => icon(icons::PIN),
             EditorCommand::Close => icon(icons::CLOSE),
+            EditorCommand::Minimise => icon(icons::MINIMISE),
+            EditorCommand::FillScreen if self.fills_screen() => icon(icons::UNFILL),
+            EditorCommand::FillScreen => icon(icons::FILL),
             EditorCommand::Save if done == Some(Done::Saved) => {
                 labelled(p, c.place, icons::TICK, words::SAVED, save, ink);
             }
@@ -401,6 +404,11 @@ impl View for Editor {
             EditorCommand::Pin if done == Some(Done::Pinned) => Spoken::new(words::PINNED),
             EditorCommand::Pin => Spoken::new(words::PIN),
             EditorCommand::Close => Spoken::new(words::CLOSE),
+            EditorCommand::Minimise => Spoken::new(words::MINIMISE),
+            EditorCommand::FillScreen if !self.can_fill() => {
+                Spoken::new(self.fill_words()).hint(words::FILLS_ALREADY)
+            }
+            EditorCommand::FillScreen => Spoken::new(self.fill_words()),
             EditorCommand::Save if done == Some(Done::Saved) => {
                 Spoken::new(words::SAVED).key(keys::SAVE)
             }
@@ -601,13 +609,28 @@ impl Editor {
                 Home::Set => words::DONE_SET,
                 Home::Pin => words::DONE_PIN,
             }),
-            plain(
-                EditorCommand::Close,
-                plan::in_pane(self.plan.close_pane(), 0),
-            )
-            .tip(words::CLOSE),
+        ]);
+        let window = self.plan.window_pane();
+        let fill = plain(EditorCommand::FillScreen, plan::in_pane(window, 1));
+        all.extend([
+            plain(EditorCommand::Minimise, plan::in_pane(window, 0)).tip(words::MINIMISE),
+            if self.can_fill() {
+                fill.tip(self.fill_words())
+            } else {
+                or_off(false, fill).tip(words::FILLS_ALREADY)
+            },
+            plain(EditorCommand::Close, plan::in_pane(window, 2)).tip(words::CLOSE),
         ]);
         all
+    }
+
+    /// What the middle one of the window's own buttons does now.
+    fn fill_words(&self) -> &'static str {
+        if self.fills_screen() {
+            words::USUAL_SIZE
+        } else {
+            words::FILL_SCREEN
+        }
     }
 
     /// The main button says what it does with the picture, or that the picture was copied.

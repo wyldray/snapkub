@@ -184,7 +184,9 @@ impl App {
         };
         app.show_tray(TRAY_TRIES);
         app.bench.show_key(app.settings.hotkey.to_string());
-        app.bench.begin_with(app.settings.choices.clone());
+        let settings = &app.settings;
+        app.bench
+            .begin_with(settings.choices.clone(), settings.editor_fills_screen);
         if !app.settings.welcomed || !key_works {
             app.open_settings();
         }
@@ -767,6 +769,10 @@ impl App {
                 Ask::Capture => self.capture(Start::Button),
                 Ask::Keep(choices) => {
                     self.settings.choices = choices;
+                    self.owes_saving = true;
+                }
+                Ask::FillScreen(fills) => {
+                    self.settings.editor_fills_screen = fills;
                     self.owes_saving = true;
                 }
                 Ask::Tell(words) => self.tray.tell(&words),

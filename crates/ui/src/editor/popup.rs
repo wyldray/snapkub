@@ -27,6 +27,8 @@ pub mod keys {
     pub const UP: u16 = 0x26;
     pub const RIGHT: u16 = 0x27;
     pub const DOWN: u16 = 0x28;
+    /// Belongs to the window, whatever is open in it.
+    pub const F11: u16 = 0x7A;
 }
 
 /// What a key did.

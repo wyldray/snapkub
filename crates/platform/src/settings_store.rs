@@ -109,6 +109,7 @@ fn parse(v: &Value) -> Settings {
             .unwrap_or(usual.tips_left),
         welcomed: flag("welcomed", usual.welcomed),
         took_print_screen: flag("tookPrintScreen", usual.took_print_screen),
+        editor_fills_screen: flag("editorFillsScreen", usual.editor_fills_screen),
         choices: Choices {
             colour: word("colour")
                 .and_then(Swatch::from_key)
@@ -154,6 +155,7 @@ fn to_json(s: &Settings) -> Value {
         "tipsLeft": s.tips_left,
         "welcomed": s.welcomed,
         "tookPrintScreen": s.took_print_screen,
+        "editorFillsScreen": s.editor_fills_screen,
         "colour": s.choices.colour.key(),
         "highlight": s.choices.highlight.key(),
         "textFont": s.choices.letters.font.as_ref().map(FontName::as_str),
@@ -184,6 +186,7 @@ mod tests {
             tips_left: 3,
             welcomed: true,
             took_print_screen: true,
+            editor_fills_screen: true,
             choices: Choices {
                 colour: Swatch::Blue,
                 highlight: Swatch::Green,
@@ -209,7 +212,7 @@ mod tests {
     #[test]
     fn one_bad_value_costs_only_itself() {
         let s = read(
-            r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"colour":"pink","highlight":3,"textFont":"a\u0000b","textSize":25,"lineWidth":300,"lineStyle":"wavy","arrowHead":1,"arrowBend":"round","badge":"cloud","figure":7,"filled":"yes","icon":""}"#,
+            r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"editorFillsScreen":"yes","colour":"pink","highlight":3,"textFont":"a\u0000b","textSize":25,"lineWidth":300,"lineStyle":"wavy","arrowHead":1,"arrowBend":"round","badge":"cloud","figure":7,"filled":"yes","icon":""}"#,
         );
         assert_eq!(
             s,

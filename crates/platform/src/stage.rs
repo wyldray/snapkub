@@ -21,9 +21,10 @@ use windows::{
             Input::KeyboardAndMouse::{SetKeyboardState, VK_CONTROL},
             WindowsAndMessaging::{
                 CreateWindowExW, EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongW,
-                GetWindowRect, SW_MINIMIZE, SendMessageW, ShowWindow, WA_INACTIVE, WINDOW_EX_STYLE,
-                WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN,
-                WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUERYENDSESSION, WS_EX_APPWINDOW, WS_VISIBLE,
+                GetWindowRect, IsIconic, PostMessageW, SW_MINIMIZE, SendMessageW, ShowWindow,
+                WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
+                WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUERYENDSESSION,
+                WS_EX_APPWINDOW, WS_VISIBLE,
             },
         },
     },
@@ -117,7 +118,8 @@ impl Stage {
         pretence::active() == Some(actor.0)
     }
 
-    fn shown(&self) -> Vec<Actor> {
+    /// Every window of this thread that is not hidden, shadows too. One in the taskbar counts.
+    pub fn shown(&self) -> Vec<Actor> {
         let mut found: Vec<Actor> = Vec::new();
         // SAFETY: `keep_shown` only runs during the call, while `found` lives and nothing else
         // uses it.
@@ -231,6 +233,17 @@ impl Actor {
         self.drag(at, at);
     }
 
+    /// As `click`, but the way the mouse clicks: the window finds it in its queue when it gets to it,
+    /// with the time it happened.
+    pub fn click_in_turn(self, at: PxPoint) {
+        for (message, buttons) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+            // SAFETY: none of these messages carries a pointer. A window that is gone only makes
+            // the call fail.
+            let _ =
+                unsafe { PostMessageW(Some(self.0), message, WPARAM(buttons), LPARAM(place(at))) };
+        }
+    }
+
     pub fn key(self, code: u16) {
         self.send(WM_KEYDOWN, usize::from(code), 1);
     }
@@ -261,6 +274,12 @@ impl Actor {
     pub fn minimise(self) {
         // SAFETY: a window that is gone by now only gives `false`.
         let _ = unsafe { ShowWindow(self.0, SW_MINIMIZE) };
+    }
+
+    /// Down in the taskbar.
+    pub fn is_minimised(self) -> bool {
+        // SAFETY: a window that is gone by now only gives `false`.
+        unsafe { IsIconic(self.0) }.as_bool()
     }
 
     /// The handle as a number, so that it can go to another thread or program.

@@ -79,7 +79,7 @@ fn a_long_picture_opens_at_its_top_and_scrolls_from_end_to_end() {
     // It stays off the header and the bars.
     let plan = &desk.editor.plan;
     let seen = desk.editor.scale.rect_dip(fit.seen());
-    assert!(seen.y >= plan.close_pane().bottom() && seen.x >= plan.tools_pane().right());
+    assert!(seen.y >= plan.window_pane().bottom() && seen.x >= plan.tools_pane().right());
     assert!(seen.bottom() <= plan.question().y);
     desk.scroll(-3.0);
     assert_eq!(desk.down(), 0);

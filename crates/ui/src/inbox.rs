@@ -20,12 +20,13 @@ use windows::{
                 VK_SNAPSHOT,
             },
             WindowsAndMessaging::{
-                HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
-                IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, MA_NOACTIVATE, SetCursor, WA_INACTIVE,
-                WHEEL_DELTA, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-                WM_ERASEBKGND, WM_GETOBJECT, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-                WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-                WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
+                GetMessageTime, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL,
+                IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, MA_NOACTIVATE,
+                SIZE_MINIMIZED, SetCursor, WA_INACTIVE, WHEEL_DELTA, WM_ACTIVATE,
+                WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_GETOBJECT,
+                WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONUP,
+                WM_SETCURSOR, WM_SIZE, WM_SYSKEYDOWN,
             },
         },
     },
@@ -65,6 +66,8 @@ pub enum Input {
     Activated,
     /// Another window became the active one.
     Deactivated,
+    /// The window went down to the taskbar, or came back from there.
+    Minimised(bool),
     Close,
     /// A screen reader wants something.
     Asked(voice::Request),
@@ -125,6 +128,10 @@ pub struct Inbox {
     objects: Cell<bool>,
     /// The first half of a letter that Windows sends in two.
     half: Cell<u16>,
+    /// The window is down in the taskbar.
+    minimised: Cell<bool>,
+    /// When the mouse button went down last, in Windows' milliseconds.
+    pressed_at: Cell<u32>,
     /// For windows with buttons.
     voice: Option<Voice>,
 }
@@ -164,6 +171,8 @@ impl Inbox {
             uncovered: Cell::new(false),
             objects: Cell::new(false),
             half: Cell::new(0),
+            minimised: Cell::new(false),
+            pressed_at: Cell::new(0),
             voice: None,
         }
     }
@@ -214,6 +223,12 @@ impl Inbox {
         (!letter.is_control()).then_some(letter)
     }
 
+    /// When the mouse button went down last, in milliseconds that only count from one press to the
+    /// next. It is the time of the press itself, however late the window gets to it.
+    pub fn press_time(&self) -> u32 {
+        self.pressed_at.get()
+    }
+
     /// Whether the window says no when people sign out. They hear why from an `Objection`.
     pub fn object(&self, objects: bool) {
         self.objects.set(objects);
@@ -238,7 +253,11 @@ impl platform::window::Handler for Inbox {
                 Input::Move(self.point(l))
             }
             WM_MOUSELEAVE => Input::Leave,
-            WM_LBUTTONDOWN => Input::Press(self.point(l)),
+            WM_LBUTTONDOWN => {
+                // SAFETY: only reads the time of the message being handled.
+                self.pressed_at.set(unsafe { GetMessageTime() } as u32);
+                Input::Press(self.point(l))
+            }
             WM_LBUTTONUP => Input::Release(self.point(l)),
             WM_RBUTTONUP => Input::RightClick,
             WM_MOUSEWHEEL => {
@@ -267,6 +286,12 @@ impl platform::window::Handler for Inbox {
                 // Windows itself gives the window the keyboard.
                 return None;
             }
+            WM_SIZE if w.0 == SIZE_MINIMIZED as usize => {
+                self.minimised.set(true);
+                Input::Minimised(true)
+            }
+            // It also comes for every other change of the size.
+            WM_SIZE if self.minimised.replace(false) => Input::Minimised(false),
             WM_CLOSE => Input::Close,
             // Answered from what the panel wrote down last.
             WM_GETOBJECT => return self.voice.as_ref()?.answer(window, w, l),

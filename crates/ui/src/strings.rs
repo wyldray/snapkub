@@ -262,6 +262,11 @@ pub mod editor {
     pub const DONE_SET: &str = "เก็บเข้าชุด";
     pub const DONE_PIN: &str = "เก็บลงภาพปัก";
     pub const CLOSE: &str = "ปิด (Esc)";
+    pub const MINIMISE: &str = "ย่อลงแถบงาน";
+    pub const FILL_SCREEN: &str = "ขยายเต็มจอ (F11)";
+    pub const USUAL_SIZE: &str = "คืนขนาดเดิม (F11)";
+    /// Why the button for filling the screen does nothing.
+    pub const FILLS_ALREADY: &str = "ภาพใหญ่เต็มจออยู่แล้ว";
 
     /// Name with its key, what to do with it, and what else can be done once it was used.
     pub const PEN: [&str; 3] = ["ปากกา (P)", "ลากเพื่อวาด", "คลิกเส้นเดิมเพื่อย้ายหรือเปลี่ยนสี"];

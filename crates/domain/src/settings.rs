@@ -15,6 +15,8 @@ pub struct Settings {
     /// The app switched Snipping Tool off Print Screen, and gives the key back when it no longer
     /// uses it.
     pub took_print_screen: bool,
+    /// The editor takes all of the screen.
+    pub editor_fills_screen: bool,
     /// How marks looked last.
     pub choices: Choices,
 }
@@ -26,6 +28,7 @@ impl Default for Settings {
             tips_left: TIPS_AT_FIRST,
             welcomed: false,
             took_print_screen: false,
+            editor_fills_screen: false,
             choices: Choices::default(),
         }
     }

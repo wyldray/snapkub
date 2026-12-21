@@ -112,6 +112,10 @@ pub enum EditorCommand {
     Save,
     /// Copies, or puts the picture back where it came from.
     Main,
+    /// Sends the window down to the taskbar.
+    Minimise,
+    /// The window takes all of the screen, or goes back to its usual size.
+    FillScreen,
     Close,
     Tool(Tool),
     Backdrop,
@@ -174,6 +178,10 @@ pub enum Want {
     Browse,
     /// Say that there is no room for more pictures.
     TooManyPictures,
+    /// The window has another size now, and goes to the middle of its screen.
+    Reshape,
+    /// Send the window down to the taskbar.
+    Minimise,
 }
 
 impl std::fmt::Debug for Want {
@@ -195,6 +203,8 @@ impl std::fmt::Debug for Want {
             Self::TooMany => "TooMany",
             Self::Browse => "Browse",
             Self::TooManyPictures => "TooManyPictures",
+            Self::Reshape => "Reshape",
+            Self::Minimise => "Minimise",
         };
         f.write_str(name)
     }
@@ -263,6 +273,8 @@ pub struct Editor {
     ends_app: bool,
     plan: Plan,
     scale: Scale,
+    /// The part of the screen that windows can use.
+    free: PxSize,
     writing: Option<Writing>,
     /// What the pointer is at. Nothing where a press would do nothing.
     under: Option<Under>,
@@ -291,11 +303,12 @@ impl Editor {
     /// `free` is the part of the screen that windows can use.
     pub fn new(editing: Editing, home: Home, scale: Scale, free: PxSize) -> Self {
         Self {
-            plan: Plan::new(editing.document(), scale, free),
+            plan: Plan::new(editing.document(), scale, free, false),
             editing,
             home,
             ends_app: false,
             scale,
+            free,
             writing: None,
             under: None,
             last_hand: (Hand::Away, PxPoint::default(), false),
@@ -311,6 +324,24 @@ impl Editor {
             fresh: 1.0,
             dressed: Cell::new(None),
         }
+    }
+
+    /// Takes all of the screen from the start, if people want it so.
+    pub fn filling_screen(mut self, fills: bool) -> Self {
+        self.plan = Plan::new(self.document(), self.scale, self.free, fills);
+        self
+    }
+
+    /// Whether the window takes all of the screen.
+    pub fn fills_screen(&self) -> bool {
+        self.plan.fills
+    }
+
+    /// Whether filling the screen, or going back, changes the size of the window. A large picture
+    /// takes all of the screen anyway.
+    pub fn can_fill(&self) -> bool {
+        let other = Plan::new(self.document(), self.scale, self.free, !self.plan.fills);
+        other.size != self.plan.size
     }
 
     /// Where the picture goes can change while people edit it: its set may take it in or lose it.
@@ -411,9 +442,21 @@ impl Editor {
     /// The window stands on another screen now. Typing goes on.
     pub fn arrange(&mut self, scale: Scale, free: PxSize, studio: &Studio) {
         self.reshaped(|editor| {
-            editor.scale = scale;
-            editor.plan = Plan::new(editor.document(), scale, free);
+            (editor.scale, editor.free) = (scale, free);
+            editor.plan = Plan::new(editor.document(), scale, free, editor.plan.fills);
         });
+        self.lay_out(studio);
+    }
+
+    /// Takes all of the screen, or goes back to the usual size. Typing goes on.
+    fn fill_screen(&mut self, studio: &Studio) -> Option<Want> {
+        self.reshaped(|e| e.plan = Plan::new(e.document(), e.scale, e.free, !e.plan.fills));
+        self.lay_out(studio);
+        Some(Want::Reshape)
+    }
+
+    /// What lies on the window finds its place again, after the window got another size.
+    fn lay_out(&mut self, studio: &Studio) {
         self.under = None;
         self.lay_field(studio);
         let tray = self.tray();
@@ -424,7 +467,8 @@ impl Editor {
 
     fn fit(&self) -> Fit {
         let room = self.scale.rect_px(self.plan.room());
-        Fit::new(self.document(), room).scrolled(self.scale.px(self.travel.at()))
+        let largest = self.plan.largest_zoom();
+        Fit::up_to(self.document(), room, largest).scrolled(self.scale.px(self.travel.at()))
     }
 
     fn bar(&self) -> Bar {
@@ -473,19 +517,26 @@ impl Editor {
     // Buttons and keys
 
     pub fn choose(&mut self, command: EditorCommand, studio: &Studio) -> Option<Want> {
+        // What does nothing leaves everything as it was.
+        if command == EditorCommand::FillScreen && !self.can_fill() {
+            return None;
+        }
         // Whatever people do, what was open has done its part.
         let popup = self.popup.take();
         self.warning = None;
-        // Colours and letters are for the words that people are typing, too.
-        let is_look = matches!(
+        // Colours and letters are for the words that people are typing, too, and the size of the
+        // window changes nothing about them.
+        let keeps_writing = matches!(
             command,
             EditorCommand::Colour(_)
                 | EditorCommand::Fonts
                 | EditorCommand::Font(_)
                 | EditorCommand::Smaller
                 | EditorCommand::Larger
+                | EditorCommand::Minimise
+                | EditorCommand::FillScreen
         );
-        if !is_look {
+        if !keeps_writing {
             let full = self.finish_writing(studio);
             // A step back makes room for the words, and people can always leave.
             let goes_on = matches!(
@@ -513,6 +564,15 @@ impl Editor {
             EditorCommand::Close => {
                 self.is_asking = was_asking;
                 return self.leave();
+            }
+            // The question stays until people answer it.
+            EditorCommand::Minimise => {
+                self.is_asking = was_asking;
+                return Some(Want::Minimise);
+            }
+            EditorCommand::FillScreen => {
+                self.is_asking = was_asking;
+                return self.fill_screen(studio);
             }
             EditorCommand::Tool(tool) => {
                 self.editing.take(tool);
@@ -774,6 +834,7 @@ impl Editor {
                 return Some(Want::Copy);
             }
             (true, false, S) => EditorCommand::Save,
+            (false, false, keys::F11) => EditorCommand::FillScreen,
             (false, false, keys::ENTER) => {
                 // Who ends words with two of them does not want to leave.
                 let is_second = self.wrote.is_some_and(|at| at.elapsed() < SOON);
@@ -796,6 +857,9 @@ impl Editor {
             .writing
             .as_ref()
             .is_some_and(|w| w.field.has_selected());
+        if key.code == keys::F11 {
+            return !key.ctrl && !key.alt && !key.shift;
+        }
         let is_free = match key.code {
             S | Y | Z => true,
             C | INSERT => !has_selected,
