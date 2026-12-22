@@ -23,6 +23,8 @@ pub const PIN: &str = "M9 4h6l-.8 6 3.3 3.8h-11L9.8 10zM12 13.8V20.5";
 pub const SAVE: &str = "M12 4v11M7.5 10.8L12 15.3l4.5-4.5M5 19.8h14";
 /// A tall page, and the way down along it.
 pub const LONG: &str = "M5.5 3.5h6a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5h-6a1.5 1.5 0 0 1-1.5-1.5V5a1.5 1.5 0 0 1 1.5-1.5zM18.5 5v13.5M15.8 15.8l2.7 2.7 2.7-2.7";
+/// A camera for films.
+pub const VIDEO: &str = "M4.5 6.5h9.5a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H4.5A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5zM15.5 10.8L21 7.8v8.4l-5.5-3";
 pub const FIND: &str = "M4.5 10.5a6 6 0 1 0 12 0a6 6 0 1 0-12 0M15 15l4.5 4.5";
 /// A clock.
 pub const LATER: &str = "M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M12 7.5V12l3 2";

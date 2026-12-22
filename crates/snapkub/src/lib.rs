@@ -9,10 +9,12 @@ mod card_window;
 mod easel;
 mod editor_window;
 mod farewell_window;
+mod filming;
 mod long_window;
 mod pin_window;
 mod pins;
 mod placing;
+mod record_window;
 mod set_corner;
 mod settings_window;
 mod setup;
@@ -33,7 +35,7 @@ use platform::{
     host::greet_running_copy,
     install::Places,
     instance::{OnlyOne, make_no_crash_reports, trust_only_windows_libraries},
-    open, reading, save, shell,
+    open, reading, recording, save, shell,
 };
 use ui::strings;
 
@@ -65,6 +67,9 @@ pub fn run(source: Arc<dyn ScreenSource>, name: &str) -> ExitCode {
     }
     if flag == reading::FLAG {
         return reading::run(&OpenThaiReader::default());
+    }
+    if flag == recording::FLAG {
+        return recording::run();
     }
     if flag == reading::PRIVATE_FLAG {
         return reading::run_find_private(&OpenThaiReader::default());

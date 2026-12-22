@@ -107,17 +107,19 @@ impl Rig {
 }
 
 #[test]
-fn one_click_goes_to_a_scrolling_capture_and_back_and_takes_nothing_yet() {
+fn one_click_goes_to_another_way_and_back_and_takes_nothing_yet() {
     let mut rig = Rig::new(Take::Seen);
     let before = rig.spot(Button::Cancel);
-    for take in [Take::Long, Take::Long, Take::Seen] {
+    for take in [Take::Long, Take::Long, Take::Video, Take::Seen] {
         assert_eq!(rig.click(Button::Take(take)), None);
         assert_eq!(rig.overlay.take(), take);
         assert!(rig.overlay.is_choosing());
     }
-    rig.left.key(TAB);
-    assert_eq!(rig.turn(), None);
-    assert_eq!(rig.overlay.take(), Take::Long);
+    for take in [Take::Long, Take::Video, Take::Seen, Take::Long] {
+        rig.left.key(TAB);
+        assert_eq!(rig.turn(), None);
+        assert_eq!(rig.overlay.take(), take);
+    }
     assert_eq!(rig.spot(Button::Cancel), before, "a button moved");
     // The way it is taken stays as chosen until something is chosen.
     rig.left.click(PxPoint::new(300, 400));
@@ -136,9 +138,13 @@ fn the_buttons_do_what_the_keys_do() {
 }
 
 #[test]
-fn a_wait_can_follow_either_way_to_take_a_picture() {
+fn a_wait_can_follow_every_way_to_take_a_picture() {
     let mut rig = Rig::new(Take::Seen);
-    for (take, delay) in [(Take::Seen, Delay::Three), (Take::Long, Delay::Ten)] {
+    for (take, delay) in [
+        (Take::Seen, Delay::Three),
+        (Take::Long, Delay::Ten),
+        (Take::Video, Delay::Five),
+    ] {
         rig.click(Button::Take(take));
         let later = Some(OverlayEvent::Later(delay));
         assert_eq!(rig.click(Button::Later(delay)), later);

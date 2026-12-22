@@ -90,6 +90,7 @@ pub enum Sign {
     /// Open by that many degrees.
     Scissors(f32),
     Long,
+    Video,
 }
 
 impl Sign {
@@ -97,6 +98,7 @@ impl Sign {
         match take {
             Take::Seen => Self::Scissors(0.0),
             Take::Long => Self::Long,
+            Take::Video => Self::Video,
         }
     }
 }
@@ -139,7 +141,7 @@ pub mod tag {
     /// How large the picture gets, as far as that is known.
     pub fn size_text(hole: PxRect, take: Take) -> String {
         match take {
-            Take::Seen => format!("{} × {}", hole.w, hole.h),
+            Take::Seen | Take::Video => format!("{} × {}", hole.w, hole.h),
             Take::Long => words::width(hole.w),
         }
     }
@@ -151,6 +153,7 @@ pub mod tag {
         match sign {
             Sign::Scissors(blades) => icons::scissors(p, icon, 2.6, blades, WHITE),
             Sign::Long => p.icon(icons::LONG, icons::VIEW, icon, 2.4, WHITE),
+            Sign::Video => p.icon(icons::VIDEO, icons::VIEW, icon, 2.4, WHITE),
         }
         let rest = DipRect::new(36.0, 0.0, SIZE.w - 44.0, SIZE.h);
         p.text(text, rest, Type::medium(16.0), Align::Centre, THEME.ink);

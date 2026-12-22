@@ -25,6 +25,8 @@ impl Colour {
 
 pub const SNAP: Colour = Colour::rgb(0xFF6413);
 pub const WHITE: Colour = Colour::rgb(0xFFFFFF);
+/// The dot that says that something is being recorded.
+pub const RECORDING: Colour = Colour::rgb(0xE5342B);
 /// Text and outlines that always sit on something light.
 pub const DARK_INK: Colour = Colour::rgb(0x231F1D);
 /// The soft line around the capture frame.

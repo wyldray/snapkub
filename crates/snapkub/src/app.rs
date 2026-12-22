@@ -9,9 +9,12 @@ use std::{
 use application::{
     change_settings::{KeyChange, change_hotkey, leave_unused_print_screen, take_print_screen},
     pictures::{Pictures, Tools},
-    ports::{Autostart, HotkeyRegistrar, PortError, ScreenSource, SettingsStore},
+    ports::{
+        Autostart, CopyCount, HotkeyRegistrar, PortError, Screen, ScreenSource, SettingsStore,
+    },
 };
 use domain::{
+    film::LEAST_SIDE,
     geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
     hotkey::Hotkey,
     motion,
@@ -53,8 +56,10 @@ use crate::{
     asks::Ask,
     bench::{Bench, Cut},
     farewell_window::{Answer, FarewellWindow},
+    filming::area_on,
     long_window::{Ended, LongWindow, Part},
     placing,
+    record_window::{RecordWindow, Sound, Told, camera},
     settings_window::{Opening, SettingsWindow, Wish},
     wait_window::{WaitWindow, Waited},
 };
@@ -84,6 +89,7 @@ enum Start {
     Button,
     /// The one for long pictures.
     LongButton,
+    VideoButton,
 }
 
 /// Fields are dropped from top to bottom: windows first, the host last, because it still answers
@@ -100,6 +106,15 @@ pub struct App {
     long: Option<LongWindow>,
     /// A capture that starts in a moment.
     wait: Option<WaitWindow>,
+    /// A part of the screen that is recorded as a video.
+    film: Option<RecordWindow>,
+    /// What people wanted to hear in their last video. Kept only until the app ends, so that nobody
+    /// records what they say weeks later without a thought.
+    sound: Sound,
+    /// The last video, as it was put on the clipboard.
+    film_copied: Option<CopyCount>,
+    /// People have closed the app, and it goes as soon as their video is there.
+    quits_after_film: bool,
     /// The drawing tools, kept only while a window is open.
     workshop: Rc<Workshop>,
     tidy_at: Option<Instant>,
@@ -169,6 +184,10 @@ impl App {
             session: None,
             long: None,
             wait: None,
+            film: None,
+            sound: Sound::default(),
+            film_copied: None,
+            quits_after_film: false,
             tidy_at: Some(Instant::now()),
             is_quitting: false,
             tray_next: None,
@@ -228,6 +247,7 @@ impl App {
             .sooner(self.run_wait(now))
             .sooner(self.run_capture(now))
             .sooner(self.run_long(now))
+            .sooner(self.run_film(now))
             .sooner(self.run_tray(now))
             .sooner(self.tidy(now));
         if self.is_quitting {
@@ -255,6 +275,9 @@ impl App {
                 self.page = None;
                 self.farewell = None;
                 self.bench.screens_changed();
+                if let Some(film) = &mut self.film {
+                    film.screens_changed();
+                }
                 // Its card comes up where it can be seen.
                 self.finish_long();
             }
@@ -296,6 +319,9 @@ impl App {
         }
         if let Some(wait) = &mut self.wait {
             wait.set_preferences(now);
+        }
+        if let Some(film) = &mut self.film {
+            film.set_preferences(now);
         }
         self.bench.set_preferences(now);
     }
@@ -346,6 +372,7 @@ impl App {
             hotkey: self.settings.hotkey.to_string(),
             delay: self.settings.delay,
             has_latest: self.bench.has_latest(),
+            is_recording: self.is_recording(),
         };
         let stand =
             placing::by_the_tray(self.tray.place(), menu.size()).ok_or(PortError::BadPicture)?;
@@ -386,6 +413,13 @@ impl App {
         match command {
             MenuCommand::Capture => self.capture(Start::Button),
             MenuCommand::Long => self.capture(Start::LongButton),
+            MenuCommand::Video => self.capture(Start::VideoButton),
+            MenuCommand::StopVideo => {
+                if let Some(film) = &mut self.film {
+                    film.stop();
+                }
+                self.menu = None;
+            }
             MenuCommand::Later(delay) => self.capture_later(delay, Take::Seen),
             MenuCommand::Settings => {
                 self.open_settings();
@@ -421,6 +455,11 @@ impl App {
         self.wait = None;
         // What has been taken so far can still be pasted afterwards.
         self.finish_long();
+        if let Some(film) = self.film.as_mut().filter(|film| film.is_busy()) {
+            film.stop();
+            self.quits_after_film = true;
+            return;
+        }
         if !self.bench.may_quit() {
             return;
         }
@@ -620,12 +659,16 @@ impl App {
         if self.long.is_some() {
             return self.finish_long();
         }
+        if let Some(film) = self.film.as_mut().filter(|film| film.is_busy()) {
+            return film.stop();
+        }
         let waiting = self.wait.take();
         let take = match start {
             // Who presses the key while the time runs is ready earlier.
             Start::Key => waiting.map_or(Take::Seen, |wait| wait.take),
             Start::Button => Take::Seen,
             Start::LongButton => Take::Long,
+            Start::VideoButton => Take::Video,
         };
         self.freeze(take, start != Start::Key);
     }
@@ -634,6 +677,9 @@ impl App {
     fn capture_later(&mut self, delay: Delay, take: Take) {
         if self.long.is_some() {
             return self.finish_long();
+        }
+        if self.is_recording() {
+            return;
         }
         self.clear_the_way();
         if self.settings.delay != delay {
@@ -668,6 +714,8 @@ impl App {
         // The last cut may still be showing. Nobody has to wait for it.
         self.session = None;
         self.wait = None;
+        // Nothing is being recorded, or this would not have come so far.
+        self.film = None;
         self.menu = None;
         self.page = None;
         self.farewell = None;
@@ -698,10 +746,10 @@ impl App {
         };
         match session.turn(now) {
             Ok((Some(OverlayEvent::Chosen(area)), _)) => {
-                if session.overlay.take() == Take::Long {
-                    self.begin_long(area);
-                } else {
-                    self.finish(area);
+                match session.overlay.take() {
+                    Take::Seen => self.finish(area),
+                    Take::Long => self.begin_long(area),
+                    Take::Video => self.begin_film(area),
                 }
                 // The bench has run in this turn already. The card and the flight that `finish`
                 // started get their first tick at the next frame.
@@ -821,8 +869,74 @@ impl App {
         });
     }
 
+    // Recording
+
+    fn is_recording(&self) -> bool {
+        self.film.as_ref().is_some_and(RecordWindow::is_busy)
+    }
+
+    /// Shows the frame and the switches. Nothing is recorded before people say so.
+    fn begin_film(&mut self, area: PxRect) {
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        // A video is of one screen.
+        let shared = |s: &&Screen| s.place.intersect(area).and_then(|r| r.size().area());
+        let screens = session.overlay.capture.screens().iter();
+        let home = screens.max_by_key(shared).map(|s| (s.place, s.scale));
+        drop(session);
+        let opened = home
+            .ok_or(PortError::BadPicture)
+            .and_then(|(screen, scale)| {
+                let part = Part {
+                    area: area_on(screen, area, LEAST_SIDE),
+                    screen,
+                    scale,
+                };
+                let hotkey = self.key_works.then(|| self.settings.hotkey.to_string());
+                let waker = self.host.waker();
+                RecordWindow::open(self.kit(), part, self.sound, hotkey, camera(waker), waker)
+            });
+        match opened {
+            Ok(film) => self.film = Some(film),
+            Err(_) => self.tray.tell(notice::CAPTURE_FAILED),
+        }
+    }
+
+    fn run_film(&mut self, now: Instant) -> Next {
+        let Some(film) = &mut self.film else {
+            return Next::Wait;
+        };
+        let is_busy_elsewhere =
+            self.menu.is_some() || self.page.is_some() || self.farewell.is_some();
+        film.leave_keys_to_others(is_busy_elsewhere);
+        let (told, next) = film.turn(now);
+        self.sound = film.sound();
+        let is_busy = film.is_busy();
+        let next = if told.is_some() { Next::Frame } else { next };
+        match told {
+            None => {}
+            Some(Told::Made(file)) => {
+                let is_stuck = self.clipboard.is_stuck();
+                let put = (!is_stuck).then(|| self.clipboard.put_film(&file));
+                self.film_copied = put.and_then(Result::ok);
+                film.show_copied(self.film_copied.is_some());
+            }
+            Some(Told::Deleted) => {
+                if let Some(put) = self.film_copied.take() {
+                    self.clipboard.take_film_off(put);
+                }
+            }
+            Some(Told::Over) => self.film = None,
+        }
+        if !is_busy && std::mem::take(&mut self.quits_after_film) {
+            self.quit();
+        }
+        next
+    }
+
     fn run_bench(&mut self, now: Instant) -> Next {
-        let is_capturing = self.is_choosing() || self.long.is_some();
+        let is_capturing = self.is_choosing() || self.long.is_some() || self.is_recording();
         let (asks, next) = self.bench.turn(now, is_capturing);
         for ask in asks {
             match ask {
@@ -852,7 +966,8 @@ impl App {
             || self.farewell.is_some()
             || self.session.is_some()
             || self.long.is_some()
-            || self.wait.is_some();
+            || self.wait.is_some()
+            || self.film.is_some();
         if looking || !self.bench.is_resting() {
             self.tidy_at = Some(now + TIDY_AFTER);
             return Next::Wait;

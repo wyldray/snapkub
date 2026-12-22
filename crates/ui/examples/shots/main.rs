@@ -33,11 +33,12 @@ use ui::{
     painter::{Align, Painter, Studio, Type},
     panel::{Face, Touch, View},
     pin::{Pinned, Strip},
+    record_panel::{RecordPanel, Stage},
     set_bar::SetBar,
     set_board::SetBoard,
     settings_page::{KeyState, SettingsPage},
     setup_page::{Reason, SetupPage, Standing, Step, Work},
-    strings::notice,
+    strings::{notice, record},
     surface::Surface,
     switch::Switch,
     theme::{Colour, Theme},
@@ -336,6 +337,12 @@ fn overlay_shots(studio: &Studio, dir: &Path) {
             Take::Seen,
         ),
         ("overlay-snip", hole, None, Take::Seen),
+        (
+            "overlay-video",
+            hole,
+            Some(PxPoint::new(1049, 695)),
+            Take::Video,
+        ),
     ];
     for (name, hole, pointer, take) in stills {
         let out = still(studio, &picture, hole, pointer, scale, take).unwrap();
@@ -542,6 +549,7 @@ fn main() {
         delay: Default::default(),
         hotkey: "PrtScn".into(),
         has_latest: true,
+        is_recording: false,
     };
     let page = |snipping_tool, welcome| SettingsPage {
         hotkey: Hotkey::PRINT_SCREEN,
@@ -563,6 +571,13 @@ fn main() {
     };
     for (tail, dark) in [("", false), ("-dark", true)] {
         shot(&studio, dir, &format!("menu{tail}"), &menu, dark, 144, rest);
+        let recording = Menu {
+            hotkey: menu.hotkey.clone(),
+            is_recording: true,
+            ..menu
+        };
+        let name = format!("menu-recording{tail}");
+        shot(&studio, dir, &name, &recording, dark, 144, rest);
         for (name, mode, is_asking) in [
             ("start", Mode::ByHand, false),
             ("rolling", Mode::Rolling, false),
@@ -587,6 +602,31 @@ fn main() {
                 hotkey: Some(hotkey.into()),
             };
             let name = format!("countdown{name}{tail}");
+            shot(&studio, dir, &name, &panel, dark, 144, rest);
+        }
+        for (name, stage) in [
+            ("ready", Stage::Ready(None)),
+            ("trouble", Stage::Ready(Some(record::NO_MICROPHONE))),
+            ("counting", Stage::Counting(3)),
+            ("rolling", Stage::Rolling(83)),
+            ("saving", Stage::Saving),
+            (
+                "done",
+                Stage::Done {
+                    seconds: 83,
+                    note: None,
+                    is_copied: true,
+                },
+            ),
+            ("deleted", Stage::Deleted),
+        ] {
+            let panel = RecordPanel {
+                stage,
+                computer_sound: Switch::new(true),
+                microphone: Switch::new(false),
+                hotkey: Some("PrtScn".into()),
+            };
+            let name = format!("record-{name}{tail}");
             shot(&studio, dir, &name, &panel, dark, 144, rest);
         }
         shot(

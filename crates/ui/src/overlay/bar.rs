@@ -52,13 +52,14 @@ impl Button {
         match self {
             Self::Take(Take::Seen) => words::SEEN.into(),
             Self::Take(Take::Long) => words::LONG.into(),
+            Self::Take(Take::Video) => words::VIDEO.into(),
             Self::Later(delay) => words::later(delay.seconds()).into(),
             Self::Whole => words::WHOLE.into(),
             Self::Cancel => words::CANCEL.into(),
         }
     }
 
-    /// The key that does the same. The two ways to take a picture share one, which stands next to
+    /// The key that does the same. The ways to take a picture share one, which stands next to
     /// them.
     fn key(self) -> Option<&'static str> {
         match self {
@@ -81,19 +82,22 @@ pub struct Shows {
 /// What there is room for. Each has what the ones before it have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Room {
-    /// The buttons that every capture needs.
+    /// The buttons that every capture needs, with nothing but their names.
     Least,
+    Icons,
     Waiting,
     Keys,
     Words,
 }
 
-/// Where everything stands on the bar. It is the same for both ways to take a picture, so nothing
+/// Where everything stands on the bar. It is the same for all ways to take a picture, so nothing
 /// moves away from under the pointer.
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub size: DipSize,
     buttons: Vec<(Button, DipRect)>,
+    /// The ways to take a picture have one each.
+    has_icons: bool,
     /// In front of the waits.
     clock: Option<DipRect>,
     tab: Option<DipRect>,
@@ -103,11 +107,11 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The words go first where the screen is too narrow, then the keys. The waits go last, because the
-    /// menu next to the clock has one too.
+    /// The words go first where the screen is too narrow, then the keys. Then go the waits, because the
+    /// menu next to the clock has one too, and the icons last.
     pub fn new(studio: &Studio, screen: PxRect, scale: Scale) -> Self {
         let free = scale.dip(screen.w) - 2.0 * TOP;
-        [Room::Words, Room::Keys, Room::Waiting]
+        [Room::Words, Room::Keys, Room::Waiting, Room::Icons]
             .into_iter()
             .map(|room| Self::with(studio, room))
             .find(|layout| layout.size.w <= free)
@@ -115,6 +119,7 @@ impl Layout {
     }
 
     fn with(studio: &Studio, room: Room) -> Self {
+        let has_icons = room >= Room::Icons;
         let has_keys = room >= Room::Keys;
         let measure = |text: &str, style| studio.measure(text, style).ceil();
         let key_width = |key| measure(key, KEY) + 2.0 * KEY_PAD;
@@ -125,7 +130,7 @@ impl Layout {
             r
         };
         let button = |b: Button| {
-            let icon = if matches!(b, Button::Take(_)) {
+            let icon = if has_icons && matches!(b, Button::Take(_)) {
                 ICON + ICON_GAP
             } else {
                 0.0
@@ -135,7 +140,7 @@ impl Layout {
             2.0 * PAD + icon + measure(&b.label(), LABEL) + key
         };
         let mut buttons = Vec::new();
-        for (take, gap) in Take::ALL.into_iter().zip([0.0, NEXT]) {
+        for (take, gap) in Take::ALL.into_iter().zip([0.0, NEXT, NEXT]) {
             let b = Button::Take(take);
             buttons.push((b, put(gap, button(b))));
         }
@@ -167,6 +172,7 @@ impl Layout {
                 h: HEIGHT,
             },
             buttons,
+            has_icons,
             clock,
             tab,
             words,
@@ -185,9 +191,9 @@ impl Layout {
         )
     }
 
-    /// Tab looks like a button, so it is one: for the way that is not chosen now.
+    /// Tab looks like a button, so it is one: for the way that comes after the one chosen now.
     pub fn button_at(&self, p: DipPoint, take: Take) -> Option<Button> {
-        let tab = self.tab.map(|r| (Button::Take(take.other()), r));
+        let tab = self.tab.map(|r| (Button::Take(take.next()), r));
         self.buttons()
             .chain(tab)
             .find(|(_, r)| r.contains(p))
@@ -233,11 +239,14 @@ impl Layout {
         }
         let ink = if is_on { WHITE } else { THEME.ink };
         let mut x = r.x + PAD;
-        if let Button::Take(take) = button {
+        if let Button::Take(take) = button
+            && self.has_icons
+        {
             let icon = DipRect::new(x, r.centre().y - ICON / 2.0, ICON, ICON);
             match take {
                 Take::Seen => icons::scissors(p, icon, 2.2, 0.0, ink),
                 Take::Long => p.icon(icons::LONG, icons::VIEW, icon, 2.2, ink),
+                Take::Video => p.icon(icons::VIDEO, icons::VIEW, icon, 2.2, ink),
             }
             x = icon.right() + ICON_GAP;
         }
@@ -290,13 +299,10 @@ mod tests {
                 assert_eq!(layout.button_at(r.centre(), Take::Seen), Some(button));
                 left = r.right();
             }
-            for take in [Take::Seen, Take::Long]
-                .into_iter()
-                .filter(|_| layout.tab.is_some())
-            {
+            for take in Take::ALL.into_iter().filter(|_| layout.tab.is_some()) {
                 let tab = layout.tab.unwrap().centre();
-                let other = Button::Take(take.other());
-                assert_eq!(layout.button_at(tab, take), Some(other));
+                let next = Button::Take(take.next());
+                assert_eq!(layout.button_at(tab, take), Some(next));
             }
         }
     }
@@ -312,6 +318,6 @@ mod tests {
         assert_eq!(what(on(800)), (false, false));
         assert!(waits(&on(1000)) && waits(&on(800)));
         assert!(!waits(&on(512)));
-        assert_eq!(on(512).buttons().count(), 4);
+        assert_eq!(on(512).buttons().count(), 5);
     }
 }

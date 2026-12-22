@@ -365,6 +365,7 @@ fn panels(kit: &Kit, screens: &[Screen], dir: &Path) {
             delay: Default::default(),
             hotkey: "PrtScn".to_owned(),
             has_latest: false,
+            is_recording: false,
         };
         let page = SettingsPage {
             hotkey: Default::default(),

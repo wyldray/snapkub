@@ -19,6 +19,8 @@ pub mod keys {
 pub mod menu {
     pub const CAPTURE: &str = "แคปจอ";
     pub const LONG: &str = "แคปแบบเลื่อน";
+    pub const VIDEO: &str = "อัดวิดีโอ";
+    pub const STOP_VIDEO: &str = "หยุดอัดวิดีโอ";
     pub const LATEST: &str = "เปิดภาพล่าสุด";
     pub const SETTINGS: &str = "ตั้งค่า";
     pub const QUIT: &str = "ปิด SnapKub";
@@ -539,6 +541,90 @@ pub mod countdown {
     }
 }
 
+/// The panel next to the part of the screen that is recorded.
+pub mod record {
+    pub const TITLE: &str = "อัดวิดีโอ";
+    pub const COMPUTER_SOUND: &str = "เสียงเครื่อง";
+    pub const COMPUTER_SOUND_TIP: &str = "อัดเสียงที่เครื่องกำลังเล่นไปด้วย";
+    pub const MICROPHONE: &str = "ไมค์";
+    pub const MICROPHONE_TIP: &str = "อัดเสียงพูดจากไมค์ไปด้วย";
+    pub const BEGIN: &str = "เริ่มอัด";
+    pub const BEGIN_TIP: &str = "นับ 3 วินาทีแล้วเริ่มอัด (Enter)";
+    pub const CANCEL: &str = "ยกเลิก";
+
+    /// What will be heard in the video.
+    pub const SILENT: &str = "ไม่มีเสียง";
+    pub const WITH_COMPUTER: &str = "มีเสียงเครื่อง";
+    pub const WITH_MICROPHONE: &str = "มีเสียงจากไมค์";
+    pub const WITH_BOTH: &str = "มีเสียงเครื่องและไมค์";
+
+    pub const COUNTING: &str = "กำลังจะเริ่มอัด";
+    pub const GET_READY: &str = "เตรียมหน้าจอให้พร้อม";
+    pub const STARTING: &str = "กำลังเริ่มอัด";
+    pub const ROLLING: &str = "กำลังอัด";
+    pub const STOP: &str = "หยุดอัด";
+    pub const SAVING: &str = "กำลังเก็บวิดีโอ";
+    pub const GIVING_UP: &str = "กำลังยกเลิก";
+    pub const WAIT: &str = "รอสักครู่";
+
+    pub const KEPT_AND_COPIED: &str = "อยู่ใน Videos\\SnapKub วางต่อได้เลย";
+    pub const KEPT: &str = "อยู่ใน Videos\\SnapKub";
+    pub const PLAY: &str = "เปิดดู";
+    pub const SHOW_FOLDER: &str = "เปิดโฟลเดอร์";
+    pub const DELETE: &str = "ลบ";
+    pub const DELETE_TIP: &str = "ย้ายวิดีโอนี้ลงถังขยะ";
+    pub const CLOSE: &str = "ปิด";
+    pub const CLOSE_TIP: &str = "ปิดแผงนี้ วิดีโอยังอยู่";
+    pub const DELETED: &str = "ลบวิดีโอแล้ว";
+    pub const FROM_THE_BIN: &str = "เอาคืนได้จากถังขยะ";
+
+    /// What people have to know about a video that is there.
+    pub const LOST_SOUND: &str = "เสียงบางช่วงหายไป เพราะไมค์หรือลำโพงหลุด";
+    pub const TOO_LONG: &str = "ครบ 1 ชั่วโมงแล้ว จึงหยุดให้";
+    pub const TOO_LARGE: &str = "ไฟล์ใหญ่เท่าที่ทำได้แล้ว จึงหยุดให้";
+    pub const DISK_FULL: &str = "ที่ว่างในเครื่องใกล้หมด จึงหยุดให้";
+    pub const SCREEN_CHANGED: &str = "หน้าจอเปลี่ยนหรือล็อกอยู่ จึงหยุดให้";
+    pub const FALTERED: &str = "เครื่องอัดต่อไม่ไหว จึงหยุดให้";
+    pub const NOT_DELETED: &str = "ลบไม่ได้ ปิดแอปที่เปิดวิดีโอนี้ก่อน";
+    pub const NOT_OPENED: &str = "เปิดไม่ได้ ลองกดอีกครั้ง";
+    pub const FILE_GONE: &str = "หาไฟล์ไม่เจอ อาจย้ายหรือลบไปแล้ว";
+    pub const NOTES: [&str; 9] = [
+        NOT_OPENED,
+        FILE_GONE,
+        LOST_SOUND,
+        TOO_LONG,
+        TOO_LARGE,
+        DISK_FULL,
+        SCREEN_CHANGED,
+        FALTERED,
+        NOT_DELETED,
+    ];
+
+    /// Why there is no video, and what people can do about it.
+    pub const NO_ENCODER: &str = "Windows เครื่องนี้ยังทำไฟล์วิดีโอไม่ได้ ต้องติดตั้ง Media Feature Pack ก่อน";
+    pub const NO_MICROPHONE: &str = "ใช้ไมค์ไม่ได้ ดูว่าเสียบอยู่ และ Windows อนุญาตให้แอปใช้ไมค์ แล้วเปิดไมค์ใหม่";
+    pub const NO_ROOM: &str = "ที่ว่างในเครื่องเหลือไม่ถึง 1 GB ลบไฟล์ที่ไม่ใช้แล้วลองอีกครั้ง";
+    pub const CANNOT_WRITE: &str = "เก็บไฟล์ในโฟลเดอร์ Videos ไม่ได้ ดูว่าเปิดโฟลเดอร์นั้นได้ไหม";
+    pub const SCREEN_GONE: &str = "มองไม่เห็นส่วนที่เลือกไว้แล้ว ยกเลิกแล้วเลือกใหม่อีกครั้ง";
+    pub const OTHER: &str = "อัดไม่ได้ ลองกดเริ่มอัดอีกครั้ง";
+    pub const TROUBLES: [&str; 6] = [
+        NO_ENCODER,
+        NO_MICROPHONE,
+        NO_ROOM,
+        CANNOT_WRITE,
+        SCREEN_GONE,
+        OTHER,
+    ];
+
+    pub fn stop_with(key: &str) -> String {
+        format!("กด {key} ก็หยุดได้")
+    }
+
+    pub fn done(time: &str) -> String {
+        format!("เก็บวิดีโอแล้ว {time}")
+    }
+}
+
 pub mod notice {
     pub const LONG_FULL: &str = "ภาพยาวเท่าที่ทำได้แล้ว ส่วนที่เหลือแคปต่อเป็นอีกภาพได้เลย";
     pub const CAPTURE_FAILED: &str = "แคปจอไม่ได้ ลองกดอีกครั้ง";
@@ -595,15 +681,18 @@ pub mod overlay {
     /// What a capture screen is called.
     pub const TITLE: &str = "เลือกส่วนที่จะแคป กด Enter เอาทั้งจอ กด Tab แคปแบบเลื่อน กด Esc ยกเลิก";
     pub const LONG_TITLE: &str =
-        "แคปแบบเลื่อน เลือกส่วนที่เลื่อนได้ ภาพเริ่มจากที่เห็นอยู่ กด Enter เอาทั้งจอ กด Tab แคปปกติ กด Esc ยกเลิก";
+        "แคปแบบเลื่อน เลือกส่วนที่เลื่อนได้ ภาพเริ่มจากที่เห็นอยู่ กด Enter เอาทั้งจอ กด Tab อัดวิดีโอ กด Esc ยกเลิก";
+    pub const VIDEO_TITLE: &str = "อัดวิดีโอ เลือกส่วนที่จะอัด กด Enter เอาทั้งจอ กด Tab แคปปกติ กด Esc ยกเลิก";
     pub const DRAG: &str = "ลากเลือก หรือคลิกเอาทั้งหน้าต่าง";
     pub const DRAG_LONG: &str = "ลากคลุมหรือคลิกส่วนที่จะเลื่อน";
+    pub const DRAG_VIDEO: &str = "ลากคลุมหรือคลิกส่วนที่จะอัด";
     pub const ENTER: &str = "Enter";
     pub const WHOLE: &str = "ทั้งจอ";
     pub const TAB: &str = "Tab";
-    /// The two ways to take a picture. Tab goes from one to the other.
+    /// The ways to take a picture. Tab goes from one to the next.
     pub const LONG: &str = "แคปแบบเลื่อน";
     pub const SEEN: &str = "แคปปกติ";
+    pub const VIDEO: &str = "อัดวิดีโอ";
     pub const ESC: &str = "Esc";
     pub const CANCEL: &str = "ยกเลิก";
     pub const SNIPPED: &str = "ฉับ";

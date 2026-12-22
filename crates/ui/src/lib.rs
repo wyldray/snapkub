@@ -22,6 +22,7 @@ pub mod overlay;
 pub mod painter;
 pub mod panel;
 pub mod pin;
+pub mod record_panel;
 mod scroll;
 pub mod set_bar;
 pub mod set_board;

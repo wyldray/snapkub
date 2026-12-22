@@ -58,15 +58,19 @@ pub enum Take {
     Seen,
     /// All that can be scrolled to.
     Long,
+    /// What happens there from now on.
+    Video,
 }
 
 impl Take {
-    const ALL: [Self; 2] = [Self::Seen, Self::Long];
+    const ALL: [Self; 3] = [Self::Seen, Self::Long, Self::Video];
 
-    fn other(self) -> Self {
+    /// The one that Tab goes to.
+    fn next(self) -> Self {
         match self {
             Self::Seen => Self::Long,
-            Self::Long => Self::Seen,
+            Self::Long => Self::Video,
+            Self::Video => Self::Seen,
         }
     }
 
@@ -74,6 +78,7 @@ impl Take {
         match self {
             Self::Seen => words::TITLE,
             Self::Long => words::LONG_TITLE,
+            Self::Video => words::VIDEO_TITLE,
         }
     }
 
@@ -82,6 +87,7 @@ impl Take {
         match self {
             Self::Seen => words::DRAG,
             Self::Long => words::DRAG_LONG,
+            Self::Video => words::DRAG_VIDEO,
         }
     }
 }
@@ -327,7 +333,7 @@ impl Overlay {
                 return self.click(Button::Whole);
             }
             Input::Key(k) if k.code == TAB && !k.repeat => {
-                return self.click(Button::Take(self.take.other()));
+                return self.click(Button::Take(self.take.next()));
             }
             Input::Key(k) if k.code == ESC => return self.click(Button::Cancel),
             Input::RightClick | Input::Deactivated | Input::Close | Input::SessionEnds => {

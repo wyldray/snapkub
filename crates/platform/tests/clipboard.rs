@@ -689,6 +689,30 @@ fn words_come_back_as_they_were(desktop: isize, host: &Host) {
     assert!(!no_clipboard_was_taken(host));
 }
 
+/// A video is an ordinary file on the clipboard, and stays there when the app goes.
+fn a_video_is_there_for_good(desktop: isize, host: &Host) {
+    let clipboard = host.clipboard().unwrap();
+    let file = PathBuf::from("C:\\Videos\\วิดีโอ 1.mp4");
+    let shelf = Shelf::new(Rc::new(PngCodec), single_picture());
+    clipboard.offer(shelf).unwrap();
+    let put = clipboard.put_film(&file).unwrap();
+    // The picture that was there is gone, and its windows have to know.
+    assert!(!clipboard.is_ours());
+    let block = as_another_program(desktop, host, || paste(u32::from(CF_HDROP.0))).unwrap();
+    assert_eq!(dropped_files(&block), std::slice::from_ref(&file));
+    let effect = paste(format(w!("Preferred DropEffect"))).unwrap();
+    assert_eq!(effect[..4], 1u32.to_le_bytes());
+    assert!(is_there(format(w!("CanUploadToCloudClipboard"))));
+    clipboard.take_film_off(put);
+    assert!(!is_there(u32::from(CF_HDROP.0)));
+    // What somebody copied since then is not ours to take away.
+    let put = clipboard.put_film(&file).unwrap();
+    as_another_program(desktop, host, copy_something_else);
+    clipboard.take_film_off(put);
+    assert!(is_there(u32::from(CF_TEXT.0)));
+    while host.next_event().is_some() {}
+}
+
 fn copy_bad_text() {
     unsafe {
         OpenClipboard(None).unwrap();
@@ -716,6 +740,7 @@ fn another_program_gets_every_format_while_we_run_and_what_can_stay_after_we_end
     a_change_that_could_not_be_copied_is_still_what_people_paste(desktop, &host);
     only_what_people_chose_may_be_remembered(&host);
     words_come_back_as_they_were(desktop, &host);
+    a_video_is_there_for_good(desktop, &host);
 
     // A set of three pictures, kept the way the app keeps them.
     let wanted = pictures();
