@@ -90,6 +90,7 @@ impl Rig {
             area: AREA,
             screen: PxRect::new(0, 0, 1024, 768),
             scale: Scale::ONE,
+            is_pointed: true,
         };
         let window = LongWindow::open(kit, part).unwrap();
         let panel = stage.standing_at(window.panel.place()).unwrap();

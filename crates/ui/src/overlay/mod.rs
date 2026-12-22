@@ -3,34 +3,34 @@
 //! One plain window per monitor. Nothing is kept in memory but the frozen pictures themselves:
 //! each repaint builds only the changed places, a band of rows at a time.
 
+mod bar;
 mod base;
 mod session;
 mod sheet;
 mod sprites;
 mod still;
 
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{rc::Rc, time::Instant};
 
 use application::{capture::Capture, ports::PortError};
 use domain::{
-    geometry::{PxPoint, PxRect, Scale},
+    geometry::{DipPoint, PxPoint, PxRect, Scale},
     motion::{self, mix},
     picture::Picture,
 };
 use platform::{event_loop::Next, focus, hotkey::BorrowedKeys, preferences::double_click_time};
 
 use self::{
+    bar::Button,
     base::{Dash, Look, Ring, changes},
     sheet::Sheet,
-    sprites::{Sign, Sprite, hint, lens, tag},
+    sprites::{Sign, Sprite, lens, tag},
 };
 pub use self::{session::Session, still::still};
 use crate::{
     icons::blade_angle,
-    inbox::{Input, Queue},
+    inbox::{Cursor, Input, Queue},
+    painter::Studio,
     panel::Kit,
     strings::overlay as words,
 };
@@ -41,8 +41,6 @@ const SNIPPED_LINE: f32 = 4.0;
 const DASH: (f32, f32) = (12.0, 22.0);
 /// How far the dashes run in one turn of their loop.
 const DASH_RUN: f32 = 44.0;
-/// Once people know the app, hints wait until the pointer has rested this long.
-const REST: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayEvent {
@@ -60,6 +58,13 @@ pub enum Take {
 }
 
 impl Take {
+    fn other(self) -> Self {
+        match self {
+            Self::Seen => Self::Long,
+            Self::Long => Self::Seen,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Seen => words::TITLE,
@@ -89,6 +94,14 @@ struct TagShows {
     text: String,
     sign: Sign,
     hole: PxRect,
+    at: PxPoint,
+}
+
+struct Bar {
+    glass: Piece<bar::Shows>,
+    layout: bar::Layout,
+    /// The choice that shines through the glass.
+    over: PxRect,
 }
 
 struct Lens {
@@ -121,11 +134,13 @@ pub struct Overlay {
     painted: Option<Look>,
     tag: Option<Piece<TagShows>>,
     lens: Option<Lens>,
-    hint: Option<Piece<Take>>,
-    /// Show the hints from the start.
-    eager_hints: bool,
-    hint_change: Option<(bool, Instant)>,
-    moved_at: Instant,
+    bar: Option<Bar>,
+    /// Whether the bar comes or goes, and since when.
+    bar_change: Option<(bool, Instant)>,
+    /// The button of the bar that the mouse holds down.
+    pressed: Option<Button>,
+    /// The mouse went down on the bar, where only a drag chooses something.
+    pressed_bar: bool,
     band: Vec<u32>,
     /// Until then a press is the second half of a double click on the button that opened this.
     deaf_until: Option<Instant>,
@@ -134,7 +149,7 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn new(kit: Kit, capture: Capture, eager_hints: bool, take: Take) -> Self {
+    pub fn new(kit: Kit, capture: Capture, take: Take) -> Self {
         let now = Instant::now();
         Self {
             sheets: capture.screens().iter().map(|_| None).collect(),
@@ -149,10 +164,10 @@ impl Overlay {
             painted: None,
             tag: None,
             lens: None,
-            hint: None,
-            eager_hints,
-            hint_change: None,
-            moved_at: now,
+            bar: None,
+            bar_change: None,
+            pressed: None,
+            pressed_bar: false,
             band: Vec::new(),
             deaf_until: None,
             took_focus: false,
@@ -207,8 +222,10 @@ impl Overlay {
     /// Plays the cut on `area`, then ends. The keyboard goes back at once, so people can paste
     /// without waiting for the show.
     pub fn snip(&mut self, area: PxRect) {
+        // Some people click every button twice. The second click must not reach a program behind.
+        let may_click_through = !self.is_on_bar();
         self.phase = Phase::Snipping(area, Instant::now());
-        for sheet in self.sheets.iter().flatten() {
+        for sheet in self.sheets.iter().flatten().filter(|_| may_click_through) {
             sheet.let_clicks_through();
         }
         self.give_focus_back();
@@ -254,35 +271,52 @@ impl Overlay {
         const ENTER: u16 = 0x0D;
         const ESC: u16 = 0x1B;
         const TAB: u16 = 0x09;
-        let selection = &mut self.capture.selection;
         match input {
-            Input::Move(at) => {
-                if selection.pointer() != at {
-                    self.moved_at = Instant::now();
-                }
-                selection.move_to(at);
-            }
+            Input::Move(at) => self.capture.selection.move_to(at),
             Input::Press(_) if self.deaf_until.is_some_and(|until| Instant::now() < until) => {}
             Input::Press(at) => {
-                selection.press(at);
+                self.capture.selection.move_to(at);
+                self.pressed = self.pointed();
+                self.pressed_bar = self.is_on_bar();
+                // Beside the buttons people can start to drag over what lies under the bar.
+                if self.pressed.is_none() {
+                    self.capture.selection.press(at);
+                }
                 if let Some(sheet) = self.sheet(self.home_of(at)) {
                     sheet.hold_mouse();
                 }
             }
             Input::Release(at) => {
-                let chosen = selection.release(at);
                 for sheet in self.sheets.iter().flatten() {
                     sheet.let_mouse_go();
                 }
+                if let Some(button) = self.pressed.take() {
+                    self.capture.selection.move_to(at);
+                    let is_on_it = self.pointed() == Some(button);
+                    return is_on_it.then(|| self.click(button)).flatten();
+                }
+                self.capture.selection.move_to(at);
+                if std::mem::take(&mut self.pressed_bar) && !self.capture.selection.is_dragging() {
+                    // They missed a button. That is no choice of the window under it.
+                    self.capture.selection.let_go();
+                    return None;
+                }
+                let chosen = self.capture.selection.release(at);
                 return chosen.map(OverlayEvent::Chosen);
             }
-            Input::Interrupted => selection.let_go(),
+            Input::Interrupted => {
+                self.pressed = None;
+                self.pressed_bar = false;
+                self.capture.selection.let_go();
+            }
             // A key still held from choosing "capture" is not a choice of what to capture.
             Input::Key(k) if k.code == ENTER && !k.repeat => {
-                return Some(OverlayEvent::Chosen(selection.whole_screen()));
+                return self.click(Button::Whole);
             }
-            Input::Key(k) if k.code == TAB && !k.repeat => self.take_otherwise(),
-            Input::Key(k) if k.code == ESC => return Some(OverlayEvent::Cancelled),
+            Input::Key(k) if k.code == TAB && !k.repeat => {
+                return self.click(Button::Take(self.take.other()));
+            }
+            Input::Key(k) if k.code == ESC => return self.click(Button::Cancel),
             Input::RightClick | Input::Deactivated | Input::Close | Input::SessionEnds => {
                 return Some(OverlayEvent::Cancelled);
             }
@@ -297,13 +331,63 @@ impl Overlay {
         None
     }
 
-    fn take_otherwise(&mut self) {
-        self.take = match self.take {
-            Take::Seen => Take::Long,
-            Take::Long => Take::Seen,
+    fn click(&mut self, button: Button) -> Option<OverlayEvent> {
+        match button {
+            Button::Take(take) => {
+                self.take = take;
+                for sheet in self.sheets.iter().flatten() {
+                    sheet.say(take.title());
+                }
+                None
+            }
+            Button::Whole => Some(OverlayEvent::Chosen(self.capture.selection.whole_screen())),
+            Button::Cancel => Some(OverlayEvent::Cancelled),
+        }
+    }
+
+    /// It gives way while people drag, so that they see all there is.
+    fn has_bar(&self) -> bool {
+        self.phase == Phase::Choosing && !self.capture.selection.is_dragging()
+    }
+
+    /// The bar, if the pointer is on it, and where.
+    fn bar_under_pointer(&self) -> Option<(&Bar, DipPoint)> {
+        let bar = self.bar.as_ref().filter(|_| self.has_bar())?;
+        let at = bar.glass.sprite.under(self.capture.selection.pointer())?;
+        Some((bar, at))
+    }
+
+    /// The pointer is on the bar, so it says nothing about what people mean on the screen.
+    pub fn is_on_bar(&self) -> bool {
+        self.bar_under_pointer().is_some()
+    }
+
+    fn pointed(&self) -> Option<Button> {
+        let (bar, at) = self.bar_under_pointer()?;
+        bar.layout.button_at(at, self.take)
+    }
+
+    /// What would be taken now.
+    fn target(&self) -> PxRect {
+        let selection = &self.capture.selection;
+        if self.pointed() == Some(Button::Whole) {
+            selection.whole_screen()
+        } else {
+            selection.rect()
+        }
+    }
+
+    /// A cross is for choosing a part of the screen, and an arrow for buttons.
+    fn show_cursor(&self) {
+        let is_for_buttons = self.pressed.is_some() || self.pointed().is_some();
+        let cursor = if is_for_buttons {
+            Cursor::Arrow
+        } else {
+            Cursor::Cross
         };
-        for sheet in self.sheets.iter().flatten() {
-            sheet.say(self.take.title());
+        let home = self.home_of(self.capture.selection.pointer());
+        if let Some(sheet) = self.sheet(home).filter(|_| self.phase == Phase::Choosing) {
+            sheet.set_cursor(cursor);
         }
     }
 
@@ -333,7 +417,8 @@ impl Overlay {
         self.painted = Some(look);
 
         let mut next = if moving { Next::Frame } else { Next::Wait };
-        next = next.sooner(self.step_hint(&look, now, calm, &mut damage)?);
+        next = next.sooner(self.step_bar(&look, now, calm, &mut damage)?);
+        self.show_cursor();
         self.step_tag(&look, now, &mut damage)?;
         self.step_lens(&look, &mut damage)?;
         self.paint(&look, &damage);
@@ -350,7 +435,7 @@ impl Overlay {
             self.hole = area;
             return true;
         }
-        let target = self.capture.selection.rect();
+        let target = self.target();
         if self.capture.selection.is_dragging() || calm || self.painted.is_none() {
             self.hop = None;
             self.hole = target;
@@ -412,6 +497,9 @@ impl Overlay {
         let Some(sheet) = self.sheets.get(home).and_then(Option::as_ref) else {
             return Ok(());
         };
+        let bar = self.bar.as_ref().filter(|_| self.has_bar());
+        let bar = bar.and_then(|b| Some(b.glass.sprite.glass_at(b.glass.sprite.at?)));
+        let at = tag::place(hole, sheet.place, bar, sheet.scale);
         let shows = match self.phase {
             Phase::Snipping(_, since) => {
                 let t = now.saturating_duration_since(since).as_secs_f32()
@@ -421,12 +509,14 @@ impl Overlay {
                     text: words::SNIPPED.to_owned(),
                     sign: Sign::Scissors(if still { 0.0 } else { blade_angle(t.min(1.0)) }),
                     hole,
+                    at,
                 }
             }
             _ => TagShows {
-                text: tag::size_text(hole),
+                text: tag::size_text(hole, self.take),
                 sign: Sign::of(self.take),
                 hole,
+                at,
             },
         };
         let piece = fit(&mut self.tag, home, sheet.scale, damage, tag::new)?;
@@ -434,7 +524,6 @@ impl Overlay {
             return Ok(());
         }
         let before = piece.sprite.cover();
-        let at = tag::place(hole, sheet.place, sheet.scale);
         let behind = sheet.behind(look, piece.sprite.glass_at(at));
         piece.sprite.renew(&*self.kit.studio()?, &behind, |p| {
             tag::write(p, &shows.text, shows.sign);
@@ -448,11 +537,14 @@ impl Overlay {
     fn step_lens(&mut self, look: &Look, damage: &mut Vec<PxRect>) -> Result<(), PortError> {
         let pointer = self.capture.selection.pointer();
         let home = self.home_of(pointer);
+        // On the bar it would only be in the way.
+        let is_of_use =
+            self.phase == Phase::Choosing && self.pressed.is_none() && !self.is_on_bar();
         let sheet = self
             .sheets
             .get(home)
             .and_then(Option::as_ref)
-            .filter(|_| self.phase == Phase::Choosing);
+            .filter(|_| is_of_use);
         if let Some(old) = self
             .lens
             .take_if(|l| sheet.is_none() || l.glass.home != home)
@@ -473,78 +565,83 @@ impl Overlay {
         Ok(())
     }
 
-    fn step_hint(
+    fn step_bar(
         &mut self,
         look: &Look,
         now: Instant,
         calm: bool,
         damage: &mut Vec<PxRect>,
     ) -> Result<Next, PortError> {
-        let selection = &self.capture.selection;
-        let home = self.home_of(selection.pointer());
+        let home = self.home_of(self.capture.selection.pointer());
+        if let Some(old) = self.bar.take_if(|b| b.glass.home != home) {
+            damage.push(old.glass.sprite.cover());
+        }
+        let wanted = self.has_bar();
+        if !wanted && self.bar.is_none() {
+            return Ok(Next::Wait);
+        }
         let Some(sheet) = self.sheets.get(home).and_then(Option::as_ref) else {
             return Ok(Next::Wait);
         };
-        let rested = now.saturating_duration_since(self.moved_at);
-        // Few people take long pictures every day, so they see each time how it goes.
-        let patient = self.eager_hints || self.take == Take::Long || rested >= REST;
-        let wanted = self.phase == Phase::Choosing
-            && !selection.is_dragging()
-            && patient
-            && !hint::is_near(self.take, selection.pointer(), sheet.place, sheet.scale);
-        if !wanted && self.hint.is_none() {
-            return Ok(if patient {
-                Next::Wait
-            } else {
-                Next::WaitFor(REST.saturating_sub(rested))
-            });
+        let studio = self.kit.studio()?;
+        if self.bar.is_none() {
+            self.bar = Some(Bar::new(&studio, sheet, home, look.hole)?);
+            self.bar_change = None;
         }
-        let take = self.take;
-        if let Some(old) = self.hint.take_if(|p| p.shows.is_some_and(|t| t != take)) {
-            damage.push(old.sprite.cover());
-        }
-        let make = |scale| hint::new(take, scale);
-        let piece = fit(&mut self.hint, home, sheet.scale, damage, make)?;
-        let at = hint::place(take, sheet.place, sheet.scale);
-        let glass = piece.sprite.glass_at(at);
-        let is_new = piece.shows.is_none();
-        if is_new {
-            piece.sprite.opacity = 0.0;
-            self.hint_change = None;
-        }
-        if is_new || damage.iter().any(|d| d.intersect(glass).is_some()) {
-            let behind = sheet.behind(look, glass);
-            piece
+        let shows = bar::Shows {
+            take: self.take,
+            // While one is held, the others are out of play.
+            pointed: self
+                .pointed()
+                .filter(|b| self.pressed.is_none_or(|held| held == *b)),
+            is_down: self.pressed.is_some(),
+        };
+        let Some(Bar {
+            glass,
+            layout,
+            over,
+        }) = &mut self.bar
+        else {
+            return Ok(Next::Wait);
+        };
+        let place = glass
+            .sprite
+            .glass_at(layout.place(sheet.place, sheet.scale));
+        // Dashes that only run along are not worth drawing it again: nobody sees them through glass.
+        let has_moved = std::mem::replace(over, look.hole) != look.hole;
+        let is_touched = has_moved && damage.iter().any(|d| d.intersect(place).is_some());
+        if is_touched || glass.shows != Some(shows) {
+            let behind = sheet.behind(look, place);
+            glass
                 .sprite
-                .renew(&*self.kit.studio()?, &behind, |p| hint::write(p, take))?;
-            piece.sprite.at = Some(at);
-            piece.shows = Some(take);
-            damage.push(piece.sprite.cover());
+                .renew(&studio, &behind, |p| layout.write(p, shows))?;
+            glass.shows = Some(shows);
+            damage.push(glass.sprite.cover());
         }
-        let (on, since) = match self.hint_change {
+        let (on, since) = match self.bar_change {
             Some((on, since)) if on == wanted => (on, since),
-            _ => *self.hint_change.insert((wanted, now)),
+            _ => *self.bar_change.insert((wanted, now)),
         };
         let elapsed = now.saturating_duration_since(since);
         let t = motion::TIP_FADE.progress(elapsed, calm);
-        let before = piece.sprite.cover();
+        let before = glass.sprite.cover();
         let opacity = if on { t } else { 1.0 - t };
-        if piece.sprite.opacity != opacity {
-            piece.sprite.opacity = opacity;
-            both(before, piece.sprite.cover(), damage);
+        if glass.sprite.opacity != opacity {
+            glass.sprite.opacity = opacity;
+            both(before, glass.sprite.cover(), damage);
         }
         if !motion::TIP_FADE.is_over(elapsed, calm) {
             return Ok(Next::Frame);
         }
         if !on {
-            self.hint = None;
+            self.bar = None;
         }
         Ok(Next::Wait)
     }
 
     fn paint(&mut self, look: &Look, damage: &[PxRect]) {
         let mut tops: Vec<&Sprite> = Vec::with_capacity(4);
-        tops.extend(self.hint.as_ref().map(|p| &p.sprite));
+        tops.extend(self.bar.as_ref().map(|b| &b.glass.sprite));
         tops.extend(self.tag.as_ref().map(|p| &p.sprite));
         if let Some(lens) = &self.lens {
             tops.extend([&lens.glass.sprite, &lens.label]);
@@ -583,6 +680,24 @@ impl Overlay {
 impl Drop for Overlay {
     fn drop(&mut self) {
         self.give_focus_back();
+    }
+}
+
+impl Bar {
+    fn new(studio: &Studio, sheet: &Sheet, home: usize, over: PxRect) -> Result<Self, PortError> {
+        let layout = bar::Layout::new(studio, sheet.place, sheet.scale);
+        let mut sprite = layout.sprite(sheet.scale)?;
+        sprite.opacity = 0.0;
+        sprite.at = Some(layout.place(sheet.place, sheet.scale));
+        Ok(Self {
+            glass: Piece {
+                sprite,
+                home,
+                shows: None,
+            },
+            layout,
+            over,
+        })
     }
 }
 
@@ -686,19 +801,4 @@ fn grown(r: PxRect, factor: f32) -> PxRect {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_hop_starts_and_ends_exactly() {
-        let (a, b) = (PxRect::new(-5, 3, 10, 10), PxRect::new(100, -50, 33, 7));
-        assert_eq!((between(a, b, 0.0), between(a, b, 1.0)), (a, b));
-    }
-
-    #[test]
-    fn growing_keeps_the_middle() {
-        let r = PxRect::new(100, 100, 200, 100);
-        assert_eq!(grown(r, 1.0), r);
-        assert_eq!(grown(r, 1.1), PxRect::new(90, 95, 220, 110));
-    }
-}
+mod tests;

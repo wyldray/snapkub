@@ -141,7 +141,7 @@ impl Queue {
         self.0.borrow_mut().pop_front()
     }
 
-    fn put(&self, input: Input) {
+    pub(crate) fn put(&self, input: Input) {
         let mut queue = self.0.borrow_mut();
         // Only the newest position matters.
         if let (Input::Move(_), Some(last @ Input::Move(_))) = (input, queue.back_mut()) {

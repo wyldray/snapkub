@@ -317,6 +317,12 @@ fn overlay_shots(studio: &Studio, dir: &Path) {
             Take::Long,
         ),
         (
+            "overlay-button",
+            hole,
+            Some(PxPoint::new(640, 60)),
+            Take::Seen,
+        ),
+        (
             "overlay-full",
             PxRect::new(0, 0, 1920, 1080),
             Some(PxPoint::new(1800, 1000)),
@@ -326,6 +332,20 @@ fn overlay_shots(studio: &Studio, dir: &Path) {
     ];
     for (name, hole, pointer, take) in stills {
         let out = still(studio, &picture, hole, pointer, scale, take).unwrap();
+        let out = Picture::new(size, out).unwrap();
+        fs::write(
+            dir.join(format!("{name}.png")),
+            PngCodec.encode(&out).unwrap(),
+        )
+        .unwrap();
+    }
+    // Screens with little room keep the buttons and lose the rest.
+    for (w, name) in [(1200, "overlay-narrow"), (840, "overlay-narrowest")] {
+        let size = PxSize::new(w, 800);
+        let white = Picture::new(size, vec![0xffff_ffff; size.area().unwrap()]).unwrap();
+        let hole = PxRect::new(60, 150, 500, 250);
+        let pointer = Some(PxPoint::new(300, 300));
+        let out = still(studio, &white, hole, pointer, scale, Take::Long).unwrap();
         let out = Picture::new(size, out).unwrap();
         fs::write(
             dir.join(format!("{name}.png")),

@@ -98,6 +98,8 @@ pub struct ScrollCapture {
     tried: usize,
     /// The window that the wheel turned in first. Nothing else is for scrolling.
     window: Option<usize>,
+    /// The pointer is where people want it to scroll, and not only where a button was.
+    is_pointed: bool,
 }
 
 impl ScrollCapture {
@@ -119,6 +121,15 @@ impl ScrollCapture {
             has_moved: false,
             tried: 0,
             window: None,
+            is_pointed: true,
+        }
+    }
+
+    /// The pointer says nothing about what to scroll, so it starts in the middle.
+    pub fn from_the_middle(self) -> Self {
+        Self {
+            is_pointed: false,
+            ..self
         }
     }
 
@@ -187,7 +198,7 @@ impl ScrollCapture {
         };
         self.long = Some(LongPicture::new(frame));
         // People who clicked on a window did so on the part that they mean.
-        if !self.is_well_inside(wheel.pointer()) {
+        if !self.is_pointed || !self.is_well_inside(wheel.pointer()) {
             self.try_elsewhere(wheel);
         }
         self.turn_on(now, wheel);

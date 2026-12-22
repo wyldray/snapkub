@@ -549,16 +549,20 @@ pub mod overlay {
     pub const TITLE: &str = "เลือกส่วนที่จะแคป กด Enter เอาทั้งจอ กด Tab แคปแบบเลื่อน กด Esc ยกเลิก";
     pub const LONG_TITLE: &str =
         "แคปแบบเลื่อน เลือกส่วนที่เลื่อนได้ ภาพเริ่มจากที่เห็นอยู่ กด Enter เอาทั้งจอ กด Tab แคปปกติ กด Esc ยกเลิก";
-    pub const DRAG: &str = "ลากเลือก";
-    pub const DRAG_LONG: &str = "ลากคลุมส่วนที่เลื่อนได้ เริ่มจากที่เห็นอยู่";
-    pub const CLICK: &str = "คลิกเอาทั้งหน้าต่าง";
+    pub const DRAG: &str = "ลากเลือก หรือคลิกเอาทั้งหน้าต่าง";
+    pub const DRAG_LONG: &str = "ลากคลุมหรือคลิกส่วนที่เลื่อนได้ แอปจะเลื่อนให้";
     pub const ENTER: &str = "Enter";
     pub const WHOLE: &str = "ทั้งจอ";
     pub const TAB: &str = "Tab";
-    /// What Tab goes to.
+    /// The two ways to take a picture. Tab goes from one to the other.
     pub const LONG: &str = "แคปแบบเลื่อน";
     pub const SEEN: &str = "แคปปกติ";
     pub const ESC: &str = "Esc";
     pub const CANCEL: &str = "ยกเลิก";
     pub const SNIPPED: &str = "ฉับ";
+
+    /// How long it gets is not known before it is scrolled.
+    pub fn width(pixels: i32) -> String {
+        format!("กว้าง {pixels}")
+    }
 }

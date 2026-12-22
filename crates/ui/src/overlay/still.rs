@@ -8,9 +8,10 @@ use domain::{
 
 use super::{
     LINE, SNIPPED_LINE, Take,
+    bar::{Layout, Shows},
     base::{Look, Ring, compose},
     dash,
-    sprites::{Sign, hint, lens, tag},
+    sprites::{Sign, lens, tag},
 };
 use crate::{painter::Studio, strings::overlay as words, surface::Surface};
 
@@ -39,19 +40,30 @@ pub fn still(
     };
 
     let mut sprites = Vec::new();
-    if pointer.is_some() {
-        let mut strip = hint::new(take, scale)?;
-        let at = hint::place(take, place, scale);
-        strip.renew(studio, &shown(strip.glass_at(at)), |p| {
-            hint::write(p, take);
-        })?;
+    let mut bar = None;
+    let mut is_on_bar = false;
+    if let Some(pointer) = pointer {
+        let layout = Layout::new(studio, place, scale);
+        let mut strip = layout.sprite(scale)?;
+        let at = layout.place(place, scale);
         strip.at = Some(at);
+        let under = strip.under(pointer);
+        is_on_bar = under.is_some();
+        let shows = Shows {
+            take,
+            pointed: under.and_then(|p| layout.button_at(p, take)),
+            is_down: false,
+        };
+        strip.renew(studio, &shown(strip.glass_at(at)), |p| {
+            layout.write(p, shows);
+        })?;
+        bar = Some(strip.glass_at(at));
         sprites.push(strip);
     }
     let mut size = tag::new(scale)?;
-    let at = tag::place(hole, place, scale);
+    let at = tag::place(hole, place, bar, scale);
     let text = match pointer {
-        Some(_) => tag::size_text(hole),
+        Some(_) => tag::size_text(hole, take),
         None => words::SNIPPED.to_owned(),
     };
     size.renew(studio, &shown(size.glass_at(at)), |p| {
@@ -59,7 +71,7 @@ pub fn still(
     })?;
     size.at = Some(at);
     sprites.push(size);
-    if let Some(pointer) = pointer {
+    if let Some(pointer) = pointer.filter(|_| !is_on_bar) {
         let [mut glass, mut label] = lens::new(scale)?;
         let [at, label_at] = lens::place(pointer, place, scale);
         glass.renew(studio, &lens::enlarge(picture, pointer, scale), |p| {

@@ -31,6 +31,8 @@ pub struct Part {
     pub area: PxRect,
     pub screen: PxRect,
     pub scale: Scale,
+    /// The pointer is where people want it to scroll.
+    pub is_pointed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +55,10 @@ impl LongWindow {
     /// Nothing of ours may cover that part any more.
     pub fn open(kit: Kit, part: Part) -> Result<Self, PortError> {
         let now = Instant::now();
-        let capture = ScrollCapture::new(part.area, now);
+        let mut capture = ScrollCapture::new(part.area, now);
+        if !part.is_pointed {
+            capture = capture.from_the_middle();
+        }
         let gap = part.scale.px(GAP);
         let stand =
             placing::beside(part.area, gap, long_panel::SIZE).ok_or(PortError::BadPicture)?;

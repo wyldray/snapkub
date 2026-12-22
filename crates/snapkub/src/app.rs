@@ -614,16 +614,13 @@ impl App {
         self.page = None;
         self.farewell = None;
         self.bench.make_room();
-        let eager_hints = self.settings.tips_left > 0;
         let waker = self.host.waker();
         let take = match start {
             Start::LongButton => Take::Long,
             Start::Key | Start::Button => Take::Seen,
         };
-        match Session::start(self.kit(), &Desktop, waker, eager_hints, take) {
+        match Session::start(self.kit(), &Desktop, waker, take) {
             Ok(mut session) => {
-                self.settings.tips_left = self.settings.tips_left.saturating_sub(1);
-                self.owes_saving |= eager_hints;
                 if start != Start::Key {
                     session.overlay.expect_second_click();
                 }
@@ -714,6 +711,7 @@ impl App {
             area,
             screen: touched.fold(PxRect::default(), |all, s| all.union(s.place)),
             scale: home.map_or(Scale::ONE, |s| s.scale),
+            is_pointed: !session.overlay.is_on_bar(),
         };
         drop(session);
         match LongWindow::open(self.kit(), part) {

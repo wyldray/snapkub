@@ -1,4 +1,4 @@
-//! The glass pieces that float over the frozen screen: size tag, magnifier and hint strip.
+//! The glass pieces that float over the frozen screen, and two of them: size tag and magnifier.
 
 use application::ports::PortError;
 use domain::{
@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// The overlay is light glass in both themes: it lies on a darkened picture.
-const THEME: Theme = Theme::LIGHT;
+pub const THEME: Theme = Theme::LIGHT;
 
 /// One piece of glass with something written on it.
 pub struct Sprite {
@@ -57,6 +57,13 @@ impl Sprite {
             Some(at) if self.opacity > 0.0 => self.pane.outer().offset(at.x, at.y),
             _ => PxRect::default(),
         }
+    }
+
+    /// Where `p` on the desk is on the glass. `None` beside it.
+    pub fn under(&self, p: PxPoint) -> Option<DipPoint> {
+        let glass = self.glass_at(self.at?);
+        let on_glass = PxPoint::new(p.x - glass.x, p.y - glass.y);
+        glass.contains(p).then(|| self.scale.point_dip(on_glass))
     }
 
     pub fn pixels(&self) -> &[u32] {
@@ -106,8 +113,9 @@ pub mod tag {
         Sprite::new(Glass::STRIP, THEME.panel, SIZE, scale)
     }
 
-    /// Above the choice, or inside it when there is no room above.
-    pub fn place(hole: PxRect, screen: PxRect, scale: Scale) -> PxPoint {
+    /// Above the choice, or inside it when there is no room above. Below the `bar` where they would
+    /// meet.
+    pub fn place(hole: PxRect, screen: PxRect, bar: Option<PxRect>, scale: Scale) -> PxPoint {
         let size = scale.size_px(SIZE);
         let above = hole.y - scale.px(ABOVE);
         let (x, y) = if above >= screen.y {
@@ -117,14 +125,23 @@ pub mod tag {
             (hole.x + inside, hole.y.max(screen.y) + inside)
         };
         let keep = |v: i32, from: i32, to: i32| v.min(to).max(from);
-        PxPoint::new(
+        let at = PxPoint::new(
             keep(x, screen.x, screen.right() - size.w),
             keep(y, screen.y, screen.bottom() - size.h),
-        )
+        );
+        let tag = PxRect::new(at.x, at.y, size.w, size.h);
+        match bar.filter(|bar| bar.intersect(tag).is_some()) {
+            Some(bar) => PxPoint::new(at.x, bar.bottom() + scale.px(INSIDE)),
+            None => at,
+        }
     }
 
-    pub fn size_text(hole: PxRect) -> String {
-        format!("{} × {}", hole.w, hole.h)
+    /// How large the picture gets, as far as that is known.
+    pub fn size_text(hole: PxRect, take: Take) -> String {
+        match take {
+            Take::Seen => format!("{} × {}", hole.w, hole.h),
+            Take::Long => words::width(hole.w),
+        }
     }
 
     pub fn write(p: &Painter, text: &str, sign: Sign) {
@@ -230,78 +247,6 @@ pub mod lens {
     }
 }
 
-pub mod hint {
-    use super::*;
-
-    const HEIGHT: f32 = 46.0;
-    const TOP: f32 = 18.0;
-    const KEY_HEIGHT: f32 = 24.0;
-    /// It gives way when the pointer comes this close.
-    const SHY: f32 = 28.0;
-
-    fn size(take: Take) -> DipSize {
-        let w = match take {
-            Take::Seen => 740.0,
-            Take::Long => 800.0,
-        };
-        DipSize { w, h: HEIGHT }
-    }
-
-    pub fn new(take: Take, scale: Scale) -> Result<Sprite, PortError> {
-        Sprite::new(Glass::STRIP, THEME.panel, size(take), scale)
-    }
-
-    pub fn place(take: Take, screen: PxRect, scale: Scale) -> PxPoint {
-        PxPoint::new(
-            screen.x + (screen.w - scale.px(size(take).w)) / 2,
-            screen.y + scale.px(TOP),
-        )
-    }
-
-    pub fn is_near(take: Take, pointer: PxPoint, screen: PxRect, scale: Scale) -> bool {
-        let (at, size) = (place(take, screen, scale), scale.size_px(size(take)));
-        PxRect::new(at.x, at.y, size.w, size.h)
-            .grow(scale.px(SHY))
-            .contains(pointer)
-    }
-
-    pub fn write(p: &Painter, take: Take) {
-        let (drag, other) = match take {
-            Take::Seen => (words::DRAG, words::LONG),
-            Take::Long => (words::DRAG_LONG, words::SEEN),
-        };
-        let parts = [
-            (None, drag),
-            (None, words::CLICK),
-            (Some(words::ENTER), words::WHOLE),
-            (Some(words::TAB), other),
-            (Some(words::ESC), words::CANCEL),
-        ];
-        let (text, small) = (Type::regular(15.0), Type::regular(14.0));
-        let key_width = |k: Option<&str>| k.map_or(0.0, |k| p.measure(k, small) + 16.0);
-        let widths = parts.map(|(key, word)| {
-            let gap = if key.is_some() { 8.0 } else { 0.0 };
-            key_width(key) + gap + p.measure(word, text)
-        });
-        let room = size(take).w - 40.0 - widths.iter().sum::<f32>();
-        let mut at = DipPoint { x: 20.0, y: 0.0 };
-        for ((key, word), w) in parts.into_iter().zip(widths) {
-            let mut x = at.x;
-            if let Some(key) = key {
-                let top = (HEIGHT - KEY_HEIGHT) / 2.0;
-                let cap = DipRect::new(x, top, key_width(Some(key)), KEY_HEIGHT);
-                p.fill(cap, corner::SMALL, WHITE);
-                p.outline(cap.inset(0.5), corner::SMALL - 0.5, 1.0, THEME.line);
-                p.text(key, cap, small, Align::Centre, DARK_INK);
-                x = cap.right() + 8.0;
-            }
-            let r = DipRect::new(x, at.y, w, HEIGHT);
-            p.text(word, r, text, Align::Left, THEME.ink);
-            at.x += w + room / 4.0;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,9 +264,27 @@ mod tests {
             PxRect::new(1600, -20, 17, 20),
             PxRect::new(-2000, -1500, 4000, 100),
         ] {
-            let at = tag::place(hole, SCREEN, s);
+            let at = tag::place(hole, SCREEN, None, s);
             let r = PxRect::new(at.x, at.y, size.w, size.h);
             assert_eq!(r.intersect(SCREEN), Some(r), "{hole:?}");
+        }
+    }
+
+    #[test]
+    fn the_tag_never_lies_on_the_bar() {
+        let s = Scale::from_dpi(120);
+        let size = s.size_px(tag::SIZE);
+        let bar = PxRect::new(-700, -1417, 1100, 60);
+        for y in -1440..-1200 {
+            for hole in [
+                PxRect::new(-300, y, 500, 400),
+                PxRect::new(-1823, y, 3440, 900),
+            ] {
+                let at = tag::place(hole, SCREEN, Some(bar), s);
+                let r = PxRect::new(at.x, at.y, size.w, size.h);
+                assert_eq!(r.intersect(bar), None, "{hole:?}");
+                assert_eq!(r.intersect(SCREEN), Some(r), "{hole:?}");
+            }
         }
     }
 

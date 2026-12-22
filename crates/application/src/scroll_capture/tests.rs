@@ -353,6 +353,16 @@ fn the_pointer_stays_where_people_clicked() {
 }
 
 #[test]
+fn it_starts_in_the_middle_when_the_pointer_was_only_on_a_button() {
+    let mut this = Try::new(PAGE);
+    let now = this.now;
+    this.capture = ScrollCapture::new(AREA, now).from_the_middle();
+    this.desk.state().pointer = PxPoint::new(AREA.x + 60, AREA.y + 40);
+    this.run(400);
+    assert_eq!(this.desk.state().pointer, AREA.middle());
+}
+
+#[test]
 fn it_tries_the_middle_when_the_pointer_is_on_a_toolbar() {
     let mut this = Try::new(Page { bar: 60, ..PAGE });
     this.desk.state().pointer = PxPoint::new(AREA.x + 60, AREA.y + 40);

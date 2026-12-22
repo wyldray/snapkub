@@ -14,7 +14,7 @@ use domain::{
         Badge, Bend, Choices, Figure, FontName, Head, Icon, Lettering, Line, LineStyle, LineWidth,
         Swatch, TextSize,
     },
-    settings::{Settings, TIPS_AT_FIRST},
+    settings::Settings,
 };
 use serde_json::{Value, json, value::RawValue};
 
@@ -102,11 +102,6 @@ fn parse(v: &Value) -> Settings {
             .as_str()
             .and_then(|s| s.parse().ok())
             .unwrap_or(usual.hotkey),
-        tips_left: v["tipsLeft"]
-            .as_u64()
-            .and_then(|n| u8::try_from(n).ok())
-            .filter(|n| *n <= TIPS_AT_FIRST)
-            .unwrap_or(usual.tips_left),
         welcomed: flag("welcomed", usual.welcomed),
         took_print_screen: flag("tookPrintScreen", usual.took_print_screen),
         editor_fills_screen: flag("editorFillsScreen", usual.editor_fills_screen),
@@ -152,7 +147,6 @@ fn parse(v: &Value) -> Settings {
 fn to_json(s: &Settings) -> Value {
     json!({
         "hotkey": s.hotkey.to_string(),
-        "tipsLeft": s.tips_left,
         "welcomed": s.welcomed,
         "tookPrintScreen": s.took_print_screen,
         "editorFillsScreen": s.editor_fills_screen,
@@ -183,7 +177,6 @@ mod tests {
     fn settings_survive_a_round_trip() {
         let s = Settings {
             hotkey: "Ctrl + Shift + F9".parse().unwrap(),
-            tips_left: 3,
             welcomed: true,
             took_print_screen: true,
             editor_fills_screen: true,
@@ -221,6 +214,13 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    #[test]
+    fn a_file_of_an_older_app_keeps_all_that_still_counts() {
+        let s = read(r#"{"hotkey":"F9","tipsLeft":3,"welcomed":true}"#);
+        assert!(s.welcomed);
+        assert_eq!(s.hotkey.to_string(), "F9");
     }
 
     #[test]

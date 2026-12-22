@@ -32,7 +32,6 @@ impl Session {
         kit: Kit,
         finder: &dyn WindowFinder,
         waker: Waker,
-        eager_hints: bool,
         take: Take,
     ) -> Result<Self, PortError> {
         let pointer = screens::pointer();
@@ -62,7 +61,7 @@ impl Session {
                 freeze();
             }
         }
-        let mut overlay = Overlay::new(kit, capture, eager_hints, take);
+        let mut overlay = Overlay::new(kit, capture, take);
         overlay.add(home, first)?;
         if waiting == 0 {
             overlay.take_focus();

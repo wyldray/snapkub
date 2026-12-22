@@ -96,6 +96,11 @@ impl Sheet {
         self.inbox.hold_mouse(self.window.handle());
     }
 
+    /// The pointer has to be on this window.
+    pub fn set_cursor(&self, cursor: Cursor) {
+        self.inbox.set_cursor(cursor);
+    }
+
     pub fn let_mouse_go(&self) {
         self.inbox.let_mouse_go();
     }
