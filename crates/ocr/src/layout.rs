@@ -127,6 +127,24 @@ fn is_stacked(a: &Bounds, b: &Bounds) -> bool {
 
 /// Groups the readings into rows from top to bottom, and each row from left to right.
 pub fn rows(entries: &[Entry], typical: f32) -> Vec<Row> {
+    arrange(entries, typical)
+        .into_iter()
+        .map(|members| {
+            let members: Vec<&Entry> = members.iter().filter_map(|i| entries.get(*i)).collect();
+            Row {
+                text: members
+                    .iter()
+                    .map(|e| e.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                bounds: union(members.iter().map(|e| e.quad.bounds())),
+            }
+        })
+        .collect()
+}
+
+/// Which entries make each row, rows from top to bottom and their entries from left to right.
+pub fn arrange(entries: &[Entry], typical: f32) -> Vec<Vec<usize>> {
     let centre = |index: usize| entries.get(index).map(|e| e.quad.centre());
     let vertical = |index: usize| centre(index).map_or(0.0, |c| c.y);
     let horizontal = |index: usize| centre(index).map_or(0.0, |c| c.x);
@@ -170,20 +188,12 @@ pub fn rows(entries: &[Entry], typical: f32) -> Vec<Row> {
     rows.into_iter()
         .map(|(_, mut members)| {
             members.sort_by(|a, b| horizontal(*a).total_cmp(&horizontal(*b)));
-            let members: Vec<&Entry> = members.iter().filter_map(|i| entries.get(*i)).collect();
-            Row {
-                text: members
-                    .iter()
-                    .map(|e| e.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                bounds: union(members.iter().map(|e| e.quad.bounds())),
-            }
+            members
         })
         .collect()
 }
 
-fn union(all: impl Iterator<Item = Bounds>) -> Bounds {
+pub fn union(all: impl Iterator<Item = Bounds>) -> Bounds {
     all.fold(
         Bounds {
             left: f32::INFINITY,

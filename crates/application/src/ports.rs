@@ -107,9 +107,39 @@ impl TextReading {
     pub const MOST_CHARACTERS: usize = 200_000;
 }
 
+/// Where a picture shows things to cover: phone numbers, e-mail addresses, Thai national ID
+/// numbers, payment card numbers and bank account numbers.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct PrivateSpots {
+    /// Inside the picture, from top to bottom.
+    pub places: Vec<PxRect>,
+    /// True when something may have been missed: a part of the picture could not be read, or
+    /// there were more places than `MOST`.
+    pub is_partial: bool,
+}
+
+impl PrivateSpots {
+    pub const MOST: usize = 100;
+}
+
+impl std::fmt::Debug for PrivateSpots {
+    /// Never prints the places: they say where the secrets are.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "PrivateSpots({} places, is_partial: {})",
+            self.places.len(),
+            self.is_partial
+        )
+    }
+}
+
 pub trait TextReader {
     /// Reads the Thai and English text in a picture. A picture without text gives no lines.
     fn read(&self, picture: &Picture) -> Result<TextReading, PortError>;
+    /// Finds what is private in a picture. It errs towards too much, and can still miss what it
+    /// cannot read, so people have to look before they share.
+    fn find_private(&self, picture: &Picture) -> Result<PrivateSpots, PortError>;
 }
 
 /// One way of putting a picture, or a set of them, on the clipboard.
@@ -287,5 +317,17 @@ mod tests {
         let shown = format!("{reading:?}");
         assert!(shown.contains("is_partial: true"), "{shown}");
         assert!(!shown.contains("secret") && !shown.contains("ลับ"));
+    }
+
+    #[test]
+    fn private_spots_never_show_where_they_are_when_printed() {
+        let spots = PrivateSpots {
+            places: vec![PxRect::new(123, 456, 78, 9)],
+            is_partial: false,
+        };
+        assert_eq!(
+            format!("{spots:?}"),
+            "PrivateSpots(1 places, is_partial: false)"
+        );
     }
 }

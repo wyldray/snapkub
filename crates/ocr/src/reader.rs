@@ -3,7 +3,7 @@
 //! Only one model is in memory at a time. The detector is gone before the first reader is
 //! loaded, and the first reader is gone before the second one is.
 
-use application::ports::{PortError, TextLine, TextReader, TextReading};
+use application::ports::{PortError, PrivateSpots, TextLine, TextReader, TextReading};
 use domain::{geometry::PxRect, picture::Picture};
 
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
     recognise::{Reader, Reading},
     shape::{Bounds, Quad},
     split::{Piece, split_line},
+    spots,
     text::{clean, mixed},
     tuning::Tuning,
 };
@@ -49,10 +50,26 @@ impl TextReader for OpenThaiReader {
         let raster = Raster::new(picture).ok_or(PortError::BadPicture)?;
         Ok(self.read_raster(&raster)?)
     }
+
+    fn find_private(&self, picture: &Picture) -> Result<PrivateSpots, PortError> {
+        let raster = Raster::new(picture).ok_or(PortError::BadPicture)?;
+        let lines = self.read_lines(&raster)?;
+        Ok(spots::find(&raster, &lines))
+    }
+}
+
+/// What was found and read in a picture, before it is laid out.
+pub struct Lines {
+    /// One box for each line.
+    pub quads: Vec<Quad>,
+    pub pieces: Vec<PieceOf>,
+    /// One for each piece. `None` where it could not be read.
+    pub readings: Vec<Option<Reading>>,
+    pub is_partial: bool,
 }
 
 impl OpenThaiReader {
-    fn read_raster(&self, raster: &Raster) -> Result<TextReading, OcrError> {
+    fn read_lines(&self, raster: &Raster) -> Result<Lines, OcrError> {
         let tuning = &self.tuning;
         let Boxes {
             quads,
@@ -74,7 +91,22 @@ impl OpenThaiReader {
             tuning.second_reader.then_some(|| open(Reader::second)),
         )?;
         is_partial |= too_many || readings.iter().any(Option::is_none);
+        Ok(Lines {
+            quads,
+            pieces,
+            readings,
+            is_partial,
+        })
+    }
 
+    fn read_raster(&self, raster: &Raster) -> Result<TextReading, OcrError> {
+        let tuning = &self.tuning;
+        let Lines {
+            quads,
+            pieces,
+            readings,
+            is_partial,
+        } = self.read_lines(raster)?;
         let typical = layout::typical_height(&quads);
         let entries = entries(&quads, &pieces, readings);
         let kept = layout::keep(entries, typical, tuning.drop_below);
@@ -109,7 +141,7 @@ fn within_budget(mut rows: Vec<Row>, mut budget: usize) -> (Vec<Row>, bool) {
 }
 
 /// The row's box as whole pixels, inside the picture.
-fn pixel_rect(bounds: &Bounds, raster: &Raster) -> PxRect {
+pub fn pixel_rect(bounds: &Bounds, raster: &Raster) -> PxRect {
     let limit = |size: usize| i32::try_from(size).unwrap_or(i32::MAX).saturating_sub(1);
     let (last_x, last_y) = (limit(raster.width()), limit(raster.height()));
     let left = (bounds.left.floor() as i32).clamp(0, last_x);
@@ -120,9 +152,9 @@ fn pixel_rect(bounds: &Bounds, raster: &Raster) -> PxRect {
 }
 
 /// A piece of a line, and the place of that line in the list of boxes.
-struct PieceOf {
-    line: usize,
-    piece: Piece,
+pub struct PieceOf {
+    pub line: usize,
+    pub piece: Piece,
 }
 
 /// The pieces of all lines, line after line, and whether there were more than are read.
@@ -260,6 +292,7 @@ mod tests {
             Some(Reading {
                 text,
                 confidence: 0.9,
+                places: Vec::new(),
             })
         })
     }
@@ -328,6 +361,7 @@ mod tests {
             text.map(|text| Reading {
                 text: text.to_owned(),
                 confidence: 0.9,
+                places: Vec::new(),
             })
         });
         let entries = entries(&all, &pieces, answers.to_vec());

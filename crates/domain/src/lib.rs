@@ -8,6 +8,7 @@ pub mod long_picture;
 pub mod motion;
 pub mod picture;
 pub mod picture_set;
+pub mod private;
 pub mod rows;
 pub mod scaling;
 pub mod selection;
