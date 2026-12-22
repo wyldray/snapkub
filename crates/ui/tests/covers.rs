@@ -1,13 +1,14 @@
 //! What lies under a cover never leaves the editor, whatever else people did to the picture. If two
-//! pictures that share no pixel give the same result under the covers, nothing of them is left there.
+//! pictures that differ in every covered pixel give the same result, nothing of those is left in it,
+//! not even in the colour of the covers.
 #![allow(clippy::unwrap_used)]
 
 use domain::{
     document::{
         Badge, Bend, Document, Figure, Handle, Head, Icon, Lettering, Line, LineStyle, LineWidth,
-        MarkId, PicPoint, PicRect, Shape, Stroke, Swatch, Text,
+        PicPoint, PicRect, Shape, Stroke, Swatch, Text,
     },
-    geometry::{PxPoint, PxRect, PxSize},
+    geometry::{PxRect, PxSize},
     picture::Picture,
 };
 use ui::{painter::Studio, sheet};
@@ -141,10 +142,16 @@ fn repeated(document: &Document, picture: &Picture) -> Document {
     cropped.with_background(document.background()).unwrap()
 }
 
-fn covers(document: &Document) -> Vec<(MarkId, PicRect)> {
+fn covers(document: &Document) -> Vec<PicRect> {
     let marks = document.marks().iter();
     let covers = marks.filter(|m| matches!(m.shape, Shape::Cover { .. }));
-    covers.map(|m| (m.id, m.shape.extent())).collect()
+    covers.map(|m| m.shape.extent()).collect()
+}
+
+/// A cover that only touches a pixel hides all of it.
+fn hides(cover: &PicRect, x: i32, y: i32) -> bool {
+    let (left, top) = (x as f32, y as f32);
+    cover.left < left + 1.0 && cover.right > left && cover.top < top + 1.0 && cover.bottom > top
 }
 
 #[test]
@@ -152,39 +159,37 @@ fn no_document_lets_a_covered_pixel_out() {
     let studio = Studio::new().unwrap();
     let colours = (0..SIZE.area().unwrap() as u32).map(|i| i.wrapping_mul(2_654_435_761) >> 8);
     let colours: Vec<u32> = colours.map(|c| 0xFF00_0000 | c).collect();
-    let opposite = colours.iter().map(|c| c ^ 0x00FF_FFFF).collect();
     let picture = Picture::new(SIZE, colours).unwrap();
-    let opposite = Picture::new(SIZE, opposite).unwrap();
     // Half of what is put on them can be seen through.
     let shade = |i: i32| if i % 2 == 0 { 0xFF40_8020 } else { 0x8040_2010 };
     let placed = Picture::new(PxSize::new(40, 30), (0..1200).map(shade).collect()).unwrap();
     let mut dice = Dice(0x1234_5678_9ABC_DEF1);
-    let (mut hidden, mut seen) = (0, 0);
+    let mut hidden = 0;
     for round in 0..150 {
         let document = dice.document(&picture, &placed);
-        let out = sheet::finished(&studio, &document).unwrap();
-        let other = sheet::finished(&studio, &repeated(&document, &opposite)).unwrap();
-        let (crop, pad, covers) = (document.crop(), document.padding(), covers(&document));
-        for y in crop.y..crop.bottom() {
-            for x in crop.x..crop.right() {
-                let at = PxPoint::new(x - crop.x + pad, y - crop.y + pad);
-                let is_same = out.pixel(at).unwrap() == other.pixel(at).unwrap();
-                let (left, top) = (x as f32, y as f32);
-                // A cover that only touches a pixel hides all of it.
-                let over = covers.iter().find(|(_, r)| {
-                    r.left < left + 1.0 && r.right > left && r.top < top + 1.0 && r.bottom > top
-                });
-                match over {
-                    Some((id, r)) => {
-                        assert!(is_same, "round {round}: {x}, {y} under {id:?} {r:?}");
-                        hidden += 1;
-                    }
-                    None if !is_same => seen += 1,
-                    None => {}
-                }
+        let covers = covers(&document);
+        // Every pixel under a cover is another one, and all others are the same.
+        let other = (0..).zip(picture.argb()).map(|(i, colour)| {
+            let (x, y) = (i % SIZE.w, i / SIZE.w);
+            let is_hidden = covers.iter().any(|c| hides(c, x, y));
+            hidden += u32::from(is_hidden);
+            if is_hidden {
+                colour ^ 0x00FF_FFFF
+            } else {
+                *colour
             }
-        }
+        });
+        let other = Picture::new(SIZE, other.collect()).unwrap();
+        let out = sheet::finished(&studio, &document).unwrap();
+        let other = sheet::finished(&studio, &repeated(&document, &other)).unwrap();
+        assert_eq!(out.size(), other.size());
+        let differs = out
+            .argb()
+            .iter()
+            .zip(other.argb())
+            .position(|(a, b)| a != b);
+        assert_eq!(differs, None, "round {round}: {covers:?}");
     }
-    // Enough was covered, and the two pictures really differ where nothing is.
-    assert!(hidden > 50_000 && seen > 1_000_000, "{hidden}, {seen}");
+    // Enough was covered.
+    assert!(hidden > 50_000, "{hidden}");
 }

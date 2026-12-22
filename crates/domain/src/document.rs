@@ -38,7 +38,7 @@ pub use mark::{
     BADGE_FONT_SIZE, BADGE_RADIUS, FontName, HIGHLIGHTER_ALPHA, Lettering, MAX_FONT_GROWTH,
     MAX_FONT_NAME_CHARS, MAX_TEXT_CHARS, Mark, MarkId, Shape, Swatch, Text, TextSize,
 };
-pub use redact::COVER_ARGB;
+pub use redact::{Shades, Veil};
 pub use reshape::Handle;
 pub use shape::badge_circle;
 pub use stroke::{MAX_STROKE_POINTS, Stroke, StrokeBuilder};
@@ -229,15 +229,26 @@ impl Document {
     /// covered pixel replaced for good. Anything that leaves the app (copy, save, pin, text reading)
     /// must start from this, before anything else is drawn.
     pub fn copy_kept<'a>(&self, rows: impl Iterator<Item = &'a mut [u32]>) {
-        let covers: Vec<PicRect> = self
-            .marks
-            .iter()
-            .filter_map(|m| match &m.shape {
-                Shape::Cover { rect } => Some(*rect),
-                _ => None,
-            })
-            .collect();
-        redact::copy_covered(&self.picture, &covers, self.crop(), rows);
+        let covered = self.covered();
+        let ground = |place| redact::ground(&self.picture, place, &covered, self.crop());
+        let places: Vec<_> = covered.iter().map(|p| (*p, ground(*p))).collect();
+        redact::copy_covered(&self.picture, &places, self.crop(), rows);
+    }
+
+    /// What to draw where this cover lies. `None` if it is not on the picture.
+    pub fn veil(&self, cover: PicRect) -> Option<Veil> {
+        let place = cover.pixels_within(self.picture.size())?;
+        let ground = redact::ground(&self.picture, place, &self.covered(), self.crop());
+        Some(Veil::new(place, ground, self.density))
+    }
+
+    /// The pixels that nobody may see any more.
+    fn covered(&self) -> Vec<PxRect> {
+        let covers = self.marks.iter().filter_map(|m| match &m.shape {
+            Shape::Cover { rect } => Some(*rect),
+            _ => None,
+        });
+        redact::places(self.picture.size(), covers)
     }
 
     /// An arrow as dragged between two ends. With `snap` (Shift) it turns in 45 degree steps. Use the
@@ -1519,16 +1530,21 @@ mod tests {
 
     #[test]
     fn covers_hide_pixels_whatever_the_crop_or_backdrop() {
-        let d = blank(60, 40);
-        let (d, _) = add(&d, cover(10.5, 5.5, 30.2, 20.9));
+        // What must not be seen has a colour of its own. Rounds outward: 10..31 by 5..21.
+        let (open, secret) = (0xFF11_2233, 0xFFEE_0011);
+        let is_secret = |x: i32, y: i32| (10..31).contains(&x) && (5..21).contains(&y);
+        let pixels = (0..60 * 40).map(|i| {
+            if is_secret(i % 60, i / 60) {
+                secret
+            } else {
+                open
+            }
+        });
+        let picture = Picture::new(PxSize::new(60, 40), pixels.collect()).unwrap();
+        let (d, _) = add(&Document::new(picture), cover(10.5, 5.5, 30.2, 20.9));
         let (d, _) = add(&d, step(pt(50.0, 30.0)));
-        let covered = |x: i32, y: i32, p: &Picture| {
-            p.pixel(crate::geometry::PxPoint::new(x, y)).unwrap() == COVER_ARGB
-        };
         let plain = kept(&d);
-        // Rounds outward: 10..31 by 5..21.
-        assert!(covered(10, 5, &plain) && covered(30, 20, &plain));
-        assert!(!covered(9, 5, &plain) && !covered(31, 20, &plain) && !covered(10, 21, &plain));
+        assert!(plain.argb().iter().all(|p| *p == open));
         // A crop that cuts through the cover, and a backdrop, change nothing about what is hidden.
         let styled = d
             .with_crop(Some(PxRect::new(20, 10, 30, 25)))
@@ -1537,11 +1553,10 @@ mod tests {
             .unwrap();
         let after = kept(&styled);
         assert_eq!(after.size(), PxSize::new(30, 25));
-        for y in 0..25 {
-            assert_eq!(after.row(y), &plain.row(y + 10)[20..50]);
-        }
+        assert!(after.argb().iter().all(|p| *p == open));
         // The original is untouched.
-        assert!(!covered(15, 10, d.picture()));
+        let at = crate::geometry::PxPoint::new(15, 10);
+        assert_eq!(d.picture().pixel(at), Some(secret));
     }
 
     #[test]

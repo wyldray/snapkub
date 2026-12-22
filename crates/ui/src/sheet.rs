@@ -141,9 +141,11 @@ fn draw_mark(p: &Painter, document: &Document, mark: &Mark) {
             step_badge::paint(p, *badge, (dip(*at), *aim), density, &colours, &number);
         }
         Shape::Cover { rect } => {
-            // Whole pixels, the same ones the finished picture loses.
-            if let Some(gone) = rect.pixels_within(document.picture().size()) {
-                p.fill(px_rect(gone), 0.0, colour(Swatch::Black));
+            if let Some(veil) = document.veil(*rect) {
+                // Whole pixels, the same ones the finished picture loses, also around the corners.
+                let place = px_rect(veil.place);
+                p.fill(place, 0.0, Colour::rgb(veil.ground & 0x00ff_ffff));
+                p.shades(place, veil.corner, &veil.shades);
             }
         }
     }
@@ -424,9 +426,7 @@ fn pieces(size: PxSize) -> impl Iterator<Item = PxRect> {
 
 #[cfg(test)]
 mod tests {
-    use domain::document::{
-        Badge, Bend, COVER_ARGB, DOWN, FontName, Icon, LineStyle, LineWidth, TextSize,
-    };
+    use domain::document::{Badge, Bend, DOWN, FontName, Icon, LineStyle, LineWidth, TextSize};
 
     use super::*;
     use crate::theme::SHADOW;
@@ -460,35 +460,41 @@ mod tests {
     #[test]
     fn nothing_under_a_cover_leaves_the_editor() {
         let studio = Studio::new().unwrap();
+        // Two pictures that differ in every pixel under the covers and nowhere else.
         let picture = noise(1300, 60);
+        let is_hidden = |x: usize, y: usize| {
+            ((1000..1051).contains(&x) && (10..41).contains(&y))
+                || ((1040..1070).contains(&x) && (30..50).contains(&y))
+        };
+        let other = (0..).zip(picture.argb()).map(|(i, pixel)| {
+            let flips = is_hidden(i % 1300, i / 1300);
+            if flips { pixel ^ 0x00ff_ffff } else { *pixel }
+        });
+        let other = Picture::new(picture.size(), other.collect()).unwrap();
         // Across the border of two pieces, off the pixel grid, with a see-through box on top.
-        let rect = PicRect::new(1000.4, 10.6, 1050.2, 40.1);
-        let mut document = with(&Document::new(picture.clone()), Shape::Cover { rect });
-        document = with(
-            &document,
-            Shape::Highlighter {
-                rect: PicRect::new(900.0, 13.0, 1200.0, 37.0),
-                colour: Swatch::White,
-            },
-        );
+        let marked = |picture: &Picture| {
+            let mut document = Document::new(picture.clone());
+            for rect in [
+                PicRect::new(1000.4, 10.6, 1050.2, 40.1),
+                PicRect::new(1040.0, 30.0, 1070.0, 50.0),
+            ] {
+                document = with(&document, Shape::Cover { rect });
+            }
+            let rect = PicRect::new(900.0, 13.0, 1200.0, 37.0);
+            let colour = Swatch::White;
+            with(&document, Shape::Highlighter { rect, colour })
+        };
+        let documents = [&picture, &other].map(marked);
         for crop in [None, Some(PxRect::new(990, 5, 200, 50))] {
             for background in [None, Some(Swatch::Orange)] {
-                let document = document
-                    .with_crop(crop)
-                    .and_then(|d| d.with_background(background))
-                    .unwrap();
-                let out = finished(&studio, &document).unwrap();
-                let (crop, pad) = (document.crop(), document.padding());
-                for y in 10..41 {
-                    for x in 1000..1051 {
-                        let was = picture.pixel(PxPoint::new(x, y)).unwrap();
-                        let at = PxPoint::new(x - crop.x + pad, y - crop.y + pad);
-                        assert_ne!(out.pixel(at).unwrap(), was, "{x}, {y}");
-                    }
-                }
-                // And above the line it is the cover itself.
-                let at = PxPoint::new(1020 - crop.x + pad, 11 - crop.y + pad);
-                assert_eq!(out.pixel(at), Some(COVER_ARGB));
+                let [one, two] = documents.each_ref().map(|document| {
+                    let document = document
+                        .with_crop(crop)
+                        .and_then(|d| d.with_background(background))
+                        .unwrap();
+                    finished(&studio, &document).unwrap()
+                });
+                assert!(one.argb() == two.argb(), "{crop:?}, {background:?}");
             }
         }
     }

@@ -17,10 +17,7 @@ use application::{
     pictures::{Copied, Tools},
     ports::{PictureCodec, PortError, Screen, ScreenSource, TextLine, TextReading},
 };
-use domain::{
-    document::Swatch,
-    geometry::{PxPoint, PxSize, Scale},
-};
+use domain::geometry::{PxPoint, PxSize, Scale};
 use platform::{
     codec::PngCodec,
     event_loop,
@@ -628,7 +625,7 @@ fn a_picture_from_a_file_lands_on_the_picture_that_is_being_edited() {
     rig.choose_file(&red);
     let out = rig.editor().finished().unwrap();
     assert_eq!(out.pixel(PxPoint::new(150, 100)), Some(0xFFFF_0000));
-    assert_eq!(out.pixel(PxPoint::new(30, 30)), Some(Swatch::Black.argb()));
+    assert!(is_covered(&out));
     assert_eq!(out.pixel(PxPoint::new(250, 100)), Some(GREY));
     assert_eq!(rig.asks, []);
 }

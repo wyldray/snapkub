@@ -10,7 +10,7 @@ use std::{
 
 use application::ports::PortError;
 use domain::{
-    document::FontName,
+    document::{FontName, Shades},
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     picture::{Picture, Trace},
     scaling::{fit, scaled},
@@ -28,15 +28,17 @@ use windows::{
                     D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
                 },
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
-                D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
-                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
-                D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-                D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND,
-                D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
-                D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-                D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry,
-                ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+                D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_BRUSH_PROPERTIES,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+                D2D1_BRUSH_PROPERTIES, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
+                D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_NONE,
+                D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES,
+                D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+                D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap,
+                ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry, ID2D1PathGeometry,
+                ID2D1SolidColorBrush, ID2D1StrokeStyle,
             },
             DirectWrite::{
                 DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -792,6 +794,43 @@ impl Painter<'_> {
         unsafe {
             let smooth = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
             target.DrawBitmap(&bitmap, Some(&place), 1.0, smooth, None);
+        }
+    }
+
+    /// A few colours that run into each other all over `r`.
+    pub fn shades(&self, r: DipRect, radius: f32, shades: &Shades) {
+        let PxSize { w, h } = shades.size;
+        let is_whole = shades.size.area() == Some(shades.argb.len());
+        let (Ok(width), Ok(height), true) = (u32::try_from(w), u32::try_from(h), is_whole) else {
+            return;
+        };
+        let bitmap = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: PIXELS,
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let stretched = D2D1_BITMAP_BRUSH_PROPERTIES {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+        };
+        let place = D2D1_BRUSH_PROPERTIES {
+            opacity: 1.0,
+            transform: Matrix3x2::scale(r.w / w.max(1) as f32, r.h / h.max(1) as f32)
+                * Matrix3x2::translation(r.x, r.y),
+        };
+        let target = &self.studio.target;
+        // SAFETY: there are `height` rows of `width` pixels with four bytes each, and Windows copies them.
+        // The descriptions outlive their calls. Without a brush the shades are left out.
+        unsafe {
+            let size = D2D_SIZE_U { width, height };
+            let pixels = shades.argb.as_ptr().cast();
+            let brush = target
+                .CreateBitmap(size, Some(pixels), 4 * width, &bitmap)
+                .and_then(|b| target.CreateBitmapBrush(&b, Some(&stretched), Some(&place)));
+            if let Ok(brush) = brush {
+                target.FillRoundedRectangle(&rounded(r, radius), &brush);
+            }
         }
     }
 
