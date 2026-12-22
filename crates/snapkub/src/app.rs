@@ -15,7 +15,7 @@ use domain::{
     geometry::{DipRect, PxPoint, PxRect, PxSize, Scale},
     hotkey::Hotkey,
     motion,
-    settings::Settings,
+    settings::{Delay, Settings},
 };
 use platform::{
     autostart::RunKey,
@@ -56,6 +56,7 @@ use crate::{
     long_window::{Ended, LongWindow, Part},
     placing,
     settings_window::{Opening, SettingsWindow, Wish},
+    wait_window::{WaitWindow, Waited},
 };
 
 /// After the last window closes: long enough not to slow down a quick second capture.
@@ -97,6 +98,8 @@ pub struct App {
     session: Option<Session>,
     /// A part of the screen that is scrolled through.
     long: Option<LongWindow>,
+    /// A capture that starts in a moment.
+    wait: Option<WaitWindow>,
     /// The drawing tools, kept only while a window is open.
     workshop: Rc<Workshop>,
     tidy_at: Option<Instant>,
@@ -164,6 +167,7 @@ impl App {
             ),
             session: None,
             long: None,
+            wait: None,
             tidy_at: Some(Instant::now()),
             is_quitting: false,
             tray_next: None,
@@ -220,6 +224,7 @@ impl App {
             .sooner(self.run_key(now))
             .sooner(self.run_farewell(now))
             .sooner(self.run_bench(now))
+            .sooner(self.run_wait(now))
             .sooner(self.run_capture(now))
             .sooner(self.run_long(now))
             .sooner(self.run_tray(now))
@@ -243,6 +248,7 @@ impl App {
             HostEvent::TrayLost => self.show_tray(TRAY_TRIES),
             HostEvent::ScreensChanged => {
                 self.session = None;
+                self.wait = None;
                 self.renew_tray_icon();
                 self.menu = None;
                 self.page = None;
@@ -286,6 +292,9 @@ impl App {
         }
         if let Some(long) = &mut self.long {
             long.set_preferences(now);
+        }
+        if let Some(wait) = &mut self.wait {
+            wait.set_preferences(now);
         }
         self.bench.set_preferences(now);
     }
@@ -334,6 +343,7 @@ impl App {
     fn open_menu(&mut self) -> Result<Panel<Menu>, PortError> {
         let menu = Menu {
             hotkey: self.settings.hotkey.to_string(),
+            delay: self.settings.delay,
             has_latest: self.bench.has_latest(),
         };
         let stand =
@@ -375,6 +385,7 @@ impl App {
         match command {
             MenuCommand::Capture => self.capture(Start::Button),
             MenuCommand::Long => self.capture(Start::LongButton),
+            MenuCommand::Later(delay) => self.capture_later(delay, Take::Seen),
             MenuCommand::Settings => {
                 self.open_settings();
                 self.menu = None;
@@ -406,6 +417,7 @@ impl App {
     fn quit(&mut self) {
         // A question would come up in front of the frozen screens.
         self.session = None;
+        self.wait = None;
         // What has been taken so far can still be pasted afterwards.
         self.finish_long();
         if !self.bench.may_quit() {
@@ -607,21 +619,66 @@ impl App {
         if self.long.is_some() {
             return self.finish_long();
         }
+        let waiting = self.wait.take();
+        let take = match start {
+            // Who presses the key while the time runs is ready earlier.
+            Start::Key => waiting.map_or(Take::Seen, |wait| wait.take),
+            Start::Button => Take::Seen,
+            Start::LongButton => Take::Long,
+        };
+        self.freeze(take, start != Start::Key);
+    }
+
+    /// What is open now goes, and the screens freeze after a while.
+    fn capture_later(&mut self, delay: Delay, take: Take) {
+        if self.long.is_some() {
+            return self.finish_long();
+        }
+        self.clear_the_way();
+        if self.settings.delay != delay {
+            self.settings.delay = delay;
+            self.owes_saving = true;
+        }
+        let hotkey = self.key_works.then(|| self.settings.hotkey.to_string());
+        match WaitWindow::open(self.kit(), delay, take, hotkey) {
+            Ok(wait) => self.wait = Some(wait),
+            Err(_) => self.tray.tell(notice::CAPTURE_FAILED),
+        }
+    }
+
+    fn run_wait(&mut self, now: Instant) -> Next {
+        let Some(wait) = &mut self.wait else {
+            return Next::Wait;
+        };
+        let (ended, next) = wait.turn(now);
+        let Some(ended) = ended else {
+            return next;
+        };
+        let take = wait.take;
+        self.wait = None;
+        if ended == Waited::Over {
+            self.freeze(take, false);
+        }
+        Next::Frame
+    }
+
+    /// Our own windows never show up in a picture, but they would lie above the frozen screen.
+    fn clear_the_way(&mut self) {
         // The last cut may still be showing. Nobody has to wait for it.
         self.session = None;
-        // Our own windows never show up in a picture, but they would lie above the frozen screen.
+        self.wait = None;
         self.menu = None;
         self.page = None;
         self.farewell = None;
         self.bench.make_room();
+    }
+
+    fn freeze(&mut self, take: Take, by_click: bool) {
+        self.clear_the_way();
         let waker = self.host.waker();
-        let take = match start {
-            Start::LongButton => Take::Long,
-            Start::Key | Start::Button => Take::Seen,
-        };
         match Session::start(self.kit(), &Desktop, waker, take) {
             Ok(mut session) => {
-                if start != Start::Key {
+                if by_click {
                     session.overlay.expect_second_click();
                 }
                 self.session = Some(session);
@@ -647,6 +704,11 @@ impl App {
                 }
                 // The bench has run in this turn already. The card and the flight that `finish`
                 // started get their first tick at the next frame.
+                return Next::Frame;
+            }
+            Ok((Some(OverlayEvent::Later(delay)), _)) => {
+                let take = session.overlay.take();
+                self.capture_later(delay, take);
                 return Next::Frame;
             }
             Ok((None, next)) if !session.overlay.is_over() => return next,
@@ -788,7 +850,8 @@ impl App {
             || self.page.is_some()
             || self.farewell.is_some()
             || self.session.is_some()
-            || self.long.is_some();
+            || self.long.is_some()
+            || self.wait.is_some();
         if looking || !self.bench.is_resting() {
             self.tidy_at = Some(now + TIDY_AFTER);
             return Next::Wait;

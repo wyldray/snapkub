@@ -4,6 +4,7 @@
 pub mod capture;
 pub mod change_settings;
 pub mod collect;
+pub mod countdown;
 pub mod edit;
 pub mod paste;
 pub mod pictures;

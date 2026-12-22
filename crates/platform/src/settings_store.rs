@@ -14,7 +14,7 @@ use domain::{
         Badge, Bend, Choices, Figure, FontName, Head, Icon, Lettering, Line, LineStyle, LineWidth,
         Swatch, TextSize,
     },
-    settings::Settings,
+    settings::{Delay, Settings},
 };
 use serde_json::{Value, json, value::RawValue};
 
@@ -104,6 +104,10 @@ fn parse(v: &Value) -> Settings {
             .unwrap_or(usual.hotkey),
         welcomed: flag("welcomed", usual.welcomed),
         took_print_screen: flag("tookPrintScreen", usual.took_print_screen),
+        delay: v["delay"]
+            .as_u64()
+            .and_then(Delay::from_seconds)
+            .unwrap_or_default(),
         editor_fills_screen: flag("editorFillsScreen", usual.editor_fills_screen),
         choices: Choices {
             colour: word("colour")
@@ -149,6 +153,7 @@ fn to_json(s: &Settings) -> Value {
         "hotkey": s.hotkey.to_string(),
         "welcomed": s.welcomed,
         "tookPrintScreen": s.took_print_screen,
+        "delay": s.delay.seconds(),
         "editorFillsScreen": s.editor_fills_screen,
         "colour": s.choices.colour.key(),
         "highlight": s.choices.highlight.key(),
@@ -179,6 +184,7 @@ mod tests {
             hotkey: "Ctrl + Shift + F9".parse().unwrap(),
             welcomed: true,
             took_print_screen: true,
+            delay: Delay::Ten,
             editor_fills_screen: true,
             choices: Choices {
                 colour: Swatch::Blue,
@@ -205,7 +211,7 @@ mod tests {
     #[test]
     fn one_bad_value_costs_only_itself() {
         let s = read(
-            r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"editorFillsScreen":"yes","colour":"pink","highlight":3,"textFont":"a\u0000b","textSize":25,"lineWidth":300,"lineStyle":"wavy","arrowHead":1,"arrowBend":"round","badge":"cloud","figure":7,"filled":"yes","icon":""}"#,
+            r#"{"hotkey":"S","tipsLeft":9999,"welcomed":true,"delay":7,"editorFillsScreen":"yes","colour":"pink","highlight":3,"textFont":"a\u0000b","textSize":25,"lineWidth":300,"lineStyle":"wavy","arrowHead":1,"arrowBend":"round","badge":"cloud","figure":7,"filled":"yes","icon":""}"#,
         );
         assert_eq!(
             s,

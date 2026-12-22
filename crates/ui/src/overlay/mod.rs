@@ -17,6 +17,7 @@ use domain::{
     geometry::{DipPoint, PxPoint, PxRect, Scale},
     motion::{self, mix},
     picture::Picture,
+    settings::Delay,
 };
 use platform::{event_loop::Next, focus, hotkey::BorrowedKeys, preferences::double_click_time};
 
@@ -45,6 +46,8 @@ const DASH_RUN: f32 = 44.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayEvent {
     Chosen(PxRect),
+    /// People want to get something ready before the screen freezes.
+    Later(Delay),
     Cancelled,
 }
 
@@ -58,6 +61,8 @@ pub enum Take {
 }
 
 impl Take {
+    const ALL: [Self; 2] = [Self::Seen, Self::Long];
+
     fn other(self) -> Self {
         match self {
             Self::Seen => Self::Long,
@@ -69,6 +74,14 @@ impl Take {
         match self {
             Self::Seen => words::TITLE,
             Self::Long => words::LONG_TITLE,
+        }
+    }
+
+    /// What people do now, in a few words.
+    fn drag(self) -> &'static str {
+        match self {
+            Self::Seen => words::DRAG,
+            Self::Long => words::DRAG_LONG,
         }
     }
 }
@@ -340,6 +353,7 @@ impl Overlay {
                 }
                 None
             }
+            Button::Later(delay) => Some(OverlayEvent::Later(delay)),
             Button::Whole => Some(OverlayEvent::Chosen(self.capture.selection.whole_screen())),
             Button::Cancel => Some(OverlayEvent::Cancelled),
         }

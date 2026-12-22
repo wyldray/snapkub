@@ -13,6 +13,7 @@ const CORNER_ROOM: f32 = 20.0;
 /// Between two things that stand side by side there.
 const CORNER_GAP: f32 = 12.0;
 const ABOVE_TRAY: f32 = 8.0;
+const TOP_ROOM: f32 = 18.0;
 
 /// Next to the tray icon, or next to the pointer when Windows will not say where the icon is.
 pub fn by_the_tray(icon: Option<PxRect>, size: DipSize) -> Option<Stand> {
@@ -25,6 +26,18 @@ pub fn by_the_tray(icon: Option<PxRect>, size: DipSize) -> Option<Stand> {
         anchor: MENU_ANCHOR,
         on_top: true,
         ..Stand::new(menu_corner(icon, size, free, scale), scale)
+    })
+}
+
+/// Where the bar of the frozen screen will be, which is where people look next.
+pub fn at_the_top(size: DipSize) -> Option<Stand> {
+    let (free, scale) = work_area(pointer())?;
+    let size = scale.size_px(size);
+    let x = (free.middle().x - size.w / 2).max(free.x);
+    Some(Stand {
+        on_top: true,
+        keyboard: Keyboard::Never,
+        ..Stand::new(PxPoint::new(x, free.y + scale.px(TOP_ROOM)), scale)
     })
 }
 

@@ -25,6 +25,7 @@ use domain::{
 use platform::{codec::PngCodec, dib::Dib};
 use ui::{
     card::{Card, Contents, Copied},
+    countdown::CountdownPanel,
     farewell::Farewell,
     long_panel::LongPanel,
     menu::Menu,
@@ -323,6 +324,12 @@ fn overlay_shots(studio: &Studio, dir: &Path) {
             Take::Seen,
         ),
         (
+            "overlay-later",
+            hole,
+            Some(PxPoint::new(1193, 60)),
+            Take::Seen,
+        ),
+        (
             "overlay-full",
             PxRect::new(0, 0, 1920, 1080),
             Some(PxPoint::new(1800, 1000)),
@@ -520,12 +527,19 @@ fn wants_contrast() -> bool {
         .is_some_and(|word| word == "contrast")
 }
 
+/// Draws some of the screens into a folder.
+type Part = fn(&Studio, &Path);
+
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
     let dir = Path::new(&dir);
+    // One part is enough while only that is being worked on.
+    let only = std::env::args().nth(2);
+    let wants = |part: &str| only.as_deref().is_none_or(|only| only == part);
     fs::create_dir_all(dir).unwrap();
     let studio = Studio::new().unwrap();
     let menu = Menu {
+        delay: Default::default(),
         hotkey: "PrtScn".into(),
         has_latest: true,
     };
@@ -566,6 +580,15 @@ fn main() {
             let name = format!("long-{name}{tail}");
             shot(&studio, dir, &name, &panel, dark, 144, rest);
         }
+        for (name, hotkey) in [("", "PrtScn"), ("-key", "Ctrl + Alt + Shift + ScrLk")] {
+            let panel = CountdownPanel {
+                all: 10,
+                left: 10,
+                hotkey: Some(hotkey.into()),
+            };
+            let name = format!("countdown{name}{tail}");
+            shot(&studio, dir, &name, &panel, dark, 144, rest);
+        }
         shot(
             &studio,
             dir,
@@ -579,13 +602,20 @@ fn main() {
     let farewell = Farewell { pins: 3 };
     shot(&studio, dir, "farewell", &farewell, false, 144, rest);
     shot(&studio, dir, "farewell-dark", &farewell, true, 144, rest);
-    setups(&studio, dir);
-    overlay_shots(&studio, dir);
-    cards(&studio, dir);
-    pins(&studio, dir);
-    sets(&studio, dir);
-    editors::editors(&studio, dir);
-    texts::texts(&studio, dir);
+    let parts: [(&str, Part); 7] = [
+        ("setup", setups),
+        ("overlay", overlay_shots),
+        ("cards", cards),
+        ("pins", pins),
+        ("sets", sets),
+        ("editors", editors::editors),
+        ("texts", texts::texts),
+    ];
+    for (part, draw) in parts {
+        if wants(part) {
+            draw(&studio, dir);
+        }
+    }
     // The longest words that the line next to the key has to hold.
     let mut taken = page(false, false);
     taken.key_state = KeyState::Taken("Ctrl + Alt + Shift + ScrLk".parse().unwrap());

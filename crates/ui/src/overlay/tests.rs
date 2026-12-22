@@ -136,6 +136,17 @@ fn the_buttons_do_what_the_keys_do() {
 }
 
 #[test]
+fn a_wait_can_follow_either_way_to_take_a_picture() {
+    let mut rig = Rig::new(Take::Seen);
+    for (take, delay) in [(Take::Seen, Delay::Three), (Take::Long, Delay::Ten)] {
+        rig.click(Button::Take(take));
+        let later = Some(OverlayEvent::Later(delay));
+        assert_eq!(rig.click(Button::Later(delay)), later);
+        assert_eq!(rig.overlay.take(), take);
+    }
+}
+
+#[test]
 fn a_press_that_leaves_the_button_does_nothing() {
     let mut rig = Rig::new(Take::Seen);
     let from = rig.spot(Button::Cancel);

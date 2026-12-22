@@ -362,6 +362,7 @@ fn look(dir: &Path) {
 fn panels(kit: &Kit, screens: &[Screen], dir: &Path) {
     for (i, s) in screens.iter().enumerate() {
         let menu = Menu {
+            delay: Default::default(),
             hotkey: "PrtScn".to_owned(),
             has_latest: false,
         };

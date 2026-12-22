@@ -1,6 +1,7 @@
 pub mod area_ring;
 pub mod badge;
 pub mod card;
+pub mod countdown;
 pub mod editor;
 pub mod face;
 pub mod farewell;

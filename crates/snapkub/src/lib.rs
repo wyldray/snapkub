@@ -17,6 +17,7 @@ mod set_corner;
 mod settings_window;
 mod setup;
 mod texts;
+mod wait_window;
 
 use std::{
     process::ExitCode,

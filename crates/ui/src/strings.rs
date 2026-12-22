@@ -22,6 +22,10 @@ pub mod menu {
     pub const LATEST: &str = "เปิดภาพล่าสุด";
     pub const SETTINGS: &str = "ตั้งค่า";
     pub const QUIT: &str = "ปิด SnapKub";
+
+    pub fn later(seconds: u8) -> String {
+        format!("แคปในอีก {seconds} วินาที")
+    }
 }
 
 /// The question before the app ends while pictures are pinned.
@@ -307,6 +311,10 @@ pub mod editor {
         "ลากทับส่วนที่ไม่อยากให้ใครเห็น",
         "คลิกส่วนที่ปิดไว้เพื่อย้ายหรือลบ",
     ];
+    /// Finds what is private and covers it.
+    pub const FIND: &str = "หาและปิดให้";
+    pub const FIND_TIP: &str = "หาเบอร์โทร อีเมล เลขบัตร และเลขบัญชี";
+    pub const FINDING: &str = "กำลังหา กดเพื่อหยุด";
     pub const CROP: [&str; 3] = [
         "ครอป (C)",
         "ลากคลุมส่วนที่อยากเก็บไว้",
@@ -516,6 +524,21 @@ pub mod long {
     }
 }
 
+/// While people get ready for a capture that is about to start.
+pub mod countdown {
+    pub const TITLE: &str = "ตั้งเวลาแคป";
+    pub const THEN: &str = "แล้วจอจะหยุดให้เลือก";
+    pub const CANCEL: &str = "ยกเลิก";
+
+    pub fn waiting(seconds: u8) -> String {
+        format!("แคปในอีก {seconds} วินาที")
+    }
+
+    pub fn at_once(key: &str) -> String {
+        format!("กด {key} แคปเลย")
+    }
+}
+
 pub mod notice {
     pub const LONG_FULL: &str = "ภาพยาวเท่าที่ทำได้แล้ว ส่วนที่เหลือแคปต่อเป็นอีกภาพได้เลย";
     pub const CAPTURE_FAILED: &str = "แคปจอไม่ได้ ลองกดอีกครั้ง";
@@ -543,8 +566,23 @@ pub mod notice {
     pub const TOO_MANY_PINS: &str = "ปักครบ 20 ภาพแล้ว เลิกปักบางภาพก่อน";
     pub const PIN_FAILED: &str = "ปักภาพไม่ได้ ลองอีกครั้ง";
     pub const READ_FAILED: &str = "ดึงข้อความไม่ได้ ลองกดอีกครั้ง";
+    pub const FIND_FAILED: &str = "หาข้อมูลลับให้ไม่ได้ ลองกดอีกครั้ง หรือลากปิดเอง";
+    pub const STILL_FINDING: &str = "ยังหาข้อมูลลับไม่เสร็จ รอสักครู่ หรือกดหยุดก่อน";
+    pub const FOUND_NOTHING: &str = "ไม่เจอเบอร์ อีเมล หรือเลขสำคัญ ตรวจดูอีกครั้ง ชื่อกับที่อยู่ต้องปิดเอง";
+    pub const FOUND_NO_MORE: &str = "ไม่เจอเพิ่ม ตรวจดูอีกครั้งก่อนส่ง ชื่อกับที่อยู่ต้องปิดเอง";
+    /// A part of the picture could not be read.
+    pub const FOUND_NOTHING_THERE: &str = "ไม่เจอข้อมูลลับ แต่อ่านภาพได้ไม่ครบ ตรวจให้ทั่วก่อนส่ง";
     pub const AUTOSTART_FAILED: &str = "ตั้งค่า \"เปิดเองเมื่อเปิดเครื่อง\" ไม่ได้ ลองอีกครั้ง";
     pub const KEY_STAYS: &str = "เปลี่ยนให้ไม่ได้ ปิดสวิตช์ที่มีคำว่า Print Screen ในหน้าที่เปิดขึ้นมาแทน";
+
+    /// Never says that the picture is safe now.
+    pub fn covered(places: usize) -> String {
+        format!("ปิดให้ {places} จุดแล้ว ตรวจดูอีกครั้งก่อนส่ง ชื่อกับที่อยู่ต้องปิดเอง")
+    }
+
+    pub fn covered_partly(places: usize) -> String {
+        format!("ปิดให้ {places} จุดแล้ว แต่อ่านภาพได้ไม่ครบ ตรวจให้ทั่วก่อนส่ง")
+    }
 
     pub fn left_out(steps: &[usize]) -> String {
         let steps: Vec<_> = steps.iter().map(usize::to_string).collect();
@@ -569,6 +607,16 @@ pub mod overlay {
     pub const ESC: &str = "Esc";
     pub const CANCEL: &str = "ยกเลิก";
     pub const SNIPPED: &str = "ฉับ";
+
+    /// On a button, next to a clock.
+    pub fn later(seconds: u8) -> String {
+        format!("{seconds} วิ")
+    }
+
+    /// What such a button does.
+    pub fn later_hint(seconds: u8) -> String {
+        format!("อีก {seconds} วินาทีค่อยหยุดจอ")
+    }
 
     /// How long it gets is not known before it is scrolled.
     pub fn width(pixels: i32) -> String {

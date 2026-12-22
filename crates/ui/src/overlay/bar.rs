@@ -1,7 +1,12 @@
 //! The bar at the top of the frozen screen: what to do there, and buttons for all that keys do.
 
+use std::borrow::Cow;
+
 use application::ports::PortError;
-use domain::geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale};
+use domain::{
+    geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
+    settings::Delay,
+};
 
 use super::{
     Take,
@@ -36,24 +41,20 @@ const KEY: Type = Type::regular(14.0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     Take(Take),
+    /// Lets the screen go on for a while and freezes it then.
+    Later(Delay),
     Whole,
     Cancel,
 }
 
 impl Button {
-    const ALL: [Self; 4] = [
-        Self::Take(Take::Seen),
-        Self::Take(Take::Long),
-        Self::Whole,
-        Self::Cancel,
-    ];
-
-    fn label(self) -> &'static str {
+    fn label(self) -> Cow<'static, str> {
         match self {
-            Self::Take(Take::Seen) => words::SEEN,
-            Self::Take(Take::Long) => words::LONG,
-            Self::Whole => words::WHOLE,
-            Self::Cancel => words::CANCEL,
+            Self::Take(Take::Seen) => words::SEEN.into(),
+            Self::Take(Take::Long) => words::LONG.into(),
+            Self::Later(delay) => words::later(delay.seconds()).into(),
+            Self::Whole => words::WHOLE.into(),
+            Self::Cancel => words::CANCEL.into(),
         }
     }
 
@@ -61,7 +62,7 @@ impl Button {
     /// them.
     fn key(self) -> Option<&'static str> {
         match self {
-            Self::Take(_) => None,
+            Self::Take(_) | Self::Later(_) => None,
             Self::Whole => Some(words::ENTER),
             Self::Cancel => Some(words::ESC),
         }
@@ -77,30 +78,45 @@ pub struct Shows {
     pub is_down: bool,
 }
 
+/// What there is room for. Each has what the ones before it have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Room {
+    /// The buttons that every capture needs.
+    Least,
+    Waiting,
+    Keys,
+    Words,
+}
+
 /// Where everything stands on the bar. It is the same for both ways to take a picture, so nothing
 /// moves away from under the pointer.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Layout {
     pub size: DipSize,
-    buttons: [DipRect; 4],
+    buttons: Vec<(Button, DipRect)>,
+    /// In front of the waits.
+    clock: Option<DipRect>,
     tab: Option<DipRect>,
     words: Option<DipRect>,
+    /// Where a new group begins.
+    groups: Vec<f32>,
 }
 
 impl Layout {
-    /// The words go first where the screen is too narrow, then the keys. The buttons always stay.
+    /// The words go first where the screen is too narrow, then the keys. The waits go last, because the
+    /// menu next to the clock has one too.
     pub fn new(studio: &Studio, screen: PxRect, scale: Scale) -> Self {
-        let room = scale.dip(screen.w) - 2.0 * TOP;
-        let [all, no_words, least] = [(true, true), (false, true), (false, false)]
-            .map(|(has_words, has_keys)| Self::with(studio, has_words, has_keys));
-        [all, no_words]
+        let free = scale.dip(screen.w) - 2.0 * TOP;
+        [Room::Words, Room::Keys, Room::Waiting]
             .into_iter()
-            .find(|layout| layout.size.w <= room)
-            .unwrap_or(least)
+            .map(|room| Self::with(studio, room))
+            .find(|layout| layout.size.w <= free)
+            .unwrap_or_else(|| Self::with(studio, Room::Least))
     }
 
-    fn with(studio: &Studio, has_words: bool, has_keys: bool) -> Self {
-        let measure = |text, style| studio.measure(text, style).ceil();
+    fn with(studio: &Studio, room: Room) -> Self {
+        let has_keys = room >= Room::Keys;
+        let measure = |text: &str, style| studio.measure(text, style).ceil();
         let key_width = |key| measure(key, KEY) + 2.0 * KEY_PAD;
         let mut x = EDGE;
         let mut put = |gap: f32, w: f32| {
@@ -116,22 +132,45 @@ impl Layout {
             };
             let key = b.key().filter(|_| has_keys);
             let key = key.map_or(0.0, |key| key_width(key) + ICON_GAP);
-            2.0 * PAD + icon + measure(b.label(), LABEL) + key
+            2.0 * PAD + icon + measure(&b.label(), LABEL) + key
         };
-        let [seen, long, whole, cancel] = Button::ALL.map(button);
-        let (seen, long) = (put(0.0, seen), put(NEXT, long));
+        let mut buttons = Vec::new();
+        for (take, gap) in Take::ALL.into_iter().zip([0.0, NEXT]) {
+            let b = Button::Take(take);
+            buttons.push((b, put(gap, button(b))));
+        }
         let tab = has_keys.then(|| put(ICON_GAP, key_width(words::TAB)));
-        let widest = measure(words::DRAG, WORDS).max(measure(words::DRAG_LONG, WORDS));
-        let words = has_words.then(|| put(APART, widest));
-        let (whole, cancel) = (put(APART, whole), put(NEXT, cancel));
+        let mut groups = Vec::new();
+        let words = (room >= Room::Words).then(|| {
+            let hints = Delay::ALL.map(|d| measure(&words::later_hint(d.seconds()), WORDS));
+            let widest = Take::ALL.map(|t| measure(t.drag(), WORDS));
+            let r = put(APART, hints.into_iter().chain(widest).fold(0.0, f32::max));
+            groups.push(r.x);
+            r
+        });
+        let clock = (room >= Room::Waiting).then(|| {
+            let r = put(APART, ICON);
+            groups.push(r.x);
+            for delay in Delay::ALL {
+                let b = Button::Later(delay);
+                buttons.push((b, put(NEXT, button(b))));
+            }
+            r
+        });
+        let whole = put(APART, button(Button::Whole));
+        groups.push(whole.x);
+        let cancel = put(NEXT, button(Button::Cancel));
+        buttons.extend([(Button::Whole, whole), (Button::Cancel, cancel)]);
         Self {
             size: DipSize {
                 w: cancel.right() + EDGE,
                 h: HEIGHT,
             },
-            buttons: [seen, long, whole, cancel],
+            buttons,
+            clock,
             tab,
             words,
+            groups,
         }
     }
 
@@ -156,7 +195,7 @@ impl Layout {
     }
 
     pub fn buttons(&self) -> impl Iterator<Item = (Button, DipRect)> {
-        Button::ALL.into_iter().zip(self.buttons)
+        self.buttons.iter().copied()
     }
 
     pub fn write(&self, p: &Painter, shows: Shows) {
@@ -166,17 +205,20 @@ impl Layout {
         if let Some(r) = self.tab {
             write_key(p, words::TAB, r.x);
         }
-        let [_, _, whole, _] = self.buttons;
-        for next in [self.words, Some(whole)].into_iter().flatten() {
-            let line = DipRect::new(next.x - APART / 2.0 - 0.5, EDGE + 8.0, 1.0, BUTTON - 16.0);
+        for x in &self.groups {
+            let line = DipRect::new(x - APART / 2.0 - 0.5, EDGE + 8.0, 1.0, BUTTON - 16.0);
             p.fill(line, 0.0, THEME.line);
         }
+        if let Some(r) = self.clock {
+            let icon = DipRect::new(r.x, r.centre().y - ICON / 2.0, ICON, ICON);
+            p.icon(icons::LATER, icons::VIEW, icon, 2.2, THEME.ink);
+        }
         if let Some(r) = self.words {
-            let text = match shows.take {
-                Take::Seen => words::DRAG,
-                Take::Long => words::DRAG_LONG,
+            let text: Cow<'_, str> = match shows.pointed {
+                Some(Button::Later(delay)) => words::later_hint(delay.seconds()).into(),
+                _ => shows.take.drag().into(),
             };
-            p.text(text, r, WORDS, Align::Centre, THEME.ink);
+            p.text(&text, r, WORDS, Align::Centre, THEME.ink);
         }
     }
 
@@ -199,16 +241,13 @@ impl Layout {
             }
             x = icon.right() + ICON_GAP;
         }
-        let label = DipRect::new(x, r.y, r.right() - x, r.h);
-        p.text(button.label(), label, LABEL, Align::Left, ink);
+        let place = DipRect::new(x, r.y, r.right() - x, r.h);
+        let label = button.label();
+        p.text(&label, place, LABEL, Align::Left, ink);
         if self.tab.is_some()
             && let Some(key) = button.key()
         {
-            write_key(
-                p,
-                key,
-                x + p.measure(button.label(), LABEL).ceil() + ICON_GAP,
-            );
+            write_key(p, key, x + p.measure(&label, LABEL).ceil() + ICON_GAP);
         }
     }
 }
@@ -267,8 +306,12 @@ mod tests {
         let studio = Studio::new().unwrap();
         let on = |w| Layout::new(&studio, PxRect::new(0, 0, w, 600), Scale::ONE);
         let what = |l: Layout| (l.words.is_some(), l.tab.is_some());
+        let waits = |l: &Layout| l.clock.is_some();
         assert_eq!(what(on(1920)), (true, true));
-        assert_eq!(what(on(800)), (false, true));
-        assert_eq!(what(on(512)), (false, false));
+        assert_eq!(what(on(1000)), (false, true));
+        assert_eq!(what(on(800)), (false, false));
+        assert!(waits(&on(1000)) && waits(&on(800)));
+        assert!(!waits(&on(512)));
+        assert_eq!(on(512).buttons().count(), 4);
     }
 }
