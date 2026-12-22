@@ -66,6 +66,9 @@ pub fn run(source: Arc<dyn ScreenSource>, name: &str) -> ExitCode {
     if flag == reading::FLAG {
         return reading::run(&OpenThaiReader::default());
     }
+    if flag == reading::PRIVATE_FLAG {
+        return reading::run_find_private(&OpenThaiReader::default());
+    }
     let program = std::env::current_exe().unwrap_or_default();
     let after_flag = std::env::args_os().nth(2).unwrap_or_default();
     if let Some(errand) = setup::errand(&program, &flag, &after_flag) {

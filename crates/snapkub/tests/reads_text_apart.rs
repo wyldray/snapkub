@@ -7,11 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use application::ports::{PictureCodec, PortError, TextReading};
+use application::ports::{PictureCodec, PortError, PrivateSpots, TextReading};
 use domain::{geometry::PxSize, picture::Picture};
 use platform::{codec::PngCodec, host::Host, reading::Reader};
 
 const THAI: &[u8] = include_bytes!("../../ocr/tests/data/thai_line.png");
+/// A made-up phone number and e-mail address.
+const PRIVATE: &[u8] = include_bytes!("../../ocr/tests/data/private_light.png");
 
 fn reader() -> Result<Reader, PortError> {
     let program = PathBuf::from(env!("CARGO_BIN_EXE_snapkub"));
@@ -55,5 +57,32 @@ fn what_is_no_picture_gives_no_answer_and_the_app_lives_on() {
     // It looks like one until it is opened.
     let half = THAI.get(..THAI.len() / 2).unwrap();
     assert!(read(&mut reader, half).unwrap().is_none());
+    assert!(!reader.is_reading());
+}
+
+fn find(reader: &mut Reader, png: &[u8]) -> Result<Option<PrivateSpots>, PortError> {
+    reader.find_private(Arc::from(png))?;
+    let since = Instant::now();
+    loop {
+        if let Some(spots) = reader.spots() {
+            return Ok(spots);
+        }
+        assert!(since.elapsed() < Duration::from_secs(100), "no answer");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn private_places_come_back_from_the_other_process() {
+    let mut reader = reader().unwrap();
+    let spots = find(&mut reader, PRIVATE).unwrap().unwrap();
+    assert!(!spots.is_partial);
+    assert_eq!(spots.places.len(), 2);
+    // Nothing private is an answer too, and no answer is something else.
+    let spots = find(&mut reader, THAI).unwrap();
+    assert_eq!(spots, Some(PrivateSpots::default()));
+    let half = THAI.get(..THAI.len() / 2).unwrap();
+    assert!(find(&mut reader, half).unwrap().is_none());
+    assert!(find(&mut reader, b"not a picture").is_err());
     assert!(!reader.is_reading());
 }

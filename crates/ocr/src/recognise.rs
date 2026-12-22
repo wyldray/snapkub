@@ -12,11 +12,16 @@ use crate::{
 /// Narrower lines are padded with mid-grey to this width, which the networks need at least.
 const LEAST_WIDTH: usize = 16;
 
+/// One frame of an answer stands for this many columns of the line.
+const COLUMNS_PER_FRAME: usize = 8;
+
 /// What a reader made of one line, and how sure it was, from 0 to 1.
 #[derive(Clone, PartialEq)]
 pub struct Reading {
     pub text: String,
     pub confidence: f32,
+    /// Where each character of the text was seen, along the line from 0 (left) to 1 (right).
+    pub places: Vec<f32>,
 }
 
 impl std::fmt::Debug for Reading {
@@ -49,6 +54,8 @@ impl Reading {
         Self {
             text,
             confidence: total / count.max(1) as f32,
+            // A place along one piece says nothing about the joined line.
+            places: Vec::new(),
         }
     }
 }
@@ -101,32 +108,50 @@ impl Reader {
             return Err(OcrError::Shape);
         }
         let probabilities = answer_values(&answer, &shape)?;
-        Ok(decode(probabilities, dictionary))
+        Ok(decode(probabilities, dictionary, line.width))
     }
 }
 
 /// Turns the frames of an answer into text. In each frame the likeliest class wins. A run of the
 /// same class is one character, a run of "nothing" separates characters, and a character's
 /// confidence is the chance at the first frame of its run. The line's confidence is their mean.
-pub fn decode(probabilities: &[f32], dictionary: &Dictionary) -> Reading {
+/// A character stands in the middle of its run, on a line `width` columns wide.
+pub fn decode(probabilities: &[f32], dictionary: &Dictionary, width: usize) -> Reading {
     let mut text = String::new();
     let (mut total, mut count) = (0.0f32, 0u32);
     let mut previous = usize::MAX;
-    for frame in probabilities.chunks_exact(CLASS_COUNT) {
+    // The first and last frame of the run of each character.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut in_run = false;
+    for (index, frame) in probabilities.chunks_exact(CLASS_COUNT).enumerate() {
         let (class, chance) = likeliest(frame);
-        if class != previous
-            && class != 0
-            && let Some(character) = dictionary.character(class)
-            && (count as usize) < MAX_LINE_CHARACTERS
-        {
-            text.push(character);
-            total += chance;
-            count += 1;
+        if class != previous {
+            in_run = false;
+            if class != 0
+                && let Some(character) = dictionary.character(class)
+                && (count as usize) < MAX_LINE_CHARACTERS
+            {
+                text.push(character);
+                runs.push((index, index));
+                total += chance;
+                count += 1;
+                in_run = true;
+            }
+        } else if in_run && let Some(run) = runs.last_mut() {
+            run.1 = index;
         }
         previous = class;
     }
+    let places = runs
+        .into_iter()
+        .map(|(first, last)| {
+            let column = (first + last + 1) * COLUMNS_PER_FRAME / 2;
+            (column as f32 / width.max(1) as f32).min(1.0)
+        })
+        .collect();
     Reading {
         text,
+        places,
         confidence: if count == 0 {
             0.0
         } else {
@@ -154,6 +179,14 @@ fn likeliest(frame: &[f32]) -> (usize, f32) {
 mod tests {
     use super::*;
 
+    fn decoded(data: &[f32], dictionary: &Dictionary) -> Reading {
+        decode(
+            data,
+            dictionary,
+            data.len() / CLASS_COUNT * COLUMNS_PER_FRAME,
+        )
+    }
+
     /// Frames that each name one class with chance 0.9, the rest of the chance spread thin.
     fn frames(classes: &[usize]) -> Vec<f32> {
         classes
@@ -168,16 +201,16 @@ mod tests {
     fn a_run_of_one_class_is_one_character() {
         let dictionary = Dictionary::new();
         // "A A" in classes: 32, 32, blank, 32, then space (529), then 33 ("B").
-        let reading = decode(&frames(&[32, 32, 0, 32, 529, 33]), &dictionary);
+        let reading = decoded(&frames(&[32, 32, 0, 32, 529, 33]), &dictionary);
         assert_eq!(reading.text, "AA B");
     }
 
     #[test]
     fn nothing_between_equal_classes_keeps_both() {
         let dictionary = Dictionary::new();
-        assert_eq!(decode(&frames(&[32, 0, 32]), &dictionary).text, "AA");
-        assert_eq!(decode(&frames(&[32, 32, 32]), &dictionary).text, "A");
-        assert_eq!(decode(&frames(&[0, 0, 0]), &dictionary).text, "");
+        assert_eq!(decoded(&frames(&[32, 0, 32]), &dictionary).text, "AA");
+        assert_eq!(decoded(&frames(&[32, 32, 32]), &dictionary).text, "A");
+        assert_eq!(decoded(&frames(&[0, 0, 0]), &dictionary).text, "");
     }
 
     #[test]
@@ -187,14 +220,26 @@ mod tests {
         // Make the second frame of the first run more sure: it must not count.
         data[CLASS_COUNT + 32] = 0.99;
         data[2 * CLASS_COUNT + 33] = 0.5;
-        let reading = decode(&data, &dictionary);
+        let reading = decoded(&data, &dictionary);
         assert_eq!(reading.text, "AB");
         assert!(
             (reading.confidence - 0.7).abs() < 1e-6,
             "{}",
             reading.confidence
         );
-        assert_eq!(decode(&frames(&[0]), &dictionary).confidence, 0.0);
+        assert_eq!(decoded(&frames(&[0]), &dictionary).confidence, 0.0);
+    }
+
+    #[test]
+    fn a_character_stands_in_the_middle_of_its_run() {
+        let dictionary = Dictionary::new();
+        // Frame 1 alone, frames 3 to 5, and frame 7, of a line 80 columns wide.
+        let classes = [0, 32, 0, 33, 33, 33, 0, 34, 0, 0];
+        let reading = decode(&frames(&classes), &dictionary, 80);
+        assert_eq!(reading.text, "ABC");
+        assert_eq!(reading.places, [12.0 / 80.0, 36.0 / 80.0, 60.0 / 80.0]);
+        // Padding past the end of a narrow line is still the end.
+        assert_eq!(decode(&frames(&[0, 32]), &dictionary, 4).places, [1.0]);
     }
 
     #[test]
@@ -204,14 +249,14 @@ mod tests {
         for value in data.iter_mut().skip(CLASS_COUNT).take(CLASS_COUNT) {
             *value = f32::NAN;
         }
-        assert_eq!(decode(&data, &dictionary).text, "AC");
+        assert_eq!(decoded(&data, &dictionary).text, "AC");
         let mut infinite = frames(&[32]);
         infinite[33] = f32::INFINITY;
-        let reading = decode(&infinite, &dictionary);
+        let reading = decoded(&infinite, &dictionary);
         assert_eq!(reading.text, "B");
         assert_eq!(reading.confidence, 1.0);
         let all_nan = vec![f32::NAN; CLASS_COUNT * 3];
-        assert_eq!(decode(&all_nan, &dictionary).text, "");
+        assert_eq!(decoded(&all_nan, &dictionary).text, "");
     }
 
     #[test]
@@ -219,7 +264,7 @@ mod tests {
         let dictionary = Dictionary::new();
         let mut data = frames(&[32]);
         data.extend([0.5; 10]);
-        assert_eq!(decode(&data, &dictionary).text, "A");
+        assert_eq!(decoded(&data, &dictionary).text, "A");
     }
 
     #[test]
@@ -229,7 +274,7 @@ mod tests {
             .flat_map(|i| [32 + i % 2, 0])
             .collect();
         assert_eq!(
-            decode(&frames(&classes), &dictionary).text.chars().count(),
+            decoded(&frames(&classes), &dictionary).text.chars().count(),
             MAX_LINE_CHARACTERS
         );
     }
@@ -239,6 +284,7 @@ mod tests {
         let piece = |text: &str, confidence| Reading {
             text: text.to_owned(),
             confidence,
+            places: Vec::new(),
         };
         let pieces = [piece("one two", 0.9), piece("three", 0.5), piece("", 0.0)];
         let spaces = [false, true, false];
@@ -256,6 +302,7 @@ mod tests {
         let reading = Reading {
             text: "secret".to_owned(),
             confidence: 0.5,
+            places: Vec::new(),
         };
         let shown = format!("{reading:?}");
         assert!(!shown.contains("secret") && shown.contains("6 characters"));

@@ -69,7 +69,7 @@ pub fn split_line<'a>(
 }
 
 /// The part of a line's box between two places along it, each from 0 (left) to 1 (right).
-fn part_of(quad: &Quad, from: f64, to: f64) -> Quad {
+pub fn part_of(quad: &Quad, from: f64, to: f64) -> Quad {
     let [top_left, top_right, bottom_right, bottom_left] = quad.corners;
     let between = |a: Point, b: Point, share: f64| {
         let share = share as f32;

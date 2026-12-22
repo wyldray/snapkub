@@ -24,6 +24,7 @@ mod reader;
 mod recognise;
 mod shape;
 mod split;
+mod spots;
 mod text;
 mod tiles;
 mod tuning;
