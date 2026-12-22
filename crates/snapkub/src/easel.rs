@@ -1,14 +1,20 @@
 //! The one picture that people are editing: where it came from, and where it goes when they are
 //! done. Work that nobody kept is never thrown away without asking.
 
-use std::{rc::Rc, time::Instant};
+use std::{borrow::Cow, rc::Rc, time::Instant};
 
-use application::{edit::Tool, pictures::Pictures, ports::PortError, shelf::Shelf};
+use application::{
+    edit::Tool,
+    pictures::Pictures,
+    ports::{PortError, PrivateSpots},
+    shelf::Shelf,
+};
 use domain::{document::Choices, geometry::PxRect, picture_set::PictureId};
 use platform::{
     event_loop::Next,
     open::{self, Opener},
     preferences::{Preferences, double_click_time},
+    reading::Reader,
     save::Saver,
 };
 use ui::{
@@ -55,6 +61,7 @@ pub struct Around<'a> {
     pub set: &'a mut SetCorner,
     pub saver: &'a mut Saver,
     pub opener: &'a mut Opener,
+    pub finder: &'a mut Reader,
     pub texts: &'a mut Texts,
     pub asks: &'a mut Vec<Ask>,
 }
@@ -93,6 +100,14 @@ struct Work {
     only_handed_out: Option<u64>,
     /// When a file dialog was asked for.
     asked_at: Option<Instant>,
+    search: Option<Search>,
+}
+
+/// Somebody is looking for what is private in the picture.
+struct Search {
+    /// The state of the picture that is looked through.
+    revision: u64,
+    since: Instant,
 }
 
 struct Saving {
@@ -243,6 +258,7 @@ impl Easel {
                     handed_out: None,
                     only_handed_out: None,
                     asked_at: None,
+                    search: None,
                 });
             }
             Err(_) => tell(around.asks, notice::EDIT_FAILED),
@@ -273,6 +289,7 @@ impl Easel {
             self.grant(want, around);
         }
         self.hear_opener(around);
+        self.hear_finder(around);
         let Some(work) = &mut self.work else {
             return Next::Wait;
         };
@@ -299,6 +316,7 @@ impl Easel {
         if work.window.is_closed() {
             // Nothing is left to put a picture on.
             around.opener.call_off();
+            around.finder.stop();
             let last = self.end(around.pins);
             // What people asked for meanwhile comes next.
             self.go_to_next(is_choosing, around);
@@ -326,12 +344,38 @@ impl Easel {
         }
     }
 
+    /// Covers what was found, as soon as people have nothing in the hand.
+    fn hear_finder(&mut self, around: &mut Around) {
+        let work = self.work.as_mut();
+        let Some(work) = work.filter(|w| w.search.is_some() && !w.window.is_in_use()) else {
+            return;
+        };
+        if let Some(found) = around.finder.spots() {
+            work.cover(found, around);
+        }
+    }
+
+    /// As if the finder had answered.
+    #[cfg(test)]
+    pub fn pretend_to_find(&mut self, found: Option<PrivateSpots>, around: &mut Around) {
+        around.finder.stop();
+        if let Some(work) = &mut self.work {
+            work.cover(found, around);
+        }
+    }
+
     fn grant(&mut self, want: Want, around: &mut Around) {
         let Some(work) = &mut self.work else {
             return;
         };
         let is_pin = want == Want::Pin;
+        let goes_out = matches!(
+            want,
+            Want::Copy | Want::Save | Want::Pin | Want::Read | Want::Finish
+        );
         let done = match want {
+            // People asked to have things covered, and would take the picture for that already.
+            _ if goes_out && work.search.is_some() => Err(notice::STILL_FINDING),
             Want::Save if around.saver.is_asking() => work.unless_double_click(notice::SAVE_OPEN),
             Want::Save => work.save(around).map(|saving| self.saving = Some(saving)),
             other => work.grant(other, around),
@@ -433,6 +477,16 @@ impl Work {
             // The window does this itself. Here is what it could not do.
             Want::CopyWords { .. } => return Err(notice::COPY_FAILED),
             Want::Read => self.read(around)?,
+            Want::FindPrivate => self.find_private(around)?,
+            Want::StopFinding => {
+                // The second half of a double click on the button that started it.
+                let is_one = |search: &Search| search.since.elapsed() < double_click_time();
+                if !self.search.as_ref().is_some_and(is_one) {
+                    around.finder.stop();
+                    self.search = None;
+                    self.window.show_finding(false);
+                }
+            }
             // Saving is not over at once, and the window does the rest itself.
             Want::Save | Want::PasteWords | Want::Reshape | Want::Minimise => {}
         }
@@ -592,6 +646,51 @@ impl Work {
             Some(Ok(())) => Ok(()),
             _ => Err(notice::READ_FAILED),
         }
+    }
+
+    /// Looks through the picture as people see it, so nothing is found that is covered already.
+    fn find_private(&mut self, around: &mut Around) -> Result<(), Notice> {
+        let revision = self.window.revision();
+        let shown = self.finished(around.pictures);
+        let png = shown.and_then(|shown| shown.png());
+        let started = png.and_then(|png| around.finder.find_private(png));
+        self.search = started.is_ok().then(|| Search {
+            revision,
+            since: Instant::now(),
+        });
+        self.window.show_finding(started.is_ok());
+        started.map_err(|_| notice::FIND_FAILED)
+    }
+
+    /// Covers what was found and says what people still have to do. `None` is a picture that could not
+    /// be looked through.
+    fn cover(&mut self, found: Option<PrivateSpots>, around: &mut Around) {
+        let Some(search) = self.search.take() else {
+            return;
+        };
+        // They may have shown more of the picture meanwhile, or written something on it.
+        if found.is_some() && search.revision != self.window.revision() {
+            if let Err(words) = self.find_private(around) {
+                self.window.warn(words);
+            }
+            return;
+        }
+        self.window.show_finding(false);
+        let had_covers = self.window.has_covers();
+        let words: Cow<'static, str> = match found {
+            None => notice::FIND_FAILED.into(),
+            Some(PrivateSpots { places, is_partial }) => match (places.len(), is_partial) {
+                _ if self.window.cover(&places).is_err() => notice::TOO_MANY_MARKS.into(),
+                (0, true) => notice::FOUND_NOTHING_THERE.into(),
+                (0, false) if had_covers => notice::FOUND_NO_MORE.into(),
+                (0, false) => notice::FOUND_NOTHING.into(),
+                (count, true) => notice::covered_partly(count).into(),
+                (count, false) => notice::covered(count).into(),
+            },
+        };
+        self.window.warn(words);
+        // They may be in another window by now, about to paste. That has to be the covered picture.
+        self.was_active = true;
     }
 
     /// Pins the picture. Nothing is left to do here then, unless it belongs to a set that does not

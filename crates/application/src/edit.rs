@@ -213,6 +213,11 @@ impl Editing {
         }
     }
 
+    /// People are in the middle of a drag.
+    pub fn is_dragging(&self) -> bool {
+        self.grip.is_some()
+    }
+
     pub fn can_undo(&self) -> bool {
         self.history.can_undo()
     }
@@ -430,6 +435,26 @@ impl Editing {
         self.history.commit(next);
         self.tool = Tool::Picture;
         self.picked = Picked::Mark(mark);
+        Ok(())
+    }
+
+    /// Covers all of these places in one step. If there is no room for that many marks it covers
+    /// nothing, because people would take the picture for done.
+    pub fn cover_all(&mut self, places: &[PicRect]) -> Result<(), DocumentError> {
+        self.let_go();
+        let mut next = self.document().clone();
+        for rect in places {
+            next = match next.with_mark(Shape::Cover { rect: *rect }) {
+                Ok((next, _)) => next,
+                // Nothing can be read in a place that small. The others still count.
+                Err(DocumentError::TooSmall) => continue,
+                Err(error) => return Err(error),
+            };
+        }
+        if next.marks().len() != self.document().marks().len() {
+            self.history.commit(next);
+            self.picked = Picked::Nothing;
+        }
         Ok(())
     }
 
@@ -979,6 +1004,34 @@ mod tests {
         assert!(!e.is_dirty());
         assert!(e.redo());
         assert!(e.is_dirty());
+    }
+
+    #[test]
+    fn many_covers_come_and_go_in_one_step() {
+        let mut e = editing();
+        let place = |i: f32| PicRect::new(10.0, 30.0 * i, 90.0, 30.0 * i + 20.0);
+        let sliver = PicRect::new(5.0, 5.0, 5.5, 40.0);
+        let places = [place(0.0), sliver, place(1.0), place(2.0)];
+        e.cover_all(&places).unwrap();
+        let wanted = [0.0, 1.0, 2.0].map(|i| Shape::Cover { rect: place(i) });
+        assert_eq!(shapes(&e), wanted);
+        assert_eq!((e.picked(), e.tool()), (Picked::Nothing, Tool::Pen));
+        assert!(e.undo());
+        assert_eq!(shapes(&e), []);
+        // Nothing to cover is no step.
+        let before = e.revision();
+        e.cover_all(&[sliver]).unwrap();
+        assert_eq!(e.revision(), before);
+    }
+
+    #[test]
+    fn covers_that_do_not_all_fit_do_not_come_at_all() {
+        let mut e = editing();
+        let place = PicRect::new(10.0, 10.0, 90.0, 30.0);
+        e.cover_all(&vec![place; MAX_MARKS - 1]).unwrap();
+        assert_eq!(e.cover_all(&[place; 2]), Err(DocumentError::TooManyMarks));
+        assert_eq!(e.document().marks().len(), MAX_MARKS - 1);
+        e.cover_all(&[place]).unwrap();
     }
 
     #[test]

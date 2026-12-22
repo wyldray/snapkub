@@ -24,7 +24,7 @@ use application::{
 use domain::{
     document::{
         Badge, Bend, Choices, Document, DocumentError, Figure, Fit, Handle, Head, Icon, Lettering,
-        LineStyle, LineWidth, Mark, MarkId, PicRect, Swatch,
+        LineStyle, LineWidth, Mark, MarkId, PicRect, Shape, Swatch,
     },
     geometry::{DipPoint, DipRect, PxPoint, PxRect, PxSize, Scale},
     motion::{self, Motion, mix},
@@ -147,6 +147,9 @@ pub enum EditorCommand {
     Head(Head),
     /// Chooses a picture from a file to put on this one.
     Browse,
+    /// Finds what is private in the picture and covers it.
+    FindPrivate,
+    StopFinding,
     /// Answers to the question before closing.
     Lose,
     Keep,
@@ -178,6 +181,9 @@ pub enum Want {
     Browse,
     /// Say that there is no room for more pictures.
     TooManyPictures,
+    /// Find what is private in the picture and cover it.
+    FindPrivate,
+    StopFinding,
     /// The window has another size now, and goes to the middle of its screen.
     Reshape,
     /// Send the window down to the taskbar.
@@ -203,6 +209,8 @@ impl std::fmt::Debug for Want {
             Self::TooMany => "TooMany",
             Self::Browse => "Browse",
             Self::TooManyPictures => "TooManyPictures",
+            Self::FindPrivate => "FindPrivate",
+            Self::StopFinding => "StopFinding",
             Self::Reshape => "Reshape",
             Self::Minimise => "Minimise",
         };
@@ -262,6 +270,8 @@ enum Bar {
     Nothing,
     /// The button for choosing a picture.
     Pictures,
+    /// The button for finding what is private.
+    Covers,
     Colours(Tray),
     Question,
 }
@@ -282,6 +292,8 @@ pub struct Editor {
     last_hand: (Hand, PxPoint, bool),
     travel: Travel,
     is_asking: bool,
+    /// Somebody is looking for what is private in the picture.
+    is_finding: bool,
     /// What is open above the bar.
     popup: Option<Popup>,
     done: Option<(Done, Instant)>,
@@ -314,6 +326,7 @@ impl Editor {
             last_hand: (Hand::Away, PxPoint::default(), false),
             travel: Travel::default(),
             is_asking: false,
+            is_finding: false,
             popup: None,
             done: None,
             warning: None,
@@ -479,7 +492,10 @@ impl Editor {
         ) && self.editing.picked() != Picked::Backdrop;
         match self.editing.tool() {
             _ if self.is_asking => Bar::Question,
+            // Whatever is in the hand meanwhile, people see that it goes on and can stop it.
+            _ if self.is_finding => Bar::Covers,
             Tool::Picture if is_colourless => Bar::Pictures,
+            Tool::Cover if is_colourless => Bar::Covers,
             _ if is_colourless => Bar::Nothing,
             _ => Bar::Colours(self.tray()),
         }
@@ -588,6 +604,8 @@ impl Editor {
                 }
             }
             EditorCommand::Browse => return Some(Want::Browse),
+            EditorCommand::FindPrivate => return Some(Want::FindPrivate),
+            EditorCommand::StopFinding => return Some(Want::StopFinding),
             EditorCommand::Backdrop => {
                 if self.reshaped(|e| e.editing.toggle_backdrop()).is_err() {
                     return Some(Want::TooLarge);
@@ -690,6 +708,31 @@ impl Editor {
             Err(DocumentError::TooManyPixels) => Some(Want::TooManyPictures),
             Err(_) => Some(Want::TooMany),
         }
+    }
+
+    /// Somebody looks for what is private in the picture, or no longer does.
+    pub fn show_finding(&mut self, is_finding: bool) {
+        self.is_finding = is_finding;
+    }
+
+    /// People are drawing or typing, so nothing else may change the picture right now.
+    pub fn is_in_use(&self) -> bool {
+        self.is_writing() || self.editing.is_dragging()
+    }
+
+    /// Covers these places of the finished picture, in one step.
+    pub fn cover(&mut self, places: &[PxRect]) -> Result<(), DocumentError> {
+        let document = self.document();
+        let places = places.iter().filter_map(|r| document.from_output(*r));
+        let places: Vec<_> = places.collect();
+        self.popup = None;
+        self.under = None;
+        self.editing.cover_all(&places)
+    }
+
+    pub fn has_covers(&self) -> bool {
+        let mut marks = self.document().marks().iter();
+        marks.any(|mark| matches!(mark.shape, Shape::Cover { .. }))
     }
 
     /// What people see of the picture now.
@@ -1135,7 +1178,7 @@ impl Editor {
         match self.bar() {
             _ if self.is_on_scroll_way(at) => true,
             Bar::Nothing => false,
-            Bar::Pictures => self.plan.browse_bar().contains(at),
+            Bar::Pictures | Bar::Covers => self.plan.browse_bar().contains(at),
             Bar::Colours(tray) => self.plan.bar(tray).contains(at),
             Bar::Question => self.plan.question().contains(at),
         }

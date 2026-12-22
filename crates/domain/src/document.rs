@@ -225,6 +225,17 @@ impl Document {
         }
     }
 
+    /// The part of the picture that shows at this place of the finished image, if any does.
+    pub fn from_output(&self, place: PxRect) -> Option<PicRect> {
+        let (crop, pad) = (self.crop(), self.padding());
+        let r = place.offset(crop.x - pad, crop.y - pad).intersect(crop)?;
+        let corner = |x, y| PicPoint::new(x as f32, y as f32);
+        Some(PicRect::between(
+            corner(r.x, r.y),
+            corner(r.right(), r.bottom()),
+        ))
+    }
+
     /// Copies the part of the picture that is kept to `rows`, from its first row to its last, with every
     /// covered pixel replaced for good. Anything that leaves the app (copy, save, pin, text reading)
     /// must start from this, before anything else is drawn.
@@ -1492,6 +1503,22 @@ mod tests {
             d.with_crop(Some(PxRect::new(0, 0, 5, 8))).unwrap_err(),
             DocumentError::CropTooSmall
         );
+    }
+
+    #[test]
+    fn places_of_the_finished_image_lead_back_to_the_picture() {
+        let whole = blank(200, 100);
+        let place = PxRect::new(20, 30, 40, 10);
+        let there = |x: f32, y: f32| PicRect::new(x, y, x + 40.0, y + 10.0);
+        assert_eq!(whole.from_output(place), Some(there(20.0, 30.0)));
+        let cropped = whole.with_crop(Some(PxRect::new(10, 5, 100, 80))).unwrap();
+        assert_eq!(cropped.from_output(place), Some(there(30.0, 35.0)));
+        // The backdrop is 36 wide on every side.
+        let on = cropped.with_background(Some(Swatch::White)).unwrap();
+        let beside = PxRect::new(26, 41, 40, 10);
+        let reached = PicRect::new(10.0, 10.0, 40.0, 20.0);
+        assert_eq!(on.from_output(beside), Some(reached));
+        assert_eq!(on.from_output(PxRect::new(0, 0, 36, 36)), None);
     }
 
     #[test]

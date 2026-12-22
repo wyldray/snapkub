@@ -55,6 +55,8 @@ pub struct Bench {
     pictures: Pictures,
     saver: Saver,
     opener: Opener,
+    /// Looks for what is private in the picture that people are editing.
+    finder: Reader,
     /// What the file dialog is open for is still on the card.
     saving_card: bool,
     /// When people last pressed the card's button for that.
@@ -79,7 +81,16 @@ const MEND_EVERY: Duration = Duration::from_secs(2);
 const TRY_FOR: Duration = Duration::from_secs(8);
 
 impl Bench {
-    pub fn new(pictures: Pictures, saver: Saver, opener: Opener, reader: Reader, kit: Kit) -> Self {
+    /// `reader` is for the text in a picture, and `finder` for what is private in it. People may want
+    /// both at the same time.
+    pub fn new(
+        pictures: Pictures,
+        saver: Saver,
+        opener: Opener,
+        reader: Reader,
+        finder: Reader,
+        kit: Kit,
+    ) -> Self {
         Self {
             flight: None,
             card: None,
@@ -92,6 +103,7 @@ impl Bench {
             pictures,
             saver,
             opener,
+            finder,
             saving_card: false,
             asked_at: None,
             behind: None,
@@ -402,6 +414,7 @@ impl Bench {
             set: &mut self.set,
             saver: &mut self.saver,
             opener: &mut self.opener,
+            finder: &mut self.finder,
             texts: &mut self.texts,
             asks: &mut self.asks,
         };

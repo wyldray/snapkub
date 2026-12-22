@@ -106,6 +106,15 @@ impl View for Editor {
             Bar::Pictures => {
                 all.push(Control::plain(EditorCommand::Browse, self.plan.browse()));
             }
+            Bar::Covers => {
+                let button = if self.is_finding {
+                    Control::plain(EditorCommand::StopFinding, self.plan.browse())
+                } else {
+                    Control::plain(EditorCommand::FindPrivate, self.plan.browse())
+                        .tip(words::FIND_TIP)
+                };
+                all.push(button);
+            }
             Bar::Colours(tray) => {
                 let names = Swatch::ALL.into_iter().zip(words::COLOURS).enumerate();
                 all.extend(names.map(|(i, (colour, name))| {
@@ -214,7 +223,7 @@ impl View for Editor {
         }
         let below = match self.bar() {
             Bar::Nothing => None,
-            Bar::Pictures => Some(self.plan.browse_bar()),
+            Bar::Pictures | Bar::Covers => Some(self.plan.browse_bar()),
             Bar::Colours(tray) => Some(self.plan.bar(tray)),
             Bar::Question => Some(self.plan.question()),
         };
@@ -332,6 +341,12 @@ impl View for Editor {
             }
             EditorCommand::Browse => {
                 labelled(p, c.place, icons::FOLDER, self.browse_words(), save, ink);
+            }
+            EditorCommand::FindPrivate => {
+                labelled(p, c.place, icons::FIND, words::FIND, save, ink);
+            }
+            EditorCommand::StopFinding => {
+                labelled(p, c.place, icons::CLOSE, words::FINDING, save, ink);
             }
             EditorCommand::Icon(icon) => {
                 let r = centred(c.place, 28.0);
@@ -452,6 +467,8 @@ impl View for Editor {
                 Spoken::new(words::FILLED).role(Role::Switch(self.choices().is_filled))
             }
             EditorCommand::Browse => Spoken::new(self.browse_words()),
+            EditorCommand::FindPrivate => Spoken::new(words::FIND).hint(words::FIND_TIP),
+            EditorCommand::StopFinding => Spoken::new(words::FINDING),
             EditorCommand::Icon(icon) => {
                 let said = Spoken::new(icon_name(icon));
                 said.role(Role::Choice(self.choices().icon == Some(icon)))

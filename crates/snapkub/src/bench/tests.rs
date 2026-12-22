@@ -15,7 +15,7 @@ use std::{
 use application::{
     edit::Tool,
     pictures::{Copied, Tools},
-    ports::{PictureCodec, PortError, Screen, ScreenSource, TextLine, TextReading},
+    ports::{PictureCodec, PortError, PrivateSpots, Screen, ScreenSource, TextLine, TextReading},
 };
 use domain::geometry::{PxPoint, PxSize, Scale};
 use platform::{
@@ -46,6 +46,8 @@ const X: u16 = 0x58;
 
 const SIZE: PxSize = PxSize::new(300, 200);
 const GREY: u32 = 0xff80_8080;
+/// Something private.
+const SPOT: PxRect = PxRect::new(20, 20, 180, 40);
 
 /// Stands in for the file dialog. It hands over the file next to it as soon as there is one.
 const DIALOG: &str =
@@ -133,6 +135,8 @@ impl Rig {
                 // Open until a test chooses a picture.
                 Opener::new(host.waker()).with_program(dialog),
                 // Reads until a test says what the picture holds, or that it cannot be read.
+                Reader::new(host.waker()).with_program(slow_reader.clone()),
+                // The same for what is private in it.
                 Reader::new(host.waker()).with_program(slow_reader),
                 kit,
             ),
@@ -222,6 +226,14 @@ impl Rig {
     fn on_picture(&self, x: i32, y: i32) -> PxPoint {
         let corner = self.editor().picture_corner();
         PxPoint::new(corner.x + x, corner.y + y)
+    }
+
+    /// The finder found these places, and nothing else.
+    fn find(&mut self, places: &[PxRect], is_partial: bool) {
+        let places = places.to_vec();
+        let (easel, mut around) = self.bench.easel();
+        easel.pretend_to_find(Some(PrivateSpots { places, is_partial }), &mut around);
+        self.run(20);
     }
 
     /// Covers the first corner of the picture.
@@ -605,6 +617,76 @@ fn an_edit_is_copied_as_soon_as_the_other_program_lets_go_of_the_clipboard() {
     assert_eq!(rig.bench.pictures.copied(), Copied::Set(2));
     // Nobody has to hear about it.
     assert_eq!(rig.asks, [Ask::Capture]);
+}
+
+#[test]
+fn what_is_private_is_covered_at_the_push_of_a_button() {
+    let mut rig = Rig::new();
+    rig.capture_and_edit();
+    rig.choose(EditorCommand::Tool(Tool::Cover));
+    rig.choose(EditorCommand::FindPrivate);
+    assert!(rig.bench.finder.is_reading());
+    // Nothing goes out before that is done, or people would send what they asked to cover.
+    for command in [EditorCommand::Main, EditorCommand::Save, EditorCommand::Pin] {
+        rig.choose(command);
+        assert_eq!(rig.editor().warning(), Some(notice::STILL_FINDING));
+        assert!(rig.is_editing() && !rig.bench.saver.is_asking());
+    }
+    rig.find(&[SPOT, PxRect::new(20, 120, 200, 20)], false);
+    let words = notice::covered(2);
+    assert_eq!(rig.editor().warning(), Some(&*words));
+    assert!(is_covered(&rig.editor().finished().unwrap()));
+    rig.choose(EditorCommand::Undo);
+    assert!(!rig.editor().has_covers());
+    rig.choose(EditorCommand::Redo);
+    rig.choose(EditorCommand::Main);
+    assert!(is_covered(&rig.latest()));
+}
+
+#[test]
+fn the_app_never_says_that_a_picture_is_safe() {
+    let mut rig = Rig::new();
+    rig.capture_and_edit();
+    rig.choose(EditorCommand::Tool(Tool::Cover));
+    let mut said = |places: &[PxRect], is_partial| {
+        rig.choose(EditorCommand::FindPrivate);
+        rig.find(places, is_partial);
+        rig.editor().warning().map(str::to_owned)
+    };
+    assert_eq!(said(&[], false).as_deref(), Some(notice::FOUND_NOTHING));
+    let partly = Some(notice::FOUND_NOTHING_THERE);
+    assert_eq!(said(&[], true).as_deref(), partly);
+    assert_eq!(said(&[SPOT], true), Some(notice::covered_partly(1)));
+    assert_eq!(said(&[], false).as_deref(), Some(notice::FOUND_NO_MORE));
+    rig.choose(EditorCommand::FindPrivate);
+    let (easel, mut around) = rig.bench.easel();
+    easel.pretend_to_find(None, &mut around);
+    assert_eq!(rig.editor().warning(), Some(notice::FIND_FAILED));
+}
+
+#[test]
+fn a_picture_that_changed_meanwhile_is_looked_through_again() {
+    let mut rig = Rig::new();
+    rig.capture_and_edit();
+    rig.cover();
+    rig.choose(EditorCommand::FindPrivate);
+    rig.choose(EditorCommand::Undo);
+    rig.find(&[SPOT], false);
+    assert!(rig.bench.finder.is_reading() && !rig.editor().has_covers());
+    // It can be stopped, but not by the second half of a double click.
+    rig.choose(EditorCommand::StopFinding);
+    assert!(rig.bench.finder.is_reading());
+    rig.run(u64::from(double_click_time().subsec_millis()) + 50);
+    rig.choose(EditorCommand::StopFinding);
+    assert!(!rig.bench.finder.is_reading());
+    rig.choose(EditorCommand::FindPrivate);
+    rig.find(&[SPOT], false);
+    assert!(rig.editor().has_covers() && is_covered(&rig.latest()));
+    // It goes with the editor, which does not ask, because the covered picture is on the clipboard.
+    rig.choose(EditorCommand::FindPrivate);
+    rig.choose(EditorCommand::Close);
+    rig.settle();
+    assert!(!rig.is_editing() && !rig.bench.finder.is_reading());
 }
 
 #[test]

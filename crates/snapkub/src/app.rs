@@ -163,6 +163,7 @@ impl App {
                 Saver::new(host.waker()),
                 Opener::new(host.waker()),
                 Reader::new(host.waker()),
+                Reader::new(host.waker()),
                 kit,
             ),
             session: None,

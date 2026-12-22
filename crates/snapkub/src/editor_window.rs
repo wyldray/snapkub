@@ -1,14 +1,14 @@
 //! The editor at work: it grows out of the picture people clicked, follows their hands, and stays
 //! within reach on every screen.
 
-use std::time::Instant;
+use std::{borrow::Cow, time::Instant};
 
 use application::{
     edit::{Editing, Tool},
     ports::PortError,
 };
 use domain::{
-    document::Choices,
+    document::{Choices, DocumentError},
     geometry::{PxPoint, PxRect, PxSize, Scale},
     motion::{self, Arrival},
     picture::Picture,
@@ -128,7 +128,7 @@ impl EditorWindow {
     }
 
     /// Says in the window what did not work.
-    pub fn warn(&mut self, words: &'static str) {
+    pub fn warn(&mut self, words: impl Into<Cow<'static, str>>) {
         let was_asking = self.is_asking();
         self.panel.view.warn(words);
         self.show(was_asking);
@@ -152,6 +152,28 @@ impl EditorWindow {
         self.show(was_asking);
         self.raise();
         Ok(want)
+    }
+
+    /// Somebody looks for what is private in the picture, or no longer does.
+    pub fn show_finding(&mut self, is_finding: bool) {
+        self.panel.view.show_finding(is_finding);
+        self.show(self.is_asking());
+    }
+
+    /// People are drawing or typing.
+    pub fn is_in_use(&self) -> bool {
+        self.panel.view.is_in_use()
+    }
+
+    pub fn has_covers(&self) -> bool {
+        self.panel.view.has_covers()
+    }
+
+    /// Covers these places of the finished picture, in one step.
+    pub fn cover(&mut self, places: &[PxRect]) -> Result<(), DocumentError> {
+        let done = self.panel.view.cover(places);
+        self.show(self.is_asking());
+        done
     }
 
     pub fn close(&mut self) {

@@ -740,6 +740,57 @@ fn a_placed_picture_moves_and_grows_without_leaving_a_trace() {
 }
 
 #[test]
+fn what_was_found_is_covered_where_it_shows() {
+    let mut desk = Desk::new(Home::Clipboard);
+    desk.tool(Tool::Cover);
+    assert_eq!(
+        desk.choose(EditorCommand::FindPrivate),
+        Some(Want::FindPrivate)
+    );
+    desk.editor.show_finding(true);
+    // People see that it goes on whatever they do meanwhile, but for a question.
+    for tool in [Tool::Pen, Tool::Crop, Tool::Cover] {
+        desk.tool(tool);
+        let scene = assert_named(&desk.editor, "finding");
+        assert!(names(&scene).contains(&words::FINDING), "{tool:?}");
+        assert!(!names(&scene).contains(&words::FIND), "{tool:?}");
+    }
+    assert_eq!(
+        desk.choose(EditorCommand::StopFinding),
+        Some(Want::StopFinding)
+    );
+    desk.editor.show_finding(false);
+
+    desk.choose(EditorCommand::Backdrop);
+    let pad = desk.editor.document().padding();
+    assert!(pad > 0 && !desk.editor.has_covers());
+    let place = PxRect::new(pad + 20, pad + 30, 80, 16);
+    // The other one is on the backdrop, where nothing of the picture is.
+    desk.editor
+        .cover(&[place, PxRect::new(0, 0, 9, 9)])
+        .unwrap();
+    let marks = desk.editor.document().marks();
+    let covers: Vec<_> = marks.iter().map(|m| m.shape.clone()).collect();
+    let rect = PicRect::new(20.0, 30.0, 100.0, 46.0);
+    assert_eq!(covers, [Shape::Cover { rect }]);
+    assert!(desk.editor.has_covers());
+    desk.choose(EditorCommand::Undo);
+    assert!(!desk.editor.has_covers());
+}
+
+#[test]
+fn nothing_else_changes_the_picture_while_people_type_or_draw() {
+    let mut desk = Desk::new(Home::Clipboard);
+    assert!(!desk.editor.is_in_use());
+    desk.tool(Tool::Text);
+    desk.click((100, 100));
+    desk.write("abc");
+    assert!(desk.editor.is_in_use());
+    desk.tool(Tool::Cover);
+    assert!(!desk.editor.is_in_use());
+}
+
+#[test]
 fn the_tool_for_pictures_asks_for_the_first_one_and_then_holds_them() {
     let mut desk = Desk::new(Home::Clipboard);
     assert_eq!(desk.key(0x49, false), Some(Want::Browse));

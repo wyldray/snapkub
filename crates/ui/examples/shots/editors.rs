@@ -209,6 +209,16 @@ pub fn editors(studio: &Studio, dir: &Path) {
 
     let mut desk = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
     desk.fill();
+    desk.choose(Command::Tool(Tool::Cover));
+    shot(studio, dir, "editor-find", &desk.editor, false, 144, rest);
+    desk.editor.show_finding(true);
+    shot(studio, dir, "editor-finding", &desk.editor, true, 144, rest);
+    desk.editor.show_finding(false);
+    desk.editor.warn(notice::covered(3));
+    shot(studio, dir, "editor-found", &desk.editor, false, 144, rest);
+
+    let mut desk = Desk::new(studio, PIECE, Home::Clipboard, 144, free);
+    desk.fill();
     desk.choose(Command::Backdrop);
     desk.settle();
     shot(
