@@ -107,7 +107,7 @@ struct Work {
     /// When a file dialog was asked for.
     asked_at: Option<Instant>,
     search: Option<Search>,
-    /// People asked to have things covered, and do not know yet that it did not work.
+    /// People asked to have things covered, and do not know yet that not all of that was done.
     is_bare: bool,
     /// Another program reads the picture just now, so that it could not be held back.
     is_slipping: bool,
@@ -718,7 +718,8 @@ impl Work {
                 notice::TOO_MANY_MARKS.into()
             }
             Some(PrivateSpots { places, is_partial }) => {
-                self.is_bare = false;
+                // What may still show something has to wait until people have read that.
+                self.is_bare = is_partial || (places.is_empty() && !had_covers);
                 match (places.len(), is_partial) {
                     (0, true) => notice::FOUND_NOTHING_THERE.into(),
                     (0, false) if had_covers => notice::FOUND_NO_MORE.into(),

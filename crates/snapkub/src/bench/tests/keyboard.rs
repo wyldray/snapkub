@@ -117,24 +117,43 @@ fn nobody_can_paste_a_picture_while_something_in_it_is_still_to_be_covered() {
 }
 
 #[test]
-fn a_picture_that_could_not_be_looked_through_waits_until_people_have_heard_it() {
+fn a_picture_that_may_still_show_something_waits_until_people_have_read_that() {
+    let found = |places: &[PxRect], is_partial| {
+        let places = places.to_vec();
+        Some(PrivateSpots { places, is_partial })
+    };
     let mut rig = Rig::new();
     let chat = rig.stage.other_program().unwrap();
-    rig.stage.type_in(chat);
-    rig.capture_and_edit();
-    let editor = rig.actor();
-    rig.choose(EditorCommand::Tool(Tool::Cover));
-    rig.choose(EditorCommand::FindPrivate);
-    rig.stage.type_in(chat);
-    rig.run(20);
-    let (easel, mut around) = rig.bench.easel();
-    easel.pretend_to_find(None, &mut around);
-    rig.run(100);
-    assert!(!rig.stage.has_picture_to_paste());
-    rig.stage.type_in(editor);
-    rig.run(20);
-    assert_eq!(rig.editor().warning(), Some(notice::FIND_FAILED));
-    assert!(rig.stage.has_picture_to_paste() && !is_covered(&rig.latest()));
+    for (found, words) in [
+        (None, notice::FIND_FAILED.to_owned()),
+        (found(&[], false), notice::FOUND_NOTHING.to_owned()),
+        (found(&[], true), notice::FOUND_NOTHING_THERE.to_owned()),
+        (found(&[SPOT], true), notice::covered_partly(1).to_string()),
+    ] {
+        let finds_some = found.as_ref().is_some_and(|spots| !spots.places.is_empty());
+        rig.stage.type_in(chat);
+        rig.capture_and_edit();
+        let editor = rig.actor();
+        rig.choose(EditorCommand::Tool(Tool::Cover));
+        rig.choose(EditorCommand::FindPrivate);
+        rig.stage.type_in(chat);
+        rig.run(20);
+        let (easel, mut around) = rig.bench.easel();
+        easel.pretend_to_find(found, &mut around);
+        rig.run(100);
+        assert!(!rig.stage.has_picture_to_paste(), "{words}");
+        rig.stage.type_in(editor);
+        rig.run(20);
+        assert_eq!(rig.editor().warning(), Some(words.as_str()));
+        rig.stage.type_in(chat);
+        rig.run(20);
+        assert!(rig.stage.has_picture_to_paste(), "{words}");
+        assert_eq!(is_covered(&rig.latest()), finds_some, "{words}");
+        rig.stage.type_in(editor);
+        rig.choose(EditorCommand::Close);
+        rig.settle();
+        assert!(!rig.is_editing());
+    }
 }
 
 #[test]
