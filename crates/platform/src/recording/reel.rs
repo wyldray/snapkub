@@ -7,7 +7,11 @@ use std::{
     ffi::{OsString, c_void},
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
-    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
+        io::AsRawHandle,
+    },
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -25,8 +29,8 @@ use windows::{
             STG_E_READFAULT, STG_E_WRITEFAULT,
         },
         Storage::FileSystem::{
-            DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, GetDiskFreeSpaceExW,
-            MOVE_FILE_FLAGS, MoveFileExW, SetFileInformationByHandle,
+            DELETE, FILE_DISPOSITION_INFO, FILE_RENAME_INFO, FileDispositionInfo, FileRenameInfo,
+            GetDiskFreeSpaceExW, MOVE_FILE_FLAGS, MoveFileExW, SetFileInformationByHandle,
         },
         System::Com::{
             CoTaskMemFree, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG,
@@ -79,6 +83,8 @@ pub(super) struct Reel {
     part: PathBuf,
     /// Not every drive knows the mark.
     is_marked: bool,
+    /// Nobody deletes it any more, whatever goes wrong with its name.
+    is_complete: bool,
     tape: Arc<Tape>,
 }
 
@@ -114,6 +120,7 @@ impl Reel {
                 name: free,
                 part,
                 is_marked: doom(&file, true).is_ok(),
+                is_complete: false,
                 tape: Arc::new(Tape {
                     file: Mutex::new(Some(file)),
                     length: AtomicU64::new(0),
@@ -139,7 +146,7 @@ impl Reel {
     }
 
     /// The recording is complete. Gives it its real name, and never that of another file.
-    pub(super) fn keep(self) -> std::result::Result<PathBuf, PortError> {
+    pub(super) fn keep(mut self) -> std::result::Result<PathBuf, PortError> {
         let Some(file) = self.tape.file().take() else {
             return told("keep a recording", Err(ErrorKind::NotFound.into()));
         };
@@ -147,23 +154,39 @@ impl Reel {
         if self.is_marked {
             told("keep a recording", doom(&file, false))?;
         }
+        self.is_complete = true;
+        // While it is ours alone, no program that looks at every new file can be in the way.
+        if let Ok(to) = self.name_it(|to| rename_open(&file, to)) {
+            return Ok(to);
+        }
+        // Not every drive can do that.
         drop(file);
+        told(
+            "name a recording",
+            self.name_it(|to| rename(&self.part, to)),
+        )
+    }
+
+    fn name_it(&self, rename: impl Fn(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
         // The first is the name that was free at the start.
         for name in std::iter::once(self.name.clone()).chain(names(&self.wanted)) {
             let to = self.folder.join(name);
-            match rename(&self.part, &to) {
+            match rename(&to) {
                 Ok(()) => return Ok(to),
                 Err(e) if is_taken(&e) => {}
-                Err(e) => return told("name a recording", Err(e)),
+                Err(e) => return Err(e),
             }
         }
-        told("name a recording", Err(ErrorKind::AlreadyExists.into()))
+        Err(ErrorKind::AlreadyExists.into())
     }
 }
 
 impl Drop for Reel {
-    /// Leaves nothing behind. After `keep` there is no such file any more.
+    /// Leaves nothing behind of a recording that did not come to its end.
     fn drop(&mut self) {
+        if self.is_complete {
+            return;
+        }
         let file = self.tape.file().take();
         if let Some(file) = &file {
             let _ = doom(file, true);
@@ -195,6 +218,26 @@ fn doom(file: &File, doomed: bool) -> io::Result<()> {
             (&raw const wish).cast(),
             size_of_val(&wish) as u32,
         )
+    }
+    .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))
+}
+
+/// Gives an open file another name on the same drive. It never replaces a file.
+fn rename_open(file: &File, to: &Path) -> io::Result<()> {
+    let name: Vec<u16> = to.as_os_str().encode_wide().collect();
+    let bytes = size_of_val(name.as_slice());
+    // The struct has room for one character, so this is the end that Windows wants to see as well.
+    let size = size_of::<FILE_RENAME_INFO>() + bytes;
+    let mut room = vec![0_u64; size.div_ceil(size_of::<u64>())];
+    let wish = room.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: `room` is large enough for the struct with the whole name, aligned for it, and all zeros,
+    // which means that nothing is replaced. The handle is open.
+    unsafe {
+        (&raw mut (*wish).FileNameLength).write(bytes as u32);
+        let place = (&raw mut (*wish).FileName).cast::<u16>();
+        place.copy_from_nonoverlapping(name.as_ptr(), name.len());
+        let file = HANDLE(file.as_raw_handle());
+        SetFileInformationByHandle(file, FileRenameInfo, wish.cast(), size as u32)
     }
     .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))
 }
@@ -422,6 +465,44 @@ mod tests {
         assert_eq!(third.keep().unwrap(), place.join("a.b (4).mp4"));
         let left: Vec<_> = fs::read_dir(&place).unwrap().collect();
         assert_eq!(left.len(), 4);
+    }
+
+    #[test]
+    fn a_complete_recording_is_never_deleted_even_if_it_cannot_be_named() {
+        let folder = Folder::new("named");
+        let mut reel = Reel::new(&folder.0, "a").unwrap();
+        assert!(write(&reel.stream(), b"all of it").is_ok());
+        // No file can have such a name.
+        (reel.name, reel.wanted) = ("a?.mp4".to_owned(), "a?".to_owned());
+        assert!(reel.keep().is_err());
+        assert_eq!(folder.files(), ["a.mp4.part"]);
+        assert_eq!(fs::read(folder.0.join("a.mp4.part")).unwrap(), b"all of it");
+    }
+
+    #[test]
+    fn both_ways_to_name_a_file_refuse_a_name_that_is_taken() {
+        let folder = Folder::new("taken");
+        fs::create_dir(&folder.0).unwrap();
+        let (old, new) = (folder.0.join("old"), folder.0.join("ชื่อใหม่ ยาวกว่าเดิม.mp4"));
+        fs::write(folder.0.join("taken"), b"other").unwrap();
+        fs::write(&old, b"mine").unwrap();
+        let open = || {
+            let access = GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0;
+            OpenOptions::new()
+                .access_mode(access)
+                .share_mode(0)
+                .open(&old)
+        };
+        let taken = folder.0.join("taken");
+        assert!(is_taken(
+            &rename_open(&open().unwrap(), &taken).unwrap_err()
+        ));
+        assert!(is_taken(&rename(&old, &taken).unwrap_err()));
+        assert_eq!(fs::read(&taken).unwrap(), b"other");
+        rename_open(&open().unwrap(), &new).unwrap();
+        assert_eq!(fs::read(&new).unwrap(), b"mine");
+        rename(&new, &old).unwrap();
+        assert_eq!(folder.files(), ["old", "taken"]);
     }
 
     #[test]

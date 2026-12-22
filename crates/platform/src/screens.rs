@@ -9,10 +9,13 @@ use domain::{
 };
 use windows::{
     Win32::{
-        Foundation::{LPARAM, POINT, RECT, TRUE},
+        Foundation::{ERROR_ACCESS_DENIED, LPARAM, POINT, RECT, TRUE},
         Graphics::Gdi::{
             BitBlt, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC, HMONITOR,
             MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SRCCOPY,
+        },
+        System::StationsAndDesktops::{
+            CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
         },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -40,6 +43,17 @@ pub fn pointer() -> PxPoint {
         let _ = GetCursorPos(&mut p);
     }
     PxPoint::new(p.x, p.y)
+}
+
+/// Whether the screens show something that only Windows may see, like the lock screen.
+pub fn is_locked() -> bool {
+    // SAFETY: a desktop that opens is closed at once and not used.
+    let opened = unsafe {
+        OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
+            .and_then(|desktop| CloseDesktop(desktop))
+    };
+    // Other failures say nothing about people, for example where there is no input at all.
+    opened.is_err_and(|e| e.code() == ERROR_ACCESS_DENIED.to_hresult())
 }
 
 /// What the taskbar leaves of the screen where `near` is, or of the one closest to it.

@@ -71,6 +71,9 @@ pub fn run(source: Arc<dyn ScreenSource>, name: &str) -> ExitCode {
     if flag == recording::FLAG {
         return recording::run();
     }
+    if flag == shell::BIN_FLAG {
+        return shell::run_bin(&std::env::args_os().nth(2).unwrap_or_default());
+    }
     if flag == reading::PRIVATE_FLAG {
         return reading::run_find_private(&OpenThaiReader::default());
     }

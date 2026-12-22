@@ -44,9 +44,9 @@ use windows::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
                 GetWindowThreadProcessId, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW,
                 SW_SHOWNOACTIVATE, SendMessageW, SetLayeredWindowAttributes,
-                SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WM_ENDSESSION,
-                WM_WTSSESSION_CHANGE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WTS_SESSION_LOCK,
+                SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE,
+                WM_ENDSESSION, WM_WTSSESSION_CHANGE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WTS_SESSION_LOCK,
             },
         },
     },
@@ -79,7 +79,7 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
-    let tests: [(&str, fn()); 9] = [
+    let tests: [(&str, fn()); 10] = [
         ("a_recording_arrives", a_recording_arrives),
         (
             "nothing_stays_of_what_nobody_wants",
@@ -97,6 +97,10 @@ fn main() -> ExitCode {
         (
             "signing_out_waits_for_the_file",
             signing_out_waits_for_the_file,
+        ),
+        (
+            "a_close_message_ends_it_in_order",
+            a_close_message_ends_it_in_order,
         ),
         (
             "a_locked_computer_is_not_recorded",
@@ -358,6 +362,21 @@ fn signing_out_waits_for_the_file() {
     let files = folder.files();
     assert!(files.len() == 1 && files[0].extension().unwrap() == "mp4");
     watch(&end_of(&mut recording).unwrap().file);
+}
+
+/// As `taskkill` sends it. The window has to outlive it, because everything else is heard through it.
+fn a_close_message_ends_it_in_order() {
+    let folder = Folder::new();
+    tell_play(&folder, "test", "play");
+    let mut recording = begin(ask(640, 360));
+    assert_eq!(next(&mut recording), News::Started);
+    let window = lookout();
+    sleep(Duration::from_millis(500));
+    // SAFETY: as above.
+    unsafe { SendMessageW(window, WM_CLOSE, Some(WPARAM(0)), Some(LPARAM(0))) };
+    let recorded = end_of(&mut recording).unwrap();
+    assert_eq!(recorded.why, Why::Stopped);
+    watch(&recorded.file);
 }
 
 fn a_locked_computer_is_not_recorded() {

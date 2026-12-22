@@ -215,6 +215,29 @@ fn trouble_leaves_everything_ready_for_another_try() {
 }
 
 #[test]
+fn a_video_that_was_lost_takes_no_keys_and_shows_the_place_again() {
+    let mut rig = Rig::new(AREA);
+    rig.press(RecordCommand::Begin);
+    rig.run(3_000);
+    rig.hears(News::Started);
+    rig.press(RecordCommand::Stop);
+    assert!(rig.window.ring.is_none() && !rig.window.has_failed());
+    rig.hears(News::Ended(Err(Trouble::CannotWrite)));
+    assert!(rig.window.has_failed() && rig.window.ring.is_some());
+    // Enter belongs to the program where people type by now.
+    assert!(!rig.window.has_keys);
+    rig.press(RecordCommand::Begin);
+    assert_eq!(*rig.stage(), Stage::Counting(3));
+}
+
+#[test]
+fn a_place_that_was_only_chosen_goes_with_its_screen() {
+    let mut rig = Rig::new(AREA);
+    rig.window.screens_changed();
+    assert_eq!(rig.run(500), [Told::Over]);
+}
+
+#[test]
 fn a_video_of_the_whole_screen_has_its_panel_on_it() {
     let rig = Rig::on(|| {
         let screen = Desk.screens().unwrap()[0].place;

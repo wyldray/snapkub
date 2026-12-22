@@ -34,6 +34,8 @@ const BLIND: i64 = 30 * SECOND;
 const BLIND_AT_FIRST: i64 = 3 * SECOND;
 /// The computer slept, or something held up the whole process. The clock went on.
 const ASLEEP: i64 = 10 * SECOND;
+/// The last turn may begin just before the hour is over.
+pub(super) const LONGEST_LENGTH: Duration = Duration::from_secs(60 * 60 + 11);
 /// The encoder or a device failed this many times in a row, for about a second.
 const TIRED: u32 = FRAMES_PER_SECOND;
 /// How many moments of sound go to the encoder at once.
@@ -212,9 +214,9 @@ pub(super) fn record(
         match order() {
             Order::GoOn => {}
             Order::GiveUp => return Ok(None),
-            // Even the shortest recording has one picture.
             Order::End(why) if has_told => break (now, why),
-            Order::End(_) => {}
+            // Nobody has heard that it began, so nobody waits for it. The app or the screen is gone.
+            Order::End(_) => return Ok(None),
         }
         if now - turn_at > ASLEEP {
             break (turn_at, Why::ScreenChanged);
@@ -625,17 +627,13 @@ mod tests {
     }
 
     #[test]
-    fn whoever_gives_up_gets_nothing_and_whoever_is_quick_gets_one_picture() {
-        let clock = Quick::default();
-        let mut scene = Scene::new(&clock);
-        (scene.stops, scene.order) = (SECOND, Order::GiveUp);
-        assert_eq!(scene.shoot(&mut Paper::default(), &mut 0), Ok(None));
-        let clock = Quick::default();
-        let mut film = Paper::default();
-        let mut scene = Scene::new(&clock);
-        scene.stops = 0;
-        assert!(scene.shoot(&mut film, &mut 0).unwrap().is_some());
-        assert!(!film.pictures.is_empty());
+    fn nothing_is_kept_when_people_give_up_or_when_it_ends_before_it_begins() {
+        for (stops, order) in [(SECOND, Order::GiveUp), (0, Order::End(Why::Stopped))] {
+            let clock = Quick::default();
+            let mut scene = Scene::new(&clock);
+            (scene.stops, scene.order) = (stops, order);
+            assert_eq!(scene.shoot(&mut Paper::default(), &mut 0), Ok(None));
+        }
     }
 
     #[test]

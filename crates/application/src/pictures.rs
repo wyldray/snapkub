@@ -119,6 +119,8 @@ pub struct Pictures {
     offer: Option<Offer>,
     /// The clipboard does not have it yet, because another program was in the way.
     behind: Option<Behind>,
+    /// The offer is kept off the clipboard since this count, because nobody may paste it as it is.
+    held: Option<CopyCount>,
     /// How many steps of it are known to be unreadable.
     left_out: usize,
     /// How dense the screen was that the latest picture came from.
@@ -136,6 +138,7 @@ impl Pictures {
             removed: VecDeque::new(),
             offer: None,
             behind: None,
+            held: None,
             left_out: 0,
             dpi: 96,
         }
@@ -262,6 +265,7 @@ impl Pictures {
     }
 
     fn offer(&mut self, offer: Offer) -> Result<(), PortError> {
+        self.held = None;
         let then = self.tools.clipboard.count();
         let done = self.tools.clipboard.offer(offer.what());
         self.offer = Some(offer);
@@ -313,11 +317,46 @@ impl Pictures {
         let _ = self.tools.clipboard.withdraw();
         self.offer = None;
         self.behind = None;
+        self.held = None;
     }
 
-    /// Whether our offer is on the clipboard, or will be once another program lets go of it.
+    /// Takes what we offered off the clipboard until `let_go`, by which time it may have changed.
+    /// While another program reads it that does not work: the answer is `false`, and this has to be
+    /// called again.
+    pub fn hold_back(&mut self) -> bool {
+        if self.held.is_some() || self.offer.is_none() || !self.would_paste() {
+            return true;
+        }
+        let clipboard = &self.tools.clipboard;
+        let then = match self.behind {
+            // It never got there.
+            Some(Behind::Other(then)) => then,
+            // Somebody else has copied since.
+            _ if !clipboard.is_ours() => {
+                (self.offer, self.behind) = (None, None);
+                return true;
+            }
+            _ if clipboard.withdraw().is_err() => return false,
+            _ => clipboard.count(),
+        };
+        self.behind = None;
+        self.held = Some(then);
+        true
+    }
+
+    /// Offers what was held back, as it is now. What another program copied since stays.
+    pub fn let_go(&mut self) {
+        if let Some(then) = self.held.take() {
+            self.behind = Some(Behind::Other(then));
+            self.renew();
+        }
+    }
+
+    /// Whether our offer is on the clipboard, or will be once another program lets go of it or we do.
     fn would_paste(&self) -> bool {
-        self.is_behind() || self.tools.clipboard.is_ours()
+        let clipboard = &self.tools.clipboard;
+        let is_held = self.held.is_some_and(|then| then == clipboard.count());
+        self.is_behind() || is_held || clipboard.is_ours()
     }
 
     // Editing
@@ -540,6 +579,10 @@ impl Pictures {
             Some(one) => Some(one.clone()),
             None => return,
         };
+        if self.held.is_some() {
+            self.offer = offer;
+            return;
+        }
         let clipboard = &self.tools.clipboard;
         let behind = self.behind.take();
         let done = match (&offer, behind) {
@@ -652,6 +695,10 @@ mod tests {
         }
 
         fn withdraw(&self) -> Result<(), PortError> {
+            if self.refuses.get() {
+                return Err(PortError::NotOffered);
+            }
+            self.count.set(self.count.get() + 1);
             self.offer.replace(None);
             Ok(())
         }
@@ -932,6 +979,71 @@ mod tests {
         r.pictures.catch_up();
         assert!(!r.pictures.is_behind());
         assert_eq!(r.pictures.copied(), Copied::No);
+    }
+
+    #[test]
+    fn what_is_held_back_cannot_be_pasted_and_comes_back_as_it_is_by_then() {
+        let mut r = rig();
+        r.take(1);
+        let old = r.pictures.latest().unwrap().clone();
+        r.board.refuses.set(true);
+        assert!(!r.pictures.hold_back() && r.board.is_ours());
+        r.board.refuses.set(false);
+        assert!(r.pictures.hold_back() && !r.board.is_ours());
+        // It still belongs to what people have to look after.
+        assert!(r.pictures.offers_alone(&old));
+        r.pictures.catch_up();
+        assert!(!r.board.is_ours());
+        let new = r.edited(2);
+        r.pictures.outdate(&old, &new);
+        assert!(!r.board.is_ours());
+        r.pictures.let_go();
+        assert_eq!(r.board.pasted(Format::Bitmap), [0xff00_0002]);
+        let offers = r.board.offers.get();
+        r.pictures.let_go();
+        assert_eq!(r.board.offers.get(), offers);
+    }
+
+    #[test]
+    fn a_set_is_held_back_with_the_picture_in_it() {
+        let mut r = rig().with_set(2);
+        let ids = r.ids();
+        assert!(r.pictures.hold_back() && !r.board.is_ours());
+        r.replace(ids[0], 0x10).unwrap();
+        assert!(!r.board.is_ours() && r.pictures.offers_in_set(ids[0]));
+        r.pictures.let_go();
+        assert!(r.board.is_whole_set());
+        assert_eq!(r.pictures.copied(), Copied::Set(2));
+        // What another program copied before that stays.
+        r.board.refuses.set(true);
+        r.replace(ids[0], 0x20).unwrap();
+        r.board.someone_else_copies();
+        r.board.refuses.set(false);
+        let count = r.board.count();
+        assert!(r.pictures.hold_back());
+        r.pictures.let_go();
+        assert_eq!((r.board.count(), r.pictures.copied()), (count, Copied::No));
+    }
+
+    #[test]
+    fn what_somebody_copied_meanwhile_stays_and_a_new_copy_goes_before_what_is_held() {
+        let mut r = rig();
+        r.take(1);
+        let old = r.pictures.latest().unwrap().clone();
+        r.pictures.hold_back();
+        r.board.someone_else_copies();
+        assert!(!r.pictures.offers_alone(&old));
+        r.pictures.let_go();
+        assert!(!r.board.is_ours());
+        assert_eq!(r.pictures.copied(), Copied::No);
+        r.take(2);
+        r.pictures.hold_back();
+        r.take(3);
+        assert_eq!(r.board.pasted(Format::Bitmap), [0xff00_0003]);
+        r.pictures.hold_back();
+        r.pictures.take_back();
+        r.pictures.let_go();
+        assert!(!r.board.is_ours());
     }
 
     #[test]

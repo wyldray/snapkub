@@ -44,7 +44,7 @@ pub struct Sound {
     pub microphone: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Told {
     /// There is a video, and nobody has copied it yet.
     Made(PathBuf),
@@ -53,9 +53,21 @@ pub enum Told {
     Over,
 }
 
+impl std::fmt::Debug for Told {
+    /// Without the name of the file.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Made(_) => "Made",
+            Self::Deleted => "Deleted",
+            Self::Over => "Over",
+        })
+    }
+}
+
 pub struct RecordWindow {
     panel: Panel<RecordPanel>,
-    /// Gone as soon as nothing is recorded any more.
+    part: Part,
+    /// There as long as something is recorded, or can be with the next click.
     ring: Option<AreaRing>,
     filming: Filming,
     waker: Waker,
@@ -113,6 +125,7 @@ impl RecordWindow {
         };
         Ok(Self {
             panel: Panel::open(view, kit, stand)?,
+            part,
             ring: Some(ring),
             filming: Filming::new(camera, ask),
             waker,
@@ -157,10 +170,19 @@ impl RecordWindow {
         self.others_need_keys = on;
     }
 
-    /// The screens are different now. What is recorded there ends by itself.
+    /// It did not work, and people have to hear why.
+    pub fn has_failed(&self) -> bool {
+        matches!(self.filming.state(), State::Ready(Some(_)))
+    }
+
+    /// The screens are different now. What is recorded there ends by itself, and what was only chosen
+    /// may lie somewhere else.
     pub fn screens_changed(&mut self) {
-        self.ring = None;
-        self.filming.stop();
+        if self.filming.is_ready() {
+            self.filming.cancel();
+        } else {
+            self.filming.stop();
+        }
         placing::bring_in(&mut self.panel);
     }
 
@@ -314,13 +336,23 @@ impl RecordWindow {
 
     /// Brings the windows in line with what is going on.
     fn show(&mut self, now: Instant) {
-        if matches!(
-            self.filming.state(),
-            State::Saving(_) | State::Done(_) | State::Over
-        ) {
-            self.ring = None;
+        match self.filming.state() {
+            State::Saving(_) | State::Done(_) | State::Over => self.ring = None,
+            // Nobody records a place that they do not see. A frame that cannot be drawn now is tried
+            // again at the next turn.
+            State::Ready(_) if self.ring.is_none() => {
+                let Part {
+                    area,
+                    screen,
+                    scale,
+                } = self.part;
+                self.ring = AreaRing::around(area, screen, scale).ok();
+            }
+            _ => {}
         }
-        let wants_keys = self.filming.is_ready() && !self.others_need_keys;
+        // After trouble people may be typing somewhere else already.
+        let is_fresh = matches!(self.filming.state(), State::Ready(None));
+        let wants_keys = is_fresh && !self.others_need_keys;
         if wants_keys != self.has_keys {
             self.has_keys = wants_keys;
             self.panel.borrow_keys(wants_keys);

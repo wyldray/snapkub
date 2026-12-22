@@ -33,7 +33,7 @@ use platform::{
     preferences::Preferences,
     reading::Reader,
     save::Saver,
-    screens::work_area,
+    screens::{is_locked, work_area},
     set_store::SetFolder,
     settings_store::JsonFile,
     shell,
@@ -703,7 +703,8 @@ impl App {
         };
         let take = wait.take;
         self.wait = None;
-        if ended == Waited::Over {
+        // Nobody would see the frozen screens before they come back.
+        if ended == Waited::Over && !is_locked() {
             self.freeze(take, false);
         }
         Next::Frame
@@ -716,6 +717,7 @@ impl App {
         self.wait = None;
         // Nothing is being recorded, or this would not have come so far.
         self.film = None;
+        self.quits_after_film = false;
         self.menu = None;
         self.page = None;
         self.farewell = None;
@@ -913,6 +915,7 @@ impl App {
         let (told, next) = film.turn(now);
         self.sound = film.sound();
         let is_busy = film.is_busy();
+        let has_failed = film.has_failed();
         let next = if told.is_some() { Next::Frame } else { next };
         match told {
             None => {}
@@ -929,7 +932,8 @@ impl App {
             }
             Some(Told::Over) => self.film = None,
         }
-        if !is_busy && std::mem::take(&mut self.quits_after_film) {
+        // Whoever lost a video has to hear of it first.
+        if !is_busy && std::mem::take(&mut self.quits_after_film) && !has_failed {
             self.quit();
         }
         next

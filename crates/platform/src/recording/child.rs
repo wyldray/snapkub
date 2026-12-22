@@ -31,7 +31,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             DispatchMessageW, GetMessageW, MSG, PBT_APMSUSPEND, PostMessageW, PostQuitMessage,
-            SetTimer, WINDOW_STYLE, WM_APP, WM_ENDSESSION, WM_POWERBROADCAST, WM_TIMER,
+            SetTimer, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_POWERBROADCAST, WM_TIMER,
             WM_WTSSESSION_CHANGE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF,
         },
@@ -259,6 +259,8 @@ struct Ears(Arc<Orders>);
 impl Handler for Ears {
     fn handle(&self, _: HWND, message: u32, w: WPARAM, _: LPARAM) -> Option<LRESULT> {
         match message {
+            // Without its window nothing here would hear or end any more, so it stays.
+            WM_CLOSE => self.0.end(Why::Stopped),
             // Windows ends the process as soon as this returns, so it returns when the file is there.
             WM_ENDSESSION if w.0 != 0 => {
                 self.0.end(Why::Stopped);
@@ -400,15 +402,22 @@ impl Film for Take<'_> {
 }
 
 fn perform(set: &Set, ask: &Ask, orders: &Orders) -> End {
-    match shoot(set, ask, orders) {
+    let mut began = || drop(say(&started()));
+    match shoot(set, ask, orders, &mut began) {
         Ok(Some(recorded)) => End::Done(recorded),
         Ok(None) => End::GivenUp,
         Err(trouble) => End::Failed(trouble),
     }
 }
 
-/// `Ok(None)` when nobody wants it any more. Whatever comes out, only a finished file stays.
-pub(super) fn shoot(set: &Set, ask: &Ask, orders: &Orders) -> Result<Option<Recorded>, Trouble> {
+/// `Ok(None)` when nobody wants it any more. Whatever comes out, only a finished file stays. `began` hears
+/// when the first picture is in it.
+pub(super) fn shoot(
+    set: &Set,
+    ask: &Ask,
+    orders: &Orders,
+    began: &mut dyn FnMut(),
+) -> Result<Option<Recorded>, Trouble> {
     let _com = Com::start_shared().map_err(|_| Trouble::Other)?;
     let _pixels = TruePixels::on_this_thread();
     let size = ask.film().ok_or(Trouble::ScreenGone)?;
@@ -464,9 +473,7 @@ pub(super) fn shoot(set: &Set, ask: &Ask, orders: &Orders) -> Result<Option<Reco
             room: &|| (set.room)(&folder),
             order: &|| orders.now(),
         },
-        &mut || {
-            let _ = say(&started());
-        },
+        began,
     )?;
     drop(awake);
     let Some(taken) = taken else {

@@ -1,6 +1,12 @@
 //! Whole recordings of made-up pictures and tones, made in this process and played again.
 
-use std::{fs, path::PathBuf, sync::Arc, thread, time::Duration};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, mpsc::channel},
+    thread,
+    time::Duration,
+};
 
 use domain::geometry::PxRect;
 
@@ -45,15 +51,20 @@ fn ask(w: i32, h: i32, computer_sound: bool, microphone: bool) -> Ask {
     }
 }
 
-/// Records for this long.
+/// Records for this long from the first picture on.
 fn record(set: &Set, ask: Ask, time: Duration) -> Result<Option<Recorded>, Trouble> {
     let orders = Arc::new(Orders::default());
     let also = orders.clone();
+    let (tell, began) = channel();
     let person = thread::spawn(move || {
-        thread::sleep(time);
-        also.end(Why::Stopped);
+        // It fails when nothing begins.
+        if began.recv().is_ok() {
+            thread::sleep(time);
+            also.end(Why::Stopped);
+        }
     });
-    let result = shoot(set, &ask, &orders);
+    let result = shoot(set, &ask, &orders, &mut || tell.send(()).unwrap());
+    drop(tell);
     person.join().unwrap();
     result
 }

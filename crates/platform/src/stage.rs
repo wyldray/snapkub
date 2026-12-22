@@ -9,7 +9,10 @@ use windows::{
     Win32::{
         Foundation::{GENERIC_ALL, HWND, LPARAM, RECT, WPARAM},
         System::{
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard},
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard,
+            },
+            Ole::CF_DIB,
             Registry::{HKEY_CURRENT_USER, RegDeleteTreeW},
             StationsAndDesktops::{
                 CreateDesktopW, CreateWindowStationW, DESKTOP_CONTROL_FLAGS, HDESK,
@@ -145,6 +148,11 @@ impl Stage {
             }
         };
         std::thread::scope(|scope| scope.spawn(copy).join()).unwrap_or(Err(NO_STAGE))
+    }
+
+    pub fn has_picture_to_paste(&self) -> bool {
+        // SAFETY: takes a plain value.
+        unsafe { IsClipboardFormatAvailable(CF_DIB.0.into()) }.is_ok()
     }
 
     /// What happens while another program holds the clipboard.

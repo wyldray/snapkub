@@ -2,12 +2,13 @@
 
 use std::{
     ffi::{OsStr, OsString},
+    io,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitCode},
     sync::mpsc::{Receiver, channel},
     thread,
 };
@@ -82,21 +83,59 @@ fn ask_explorer(what: &OsStr) -> Result<(), PortError> {
     )
 }
 
-/// Puts a file into the bin. Whether it went there comes a little later, and `waker` is told. Where there
-/// is no bin for it, Windows asks people first.
+/// Says that this process is there to put the video named after it into the bin.
+pub const BIN_FLAG: &str = "--bin";
+
+/// Puts a video into the bin. Whether it went there comes a little later, and `waker` is told. Where there
+/// is no bin for it, Windows asks people first. A process of its own does it, because Windows loads a lot
+/// for that and never lets go of it.
 pub fn put_into_bin(file: &Path, waker: Waker) -> Receiver<bool> {
     let (tell, gone) = channel();
-    let mut name: Vec<u16> = file.as_os_str().encode_wide().collect();
-    // This is a list, and its end is one more zero.
-    name.extend([0, 0]);
+    let file = file.to_owned();
     // When there is no thread for it, the other end hears that nobody will answer.
     let _ = thread::Builder::new()
         .name("bin".to_owned())
         .spawn(move || {
-            let _ = tell.send(Com::start().is_ok_and(|_com| bin(&name)));
+            let _ = tell.send(ask_for_bin(&file).unwrap_or(false));
             waker.wake();
         });
     gone
+}
+
+fn ask_for_bin(file: &Path) -> io::Result<bool> {
+    if !is_video(file) {
+        return Ok(false);
+    }
+    let mut command = Command::new(std::env::current_exe()?);
+    let mut child = command.arg(BIN_FLAG).arg(file).spawn()?;
+    // SAFETY: passes on the right to come to the front, which people's click gave us.
+    unsafe {
+        let _ = AllowSetForegroundWindow(child.id());
+    }
+    Ok(child.wait()?.success())
+}
+
+/// What the process is for that `BIN_FLAG` starts.
+pub fn run_bin(file: &OsStr) -> ExitCode {
+    let file = Path::new(file);
+    if !is_video(file) {
+        return ExitCode::FAILURE;
+    }
+    let mut name: Vec<u16> = file.as_os_str().encode_wide().collect();
+    // This is a list, and its end is one more zero.
+    name.extend([0, 0]);
+    match Com::start() {
+        Ok(_com) if bin(&name) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
+
+/// One file with its whole name. It is there, so the name cannot be a pattern for several.
+fn is_video(file: &Path) -> bool {
+    let kind = file.extension();
+    kind.is_some_and(|kind| kind.eq_ignore_ascii_case("mp4"))
+        && file.is_absolute()
+        && file.is_file()
 }
 
 fn bin(name: &[u16]) -> bool {
@@ -123,5 +162,27 @@ pub fn alert(title: &str, text: &str) {
             &HSTRING::from(title),
             MB_ICONWARNING,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn only_one_video_with_its_whole_name_can_go_into_the_bin() {
+        let folder = std::env::temp_dir().join(format!("snapkub-bin-{}", std::process::id()));
+        fs::create_dir_all(folder.join("folder.mp4")).unwrap();
+        for name in ["film.mp4", "film.MP4.txt", "none"] {
+            fs::write(folder.join(name), b"").unwrap();
+        }
+        assert!(is_video(&folder.join("film.mp4")));
+        for name in ["film.MP4.txt", "none", "folder.mp4", "*.mp4", "gone.mp4"] {
+            assert!(!is_video(&folder.join(name)), "{name}");
+        }
+        assert!(!is_video(Path::new("film.mp4")) && !is_video(Path::new("")));
+        fs::remove_dir_all(folder).unwrap();
     }
 }

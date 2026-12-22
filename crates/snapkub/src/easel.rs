@@ -1,7 +1,11 @@
 //! The one picture that people are editing: where it came from, and where it goes when they are
 //! done. Work that nobody kept is never thrown away without asking.
 
-use std::{borrow::Cow, rc::Rc, time::Instant};
+use std::{
+    borrow::Cow,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use application::{
     edit::Tool,
@@ -34,6 +38,8 @@ use crate::{
 };
 
 const NORMAL_DPI: f32 = 96.0;
+/// Another program has the clipboard only for a moment.
+const AGAIN: Duration = Duration::from_millis(50);
 
 /// What is being edited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +107,10 @@ struct Work {
     /// When a file dialog was asked for.
     asked_at: Option<Instant>,
     search: Option<Search>,
+    /// People asked to have things covered, and do not know yet that it did not work.
+    is_bare: bool,
+    /// Another program reads the picture just now, so that it could not be held back.
+    is_slipping: bool,
 }
 
 /// Somebody is looking for what is private in the picture.
@@ -259,6 +269,8 @@ impl Easel {
                     only_handed_out: None,
                     asked_at: None,
                     search: None,
+                    is_bare: false,
+                    is_slipping: false,
                 });
             }
             Err(_) => tell(around.asks, notice::EDIT_FAILED),
@@ -293,7 +305,7 @@ impl Easel {
         let Some(work) = &mut self.work else {
             return Next::Wait;
         };
-        work.hand_out_on_leaving(around);
+        work.look_after_leaving(around);
         work.look_after_clipboard(around.pictures);
         if *work.window.choices() != self.choices {
             self.choices = work.window.choices().clone();
@@ -317,11 +329,15 @@ impl Easel {
             // Nothing is left to put a picture on.
             around.opener.call_off();
             around.finder.stop();
+            around.pictures.let_go();
             let last = self.end(around.pins);
             // What people asked for meanwhile comes next.
             self.go_to_next(is_choosing, around);
             drop(last);
             return Next::Frame;
+        }
+        if work.is_slipping {
+            return next.sooner(Next::WaitFor(AGAIN));
         }
         next
     }
@@ -536,12 +552,29 @@ impl Work {
         Ok(())
     }
 
+    /// What people are about to paste is the picture as it is here. While something in it is still to
+    /// be covered, they cannot paste it at all.
+    fn look_after_leaving(&mut self, around: &mut Around) {
+        let is_active = self.window.is_active();
+        let has_left = std::mem::replace(&mut self.was_active, is_active) && !is_active;
+        self.is_bare &= self.search.is_some() || !is_active;
+        self.is_slipping = false;
+        if self.is_bare && !self.window.is_closing() {
+            let is_offered = self.is_offered_in_set(around.pictures)
+                || around.pictures.offers_alone(&self.shelf);
+            if !is_active && is_offered {
+                self.is_slipping = !around.pictures.hold_back();
+            }
+            return;
+        }
+        self.hand_out_on_leaving(has_left, around);
+        around.pictures.let_go();
+    }
+
     /// People go to another window, most likely to paste. If they would get this picture, they get
     /// it as they see it here: what they covered must not show up in a chat. What another program
     /// copied since stays.
-    fn hand_out_on_leaving(&mut self, around: &mut Around) {
-        let is_active = self.window.is_active();
-        let has_left = std::mem::replace(&mut self.was_active, is_active) && !is_active;
+    fn hand_out_on_leaving(&mut self, has_left: bool, around: &mut Around) {
         let revision = self.window.revision();
         let is_new = self.window.has_unsaved_marks() && self.handed_out != Some(revision);
         if !has_left || !is_new || self.window.is_closing() {
@@ -658,6 +691,7 @@ impl Work {
             revision,
             since: Instant::now(),
         });
+        self.is_bare = true;
         self.window.show_finding(started.is_ok());
         started.map_err(|_| notice::FIND_FAILED)
     }
@@ -677,20 +711,26 @@ impl Work {
         }
         self.window.show_finding(false);
         let had_covers = self.window.has_covers();
+        self.is_bare = true;
         let words: Cow<'static, str> = match found {
             None => notice::FIND_FAILED.into(),
-            Some(PrivateSpots { places, is_partial }) => match (places.len(), is_partial) {
-                _ if self.window.cover(&places).is_err() => notice::TOO_MANY_MARKS.into(),
-                (0, true) => notice::FOUND_NOTHING_THERE.into(),
-                (0, false) if had_covers => notice::FOUND_NO_MORE.into(),
-                (0, false) => notice::FOUND_NOTHING.into(),
-                (count, true) => notice::covered_partly(count).into(),
-                (count, false) => notice::covered(count).into(),
-            },
+            Some(PrivateSpots { places, .. }) if self.window.cover(&places).is_err() => {
+                notice::TOO_MANY_MARKS.into()
+            }
+            Some(PrivateSpots { places, is_partial }) => {
+                self.is_bare = false;
+                match (places.len(), is_partial) {
+                    (0, true) => notice::FOUND_NOTHING_THERE.into(),
+                    (0, false) if had_covers => notice::FOUND_NO_MORE.into(),
+                    (0, false) => notice::FOUND_NOTHING.into(),
+                    (count, true) => notice::covered_partly(count).into(),
+                    (count, false) => notice::covered(count).into(),
+                }
+            }
         };
         self.window.warn(words);
         // They may be in another window by now, about to paste. That has to be the covered picture.
-        self.was_active = true;
+        self.was_active |= !self.is_bare;
     }
 
     /// Pins the picture. Nothing is left to do here then, unless it belongs to a set that does not

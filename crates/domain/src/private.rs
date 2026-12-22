@@ -198,7 +198,7 @@ fn joint(row: &[Glyph], a: &Group, b: &Group) -> Option<char> {
 }
 
 fn is_dash(c: char) -> bool {
-    matches!(c, '-' | '\u{2010}'..='\u{2014}')
+    matches!(c, '-' | '\u{2010}'..='\u{2014}' | '\u{2212}')
 }
 
 /// Finds the groups that belong to prices, dates, times and percentages.
@@ -210,7 +210,6 @@ fn set_apart(row: &[Glyph], groups: &mut [Group]) {
             // 1,234 and on.
             Some(',') => a.len() <= 3 && b.len() == 3,
             Some(':') => a.len() <= 2 && b.len() == 2,
-            Some('/') => a.len() <= 4 && b.len() <= 4,
             // A decimal number has one dot. More of them are a way of writing a phone number.
             Some('.') => {
                 let goes_on = |c: Option<&Group>, d: Option<&Group>| {
@@ -224,11 +223,27 @@ fn set_apart(row: &[Glyph], groups: &mut [Group]) {
         if found && let Some(part) = other.get_mut(i..i + 2) {
             part.fill(true);
         }
+        // Behind a slash comes the rest of a date or a fraction, but also a second line, as in
+        // 02-123-4567/8. So a side that goes on as a number does stays one.
+        if joint(row, a, b) == Some('/') && a.len() <= 4 && b.len() <= 4 {
+            let before = i.checked_sub(1).and_then(|p| groups.get(p));
+            let ends_number = before.is_some_and(|p| {
+                joint(row, p, a).is_some_and(is_dash) || (a.len() >= 3 && is_joined(row, p, a))
+            });
+            let begins_number = groups
+                .get(i + 2)
+                .is_some_and(|n| joint(row, b, n).is_some_and(is_dash));
+            for (place, is_number) in [(i, ends_number), (i + 1, begins_number)] {
+                if let Some(part) = other.get_mut(place) {
+                    *part |= !is_number;
+                }
+            }
+        }
     }
     for (i, three) in groups.windows(3).enumerate() {
         let [a, b, c] = three else { continue };
         let joints = (joint(row, a, b), joint(row, b, c));
-        let same = matches!(joints, (Some(x), Some(y)) if x == y && (x == '.' || is_dash(x)));
+        let same = matches!(joints, (Some(x), Some(y)) if x == y && (matches!(x, '.' | '/') || is_dash(x)));
         let is_year = |g: &Group| g.len() == 4 && (1900..2700).contains(&g.value);
         let is_part = |g: &Group, most: u32| g.len() <= 2 && (1..=most).contains(&g.value);
         let is_date = (is_part(a, 31) && is_part(b, 12) && is_year(c))
@@ -294,10 +309,14 @@ fn is_private(row: &[Glyph], groups: &[Group]) -> bool {
     let digits: usize = groups.iter().map(Group::len).sum();
     let real: usize = groups.iter().map(|g| g.real).sum();
     // Look-alikes are forgiven only among digits.
-    if real * 2 <= digits || digits > MOST_DIGITS {
+    if real * 2 <= digits {
         return false;
     }
     let count = groups.len();
+    // One long run may be several numbers that the reader saw as one.
+    if digits > MOST_DIGITS {
+        return count == 1;
+    }
     let dashes = groups
         .windows(2)
         .all(|pair| matches!(pair, [a, b] if joint(row, a, b).is_some_and(is_dash)));
@@ -686,6 +705,8 @@ mod tests {
             "66812345678",
             "๐๘๑-๒๓๔-๕๖๗๘",
             "๐๘๑ ๒๓๔ ๕๖๗๘",
+            "081\u{2212}234\u{2212}5678",
+            "08123456780898765432",
             "O8l-234-S678",
             "o81 2B4 567I",
             // National ID, right or wrong check digit.
@@ -761,6 +782,18 @@ mod tests {
             ("เบอร์โทรศัพท์ : 555-1234", &["555-1234"]),
             ("Phone: 123 4567 500", &["123 4567 500"]),
             ("Phone: 123-4567 500", &["123-4567"]),
+            // A second line, or a second number.
+            ("02-123-4567/8", &["02-123-4567"]),
+            ("โทร. 02-123-4567/102", &["02-123-4567"]),
+            ("081-234-5678/9", &["081-234-5678"]),
+            ("081 234 5678/9", &["081 234 5678"]),
+            ("๐๘๑-๒๓๔-๕๖๗๘/๙", &["๐๘๑-๒๓๔-๕๖๗๘"]),
+            ("123-4-56789-0/2", &["123-4-56789-0"]),
+            (
+                "081-234-5678/089-876-5432",
+                &["081-234-5678", "089-876-5432"],
+            ),
+            ("4111 1111 1111 1111 12/27", &["4111 1111 1111 1111"]),
             ("เลขบัญชี 123-456-7", &["123-456-7"]),
             ("Email: somchai@localmail", &["somchai@localmail"]),
             // The reader lost the `@`, and part of what was before it.
@@ -797,6 +830,10 @@ mod tests {
             "18/12/2569",
             "18/12/2569 12345678",
             "01/02/2026 - 03/04/2026",
+            "01/02/2026-03/04/2026",
+            "2026/12/18-2026/12/20",
+            "12/26-01/27",
+            "ห้อง 102/45 ชั้น 3",
             "2026-12-18",
             "18-12-2569",
             "18.12.2569",

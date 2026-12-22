@@ -89,6 +89,72 @@ fn whoever_goes_to_another_program_to_paste_gets_the_picture_as_the_editor_shows
 }
 
 #[test]
+fn nobody_can_paste_a_picture_while_something_in_it_is_still_to_be_covered() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture_and_edit();
+    let editor = rig.actor();
+    rig.choose(EditorCommand::Tool(Tool::Cover));
+    rig.choose(EditorCommand::FindPrivate);
+    assert!(rig.stage.has_picture_to_paste());
+    Stage::while_clipboard_is_held(|| {
+        rig.stage.type_in(chat);
+        rig.run(20);
+    })
+    .unwrap();
+    rig.run(100);
+    assert!(!rig.stage.has_picture_to_paste());
+    // They look at the editor again, but it goes on looking.
+    rig.stage.type_in(editor);
+    rig.run(20);
+    assert!(rig.bench.finder.is_reading() && !rig.stage.has_picture_to_paste());
+    rig.stage.type_in(chat);
+    rig.find(&[SPOT], false);
+    assert!(rig.stage.has_picture_to_paste() && is_covered(&rig.latest()));
+    assert_eq!(rig.bench.pictures.copied(), Copied::Picture);
+    assert!(!rig.editor().is_dirty());
+}
+
+#[test]
+fn a_picture_that_could_not_be_looked_through_waits_until_people_have_heard_it() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture_and_edit();
+    let editor = rig.actor();
+    rig.choose(EditorCommand::Tool(Tool::Cover));
+    rig.choose(EditorCommand::FindPrivate);
+    rig.stage.type_in(chat);
+    rig.run(20);
+    let (easel, mut around) = rig.bench.easel();
+    easel.pretend_to_find(None, &mut around);
+    rig.run(100);
+    assert!(!rig.stage.has_picture_to_paste());
+    rig.stage.type_in(editor);
+    rig.run(20);
+    assert_eq!(rig.editor().warning(), Some(notice::FIND_FAILED));
+    assert!(rig.stage.has_picture_to_paste() && !is_covered(&rig.latest()));
+}
+
+#[test]
+fn what_people_copied_while_the_app_was_looking_stays() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.other_program().unwrap();
+    rig.stage.type_in(chat);
+    rig.capture_and_edit();
+    rig.choose(EditorCommand::Tool(Tool::Cover));
+    rig.choose(EditorCommand::FindPrivate);
+    rig.stage.type_in(chat);
+    rig.run(20);
+    Stage::copy_elsewhere().unwrap();
+    rig.find(&[SPOT], false);
+    assert!(!rig.stage.has_picture_to_paste());
+    assert_eq!(rig.bench.pictures.copied(), Copied::No);
+    assert!(is_covered(&rig.latest()) && rig.editor().is_dirty());
+}
+
+#[test]
 fn a_set_that_is_ready_to_paste_gets_what_was_covered_at_once() {
     let mut rig = Rig::new();
     let chat = rig.stage.other_program().unwrap();

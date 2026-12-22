@@ -18,7 +18,7 @@ use domain::{
     geometry::{PxRect, PxSize},
 };
 
-use super::{Ask, Recorded, Trouble, Why, studio::LONGEST};
+use super::{Ask, Recorded, Trouble, Why, studio::LONGEST_LENGTH};
 
 pub(super) const STOP: u8 = b's';
 pub(super) const GIVE_UP: u8 = b'x';
@@ -124,7 +124,7 @@ impl End {
                 let [why, lost] = part(&mut rest)?;
                 let length = Duration::from_millis(u64::from_le_bytes(part(&mut rest)?));
                 let units = usize::try_from(u32::from_le_bytes(part(&mut rest)?)).ok()?;
-                if units > LONGEST_PATH || length > LONGEST + Duration::from_secs(1) || lost > 1 {
+                if units > LONGEST_PATH || length > LONGEST_LENGTH || lost > 1 {
                     return None;
                 }
                 let (path, after) = rest.split_at_checked(2 * units)?;
