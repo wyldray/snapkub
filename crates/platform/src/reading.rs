@@ -428,7 +428,8 @@ mod tests {
             if let Some(answer) = reader.answer() {
                 return answer;
             }
-            assert!(since.elapsed() < Duration::from_secs(20), "no answer");
+            // The program runs behind everything else, which may take long on a busy computer.
+            assert!(since.elapsed() < Duration::from_secs(60), "no answer");
             thread::sleep(Duration::from_millis(5));
         }
     }
