@@ -189,7 +189,10 @@ impl Dialog {
             let _ = dialog.SetOptions(options | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM);
             let _ = dialog.SetFileTypes(&kinds);
             let _ = dialog.SetDefaultExtension(w!("png"));
-            let _ = dialog.SetFileName(&HSTRING::from(file_name(&GetLocalTime())));
+            let _ = dialog.SetFileName(&HSTRING::from(format!(
+                "{}.png",
+                name_by_time(&GetLocalTime())
+            )));
             dialog
         };
         file_dialog::begin_in_pictures(&dialog);
@@ -201,10 +204,11 @@ impl Dialog {
     }
 }
 
-/// Always counts years the same way, whatever calendar Windows is set to, so files sort by date.
-fn file_name(t: &SYSTEMTIME) -> String {
+/// Always counts years the same way, whatever calendar Windows is set to, so files sort by date. What
+/// kind of file it is comes after this.
+pub(crate) fn name_by_time(t: &SYSTEMTIME) -> String {
     format!(
-        "SnapKub {:04}-{:02}-{:02} {:02}.{:02}.{:02}.png",
+        "SnapKub {:04}-{:02}-{:02} {:02}.{:02}.{:02}",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
     )
 }
@@ -224,7 +228,7 @@ mod tests {
             wSecond: 3,
             ..Default::default()
         };
-        assert_eq!(file_name(&t), "SnapKub 2026-01-09 08.05.03.png");
+        assert_eq!(name_by_time(&t), "SnapKub 2026-01-09 08.05.03");
     }
 
     #[test]

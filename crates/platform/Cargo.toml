@@ -7,18 +7,23 @@ publish.workspace = true
 
 [features]
 # Only for tests: windows and a clipboard that nobody sees.
-stage = ["windows/Win32_System_StationsAndDesktops"]
+stage = []
 
 [dependencies]
 application.workspace = true
 domain.workspace = true
 png.workspace = true
 serde_json.workspace = true
+windows-core.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_MediaFoundation",
+    "Win32_Media_Multimedia",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
@@ -32,9 +37,13 @@ windows = { workspace = true, features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_Power",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Shutdown",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Console",
@@ -48,8 +57,11 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[dev-dependencies]
-windows = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }
+# Starts itself as the recorder and as an app that dies, so it needs a `main` of its own.
+[[test]]
+name = "recording"
+harness = false
+required-features = ["stage"]
 
 [lints]
 workspace = true

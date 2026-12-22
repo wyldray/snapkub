@@ -8,10 +8,7 @@
 use std::{
     ffi::OsStr,
     io::{self, Read, Write},
-    os::windows::{
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        process::CommandExt,
-    },
+    os::windows::process::CommandExt,
     path::PathBuf,
     process::{Child, Command, ExitCode, Stdio},
     sync::{
@@ -29,24 +26,13 @@ use domain::{
     geometry::{PxRect, PxSize},
     picture::Picture,
 };
-use windows::Win32::{
-    Foundation::HANDLE,
-    System::{
-        JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-            JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_LIMIT_PROCESS_TIME,
-            JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
-        },
-        Threading::BELOW_NORMAL_PRIORITY_CLASS,
-    },
-};
+use windows::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
 
 use crate::{
     codec::PngCodec,
-    error::{Step, told},
+    error::told,
     host::Waker,
+    job::{Job, Limits},
     pipe::{receive_png, send_png},
 };
 
@@ -62,6 +48,12 @@ const MOST_MEMORY: usize = 1024 * 1024 * 1024;
 /// Time on the processor. A large screen full of text takes ten seconds. Whoever does not want to
 /// wait closes the panel, which ends the reading at once.
 const MOST_WORK: Duration = Duration::from_secs(120);
+/// Nobody wants the text any more when the app is gone.
+const LIMITS: Limits = Limits {
+    memory: MOST_MEMORY,
+    work: Some(MOST_WORK),
+    ends_with_us: true,
+};
 /// No answer is longer: every character takes four bytes at most, and a line twenty more.
 const LONGEST_ANSWER: usize = 1024 * 1024;
 /// Two numbers, and four for each place.
@@ -210,7 +202,7 @@ fn start<T: Send + 'static>(
             command.env_remove(name);
         }
     }
-    let job = Job::new()?;
+    let job = Job::new(LIMITS)?;
     let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -299,56 +291,6 @@ fn hand_over(answer: &[u8]) -> Result<(), PortError> {
     let mut out = io::stdout().lock();
     let sent = out.write_all(answer).and_then(|()| out.flush());
     told("hand over the answer", sent)
-}
-
-/// A process in it ends with it, and never takes more than the limits allow.
-struct Job(OwnedHandle);
-
-impl Job {
-    fn new() -> Result<Self, PortError> {
-        let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
-            BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
-                // In steps of 100 nanoseconds.
-                PerProcessUserTimeLimit: MOST_WORK.as_millis() as i64 * 10_000,
-                LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                    | JOB_OBJECT_LIMIT_PROCESS_TIME
-                    | JOB_OBJECT_LIMIT_PROCESS_MEMORY
-                    // It has no reason to start anything.
-                    | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-                    // After a crash nobody asks people about it.
-                    | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
-                ActiveProcessLimit: 1,
-                ..Default::default()
-            },
-            ProcessMemoryLimit: MOST_MEMORY,
-            ..Default::default()
-        };
-        // SAFETY: the new handle has no other owner, and the limits outlive the call that reads
-        // them and have the size that is given.
-        unsafe {
-            let job = CreateJobObjectW(None, None).step("make a job")?;
-            let job = OwnedHandle::from_raw_handle(job.0);
-            SetInformationJobObject(
-                HANDLE(job.as_raw_handle()),
-                JobObjectExtendedLimitInformation,
-                (&raw const limits).cast(),
-                size_of_val(&limits) as u32,
-            )
-            .step("set the limits of a job")?;
-            Ok(Self(job))
-        }
-    }
-
-    fn take_in(&self, child: &Child) -> Result<(), PortError> {
-        // SAFETY: both handles are open for as long as they are borrowed.
-        unsafe {
-            AssignProcessToJobObject(
-                HANDLE(self.0.as_raw_handle()),
-                HANDLE(child.as_raw_handle()),
-            )
-        }
-        .step("put the reader into its job")
-    }
 }
 
 // What goes through the pipe, all numbers in four bytes, lowest first: whether something is missing,
@@ -719,7 +661,7 @@ mod tests {
 
     #[test]
     fn giving_up_ends_the_process_at_once() {
-        let job = Job::new().unwrap();
+        let job = Job::new(LIMITS).unwrap();
         // It waits for a word that never comes.
         let mut child = Command::new("cmd.exe")
             .args(["/d", "/c", "set /p word="])
@@ -738,7 +680,7 @@ mod tests {
 
     #[test]
     fn the_reader_cannot_start_anything() {
-        let job = Job::new().unwrap();
+        let job = Job::new(LIMITS).unwrap();
         // It starts the second one only after a word, so that the job holds by then.
         let mut child = Command::new("cmd.exe")
             .args(["/d", "/c", "set /p word=& cmd.exe /d /c exit 0"])

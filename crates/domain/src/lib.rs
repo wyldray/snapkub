@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod document;
+pub mod film;
 pub mod geometry;
 pub mod hotkey;
 pub mod long_picture;
