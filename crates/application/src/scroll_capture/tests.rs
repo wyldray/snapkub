@@ -119,6 +119,17 @@ impl Try {
         }
     }
 
+    /// One that was told to scroll by itself right away.
+    fn rolling(page: Page) -> Self {
+        let mut this = Self::new(page);
+        this.roll(true);
+        this
+    }
+
+    fn roll(&mut self, on: bool) {
+        self.capture.roll(on, self.now, &self.desk);
+    }
+
     fn look(&mut self) -> Option<End> {
         self.now += LOOK_AGAIN;
         let looked = self.capture.look(self.now, &self.desk, &self.desk);
@@ -128,6 +139,13 @@ impl Try {
     /// Looks until it ends by itself, or so many times.
     fn run(&mut self, most: usize) -> Option<End> {
         (0..most).find_map(|_| self.look())
+    }
+
+    /// As with a scroll bar, which does not glide.
+    fn jump(&mut self, rows: i32) {
+        self.scroll(rows);
+        let mut state = self.desk.state();
+        state.at = state.to;
     }
 
     fn scroll(&mut self, rows: i32) {
@@ -199,8 +217,14 @@ impl Wheel for Desk {
         self.state().pointer = at;
     }
 
+    /// The bar is a window of its own.
     fn window_under(&self) -> usize {
-        self.state().window
+        let state = self.state();
+        if state.pointer.y < AREA.y + self.page.bar {
+            99
+        } else {
+            state.window
+        }
     }
 
     fn turn(&self, by: i32) -> bool {
@@ -222,7 +246,7 @@ impl Wheel for Desk {
 
 #[test]
 fn a_page_is_scrolled_to_its_end_and_comes_out_whole() {
-    let mut this = Try::new(PAGE);
+    let mut this = Try::rolling(PAGE);
     assert_eq!(this.run(400), Some(End::Bottom));
     assert_eq!(this.desk.state().pointer, AREA.middle());
     // After the first notch it knows how far it may go.
@@ -245,7 +269,7 @@ fn steps_get_as_long_as_the_view_allows() {
             is_coarse,
             ..PAGE
         };
-        let mut this = Try::new(page);
+        let mut this = Try::rolling(page);
         assert_eq!(this.run(900), Some(End::Bottom), "{notch}");
         let turns = this.desk.state().turns.clone();
         assert!(turns.len() < 40, "{notch}: {turns:?}");
@@ -256,7 +280,7 @@ fn steps_get_as_long_as_the_view_allows() {
 #[test]
 fn something_that_plays_at_the_end_does_not_keep_it_going() {
     let page = Page { film: 120, ..PAGE };
-    let mut this = Try::new(page);
+    let mut this = Try::rolling(page);
     assert_eq!(this.run(900), Some(End::Bottom));
     this.check(PAGE.length);
 }
@@ -267,7 +291,7 @@ fn what_comes_in_late_is_waited_for() {
         late: (600, 690),
         ..PAGE
     };
-    let mut this = Try::new(page);
+    let mut this = Try::rolling(page);
     assert_eq!(this.run(400), Some(End::Bottom));
     this.check(PAGE.length);
 }
@@ -279,7 +303,7 @@ fn one_step_that_went_too_far_does_not_make_all_others_short() {
         slip: 260,
         ..PAGE
     };
-    let mut this = Try::new(page);
+    let mut this = Try::rolling(page);
     assert_eq!(this.run(900), Some(End::Bottom));
     let turns = this.desk.state().turns.clone();
     assert!(turns[3] < 0 && turns[4] > 0, "{turns:?}");
@@ -290,7 +314,7 @@ fn one_step_that_went_too_far_does_not_make_all_others_short() {
 
 #[test]
 fn it_waits_while_the_pointer_is_somewhere_else() {
-    let mut this = Try::new(PAGE);
+    let mut this = Try::rolling(PAGE);
     this.run(30);
     assert_eq!(this.capture.mode(), Mode::Rolling);
     this.desk.state().pointer = PxPoint::new(700, 500);
@@ -314,7 +338,7 @@ fn it_goes_back_only_where_it_scrolled() {
     let away = |state: &mut State| state.pointer = PxPoint::new(700, 500);
     let covered = |state: &mut State| state.window = 7;
     for leave in [&away as &dyn Fn(&mut State), &covered] {
-        let mut this = Try::new(page);
+        let mut this = Try::rolling(page);
         while this.desk.state().turns.len() < 4 {
             this.look();
         }
@@ -338,44 +362,272 @@ fn a_page_that_gets_shorter_at_its_end_still_ends() {
         shrinks: 40,
         ..PAGE
     };
-    let mut this = Try::new(page);
+    let mut this = Try::rolling(page);
     assert_eq!(this.run(400), Some(End::Bottom));
     this.check(PAGE.length);
 }
 
 #[test]
-fn the_pointer_stays_where_people_clicked() {
+fn it_goes_on_by_itself_where_people_scrolled() {
+    let button = PxPoint::new(AREA.right() + 50, AREA.bottom() + 50);
+    let there = PxPoint::new(AREA.x + 60, AREA.y + 90);
+    let mut this = Try::new(PAGE);
+    this.desk.state().pointer = there;
+    this.run(5);
+    this.scroll(170);
+    this.run(20);
+    this.desk.state().pointer = button;
+    this.run(5);
+    this.roll(true);
+    assert_eq!(this.desk.state().pointer, there);
+    assert_eq!(this.run(400), Some(End::Bottom));
+    this.check(PAGE.length);
+}
+
+#[test]
+fn it_tries_the_middle_when_people_had_the_pointer_on_a_toolbar() {
+    let mut this = Try::new(Page { bar: 60, ..PAGE });
+    this.desk.state().pointer = PxPoint::new(AREA.x + 60, AREA.y + 40);
+    this.run(5);
+    this.scroll(170);
+    this.run(20);
+    this.roll(true);
+    assert_eq!(this.run(400), Some(End::Bottom));
+    assert_eq!(this.desk.state().pointer, AREA.middle());
+    this.check(PAGE.length);
+}
+
+#[test]
+fn it_comes_down_again_to_where_the_picture_ends() {
+    let cases = [25, 130, 500].map(|notch| [40, 100, 150].map(|back| (notch, back)));
+    for (notch, back) in cases.into_iter().flatten() {
+        let mut this = Try::new(Page { notch, ..PAGE });
+        this.run(5);
+        for _ in 0..4 {
+            this.scroll(100);
+            this.run(20);
+        }
+        this.scroll(-back);
+        this.run(20);
+        let height = this.capture.height();
+        this.roll(true);
+        assert_eq!(this.run(1500), Some(End::Bottom), "{notch}, {back}");
+        assert!(this.capture.height() > height);
+        this.check(PAGE.length);
+    }
+}
+
+#[test]
+fn people_can_take_over_and_give_it_back() {
+    let mut this = Try::rolling(PAGE);
+    this.run(40);
+    assert_eq!(this.capture.mode(), Mode::Rolling);
+    this.roll(false);
+    let turns = this.desk.state().turns.len();
+    this.run(40);
+    assert_eq!(this.capture.mode(), Mode::ByHand);
+    this.scroll(120);
+    this.run(20);
+    assert_eq!(this.desk.state().turns.len(), turns);
+    this.roll(true);
+    assert_eq!(this.run(400), Some(End::Bottom));
+    this.check(PAGE.length);
+}
+
+#[test]
+fn it_does_not_scroll_on_from_a_place_that_does_not_join() {
+    let mut this = Try::new(PAGE);
+    this.run(5);
+    this.jump(900);
+    this.run(6);
+    assert_eq!(this.capture.mode(), Mode::Behind);
+    this.roll(true);
+    this.run(20);
+    assert_eq!(this.capture.mode(), Mode::Behind);
+    assert!(this.desk.state().turns.is_empty());
+}
+
+#[test]
+fn what_people_scroll_while_the_wheel_does_nothing_is_not_the_end() {
+    let mut this = Try::rolling(Page { notch: 0, ..PAGE });
+    this.run(5);
+    // They have the pointer on the scroll bar.
+    let bar = PxPoint::new(AREA.right() - 3, AREA.y + 60);
+    this.desk.state().pointer = bar;
+    this.jump(60);
+    assert_eq!(this.run(200), None);
+    assert_eq!(this.capture.mode(), Mode::Stuck);
+    this.check(60 + AREA.h - PAGE.title);
+}
+
+#[test]
+fn people_can_go_back_up_while_it_waits() {
+    for (notch, back) in [(9, 100), (9, 150), (60, 100), (130, 60)] {
+        let mut this = Try::rolling(Page { notch, ..PAGE });
+        while this.capture.height() < 600 {
+            this.look();
+        }
+        this.desk.state().pointer = PxPoint::new(700, 500);
+        this.run(30);
+        assert_eq!(this.capture.mode(), Mode::Paused);
+        this.jump(-back);
+        this.run(10);
+        this.desk.state().pointer = AREA.middle();
+        assert_eq!(this.run(1500), Some(End::Bottom), "{notch}, {back}");
+        this.check(PAGE.length);
+    }
+}
+
+#[test]
+fn people_can_go_back_up_while_it_scrolls() {
+    let mut this = Try::rolling(Page { notch: 9, ..PAGE });
+    while this.capture.height() < 600 {
+        this.look();
+    }
+    this.scroll(-150);
+    assert_eq!(this.run(900), Some(End::Bottom));
+    this.check(PAGE.length);
+}
+
+#[test]
+fn it_ends_where_people_had_reached_the_end_and_gone_back_a_little() {
+    let mut this = Try::new(PAGE);
+    this.run(5);
+    for _ in 0..20 {
+        this.scroll(100);
+        this.run(20);
+    }
+    this.scroll(-90);
+    this.run(20);
+    this.roll(true);
+    assert_eq!(this.run(200), Some(End::Bottom));
+    this.check(PAGE.length);
+}
+
+#[test]
+fn another_window_that_came_over_the_place_is_left_alone() {
     let mut this = Try::new(PAGE);
     let there = PxPoint::new(AREA.x + 60, AREA.y + 90);
     this.desk.state().pointer = there;
+    this.run(5);
+    this.scroll(100);
     this.run(20);
-    assert_eq!(this.desk.state().pointer, there);
+    this.desk.state().window = 7;
+    this.roll(true);
+    assert_eq!(this.desk.state().pointer, AREA.middle());
 }
 
 #[test]
-fn it_starts_in_the_middle_when_the_pointer_was_only_on_a_button() {
+fn what_people_saw_last_is_there_even_if_it_still_moved() {
     let mut this = Try::new(PAGE);
-    let now = this.now;
-    this.capture = ScrollCapture::new(AREA, now).from_the_middle();
-    this.desk.state().pointer = PxPoint::new(AREA.x + 60, AREA.y + 40);
-    this.run(400);
-    assert_eq!(this.desk.state().pointer, AREA.middle());
+    this.run(5);
+    this.jump(40);
+    this.look();
+    this.check(40 + AREA.h - PAGE.title);
 }
 
 #[test]
-fn it_tries_the_middle_when_the_pointer_is_on_a_toolbar() {
-    let mut this = Try::new(Page { bar: 60, ..PAGE });
-    this.desk.state().pointer = PxPoint::new(AREA.x + 60, AREA.y + 40);
-    assert_eq!(this.run(400), Some(End::Bottom));
-    assert_eq!(this.desk.state().pointer, AREA.middle());
+fn people_can_scroll_before_the_first_view_stands_still() {
+    let mut this = Try::new(PAGE);
+    this.look();
+    for _ in 0..4 {
+        this.jump(30);
+        this.look();
+    }
+    this.run(5);
+    this.check(120 + AREA.h - PAGE.title);
+}
+
+#[test]
+fn it_only_says_so_when_people_stay_lost() {
+    let mut this = Try::new(PAGE);
+    this.run(5);
+    this.jump(600);
+    this.look();
+    this.look();
+    assert_eq!(this.capture.mode(), Mode::ByHand);
+    this.jump(-560);
+    this.run(5);
+    assert_eq!(this.capture.mode(), Mode::ByHand);
+    this.check(40 + AREA.h - PAGE.title);
+}
+
+#[test]
+fn it_never_ends_by_itself_where_only_people_have_scrolled() {
+    let mut this = Try::new(PAGE);
+    this.run(5);
+    for _ in 0..20 {
+        this.scroll(100);
+        this.run(20);
+    }
+    assert_eq!(this.capture.height(), PAGE.length + PAGE.title);
+    // The wheel does nothing here, and only people know whether that is because this is the end.
+    this.roll(true);
+    assert_eq!(this.run(300), None);
+    assert_eq!(this.capture.mode(), Mode::Stuck);
+    this.scroll(-60);
+    this.run(20);
+    assert_eq!(this.capture.mode(), Mode::ByHand);
     this.check(PAGE.length);
+}
+
+#[test]
+fn people_scroll_at_any_speed_and_nothing_else_does() {
+    for rows in [3, 25, 60, 130, 160] {
+        let mut this = Try::new(PAGE);
+        this.run(5);
+        while this.desk.state().at < this.desk.page.end() {
+            this.jump(rows);
+            this.look();
+        }
+        this.run(5);
+        assert_eq!(this.capture.mode(), Mode::ByHand, "{rows}");
+        let state = this.desk.state();
+        assert!(state.turns.is_empty());
+        assert_eq!(state.pointer, PxPoint::new(AREA.right(), AREA.bottom()));
+        drop(state);
+        this.check(PAGE.length);
+    }
+}
+
+#[test]
+fn a_short_step_before_a_long_one_is_the_link() {
+    let mut this = Try::new(PAGE);
+    this.run(5);
+    this.jump(40);
+    this.look();
+    this.jump(150);
+    this.run(5);
+    assert_eq!(this.capture.mode(), Mode::ByHand);
+    this.check(190 + AREA.h - PAGE.title);
+}
+
+#[test]
+fn it_looks_closely_only_while_something_moves() {
+    let mut this = Try::new(PAGE);
+    this.look();
+    assert_eq!(this.capture.pause(), LOOK_AGAIN);
+    this.run(6);
+    assert_eq!(this.capture.pause(), LOOK_IDLY);
+    this.jump(20);
+    this.look();
+    assert_eq!(this.capture.pause(), LOOK_CLOSELY);
+    // Back up, where nothing is new, it is no different once that stands still.
+    this.run(5);
+    this.jump(-20);
+    this.run(5);
+    assert_eq!(this.capture.pause(), LOOK_IDLY);
+    // They reach for the scroll bar.
+    this.desk.state().pointer.x -= 3;
+    this.look();
+    assert_eq!(this.capture.pause(), LOOK_AGAIN);
 }
 
 #[test]
 fn people_scroll_where_the_wheel_does_nothing() {
-    let mut this = Try::new(Page { notch: 0, ..PAGE });
+    let mut this = Try::rolling(Page { notch: 0, ..PAGE });
     assert_eq!(this.run(120), None);
-    assert_eq!(this.capture.mode(), Mode::ByHand);
+    assert_eq!(this.capture.mode(), Mode::Stuck);
     let turns = this.desk.state().turns.len();
     for _ in 0..5 {
         this.scroll(70);

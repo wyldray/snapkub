@@ -550,18 +550,20 @@ fn main() {
     for (tail, dark) in [("", false), ("-dark", true)] {
         shot(&studio, dir, &format!("menu{tail}"), &menu, dark, 144, rest);
         for (name, mode, is_asking) in [
+            ("start", Mode::ByHand, false),
             ("rolling", Mode::Rolling, false),
+            ("stuck", Mode::Stuck, false),
             ("paused", Mode::Paused, false),
             ("by-hand", Mode::ByHand, false),
             ("behind", Mode::Behind, false),
             ("ask", Mode::Paused, true),
         ] {
-            let name = format!("long-{name}{tail}");
             let panel = LongPanel {
                 mode,
-                screens: 4,
+                screens: if name == "start" { 1 } else { 4 },
                 is_asking,
             };
+            let name = format!("long-{name}{tail}");
             shot(&studio, dir, &name, &panel, dark, 144, rest);
         }
         shot(

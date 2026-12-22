@@ -711,7 +711,6 @@ impl App {
             area,
             screen: touched.fold(PxRect::default(), |all, s| all.union(s.place)),
             scale: home.map_or(Scale::ONE, |s| s.scale),
-            is_pointed: !session.overlay.is_on_bar(),
         };
         drop(session);
         match LongWindow::open(self.kit(), part) {

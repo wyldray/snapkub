@@ -488,10 +488,19 @@ pub mod long {
     pub const ROLLING: &str = "กำลังเลื่อนให้";
     pub const PAUSED: &str = "หยุดรออยู่";
     pub const COME_BACK: &str = "ย้ายเมาส์เข้ามาในกรอบเพื่อไปต่อ";
-    pub const BY_HAND: &str = "เลื่อนหน้าจอเองได้เลย";
+    pub const BY_HAND: &str = "เลื่อนลงช้า ๆ ได้เลย";
+    /// Before anything has been added.
+    pub const FOLLOWS: &str = "แอปต่อภาพให้ตามที่เลื่อน";
     pub const END_BY_HAND: &str = "ครบแล้วกดเสร็จ";
     pub const BEHIND: &str = "หาจุดต่อภาพไม่เจอ";
-    pub const GO_BACK: &str = "เลื่อนกลับขึ้นช้า ๆ";
+    pub const GO_BACK: &str = "เลื่อนกลับช้า ๆ ไปตรงที่แคปค้างไว้";
+    pub const STUCK: &str = "แอปเลื่อนต่อไม่ได้";
+    pub const GO_ON: &str = "เลื่อนเองต่อ หรือกดเสร็จ";
+    /// Leaves the scrolling to the app, and takes it back.
+    pub const ROLL: &str = "ให้แอปเลื่อนจนสุด";
+    pub const ROLL_TIP: &str = "แอปเลื่อนลงให้จนสุดหน้าแล้วเก็บภาพเลย";
+    pub const TAKE_OVER: &str = "หยุดเลื่อน";
+    pub const TAKE_OVER_TIP: &str = "แอปหยุดเลื่อน แล้วคุณเลื่อนต่อเอง";
     pub const DONE: &str = "เสร็จ";
     pub const DONE_TIP: &str = "เอาเท่าที่ได้ตอนนี้ (Enter)";
     pub const CANCEL: &str = "ยกเลิก";
@@ -550,7 +559,7 @@ pub mod overlay {
     pub const LONG_TITLE: &str =
         "แคปแบบเลื่อน เลือกส่วนที่เลื่อนได้ ภาพเริ่มจากที่เห็นอยู่ กด Enter เอาทั้งจอ กด Tab แคปปกติ กด Esc ยกเลิก";
     pub const DRAG: &str = "ลากเลือก หรือคลิกเอาทั้งหน้าต่าง";
-    pub const DRAG_LONG: &str = "ลากคลุมหรือคลิกส่วนที่เลื่อนได้ แอปจะเลื่อนให้";
+    pub const DRAG_LONG: &str = "ลากคลุมหรือคลิกส่วนที่จะเลื่อน";
     pub const ENTER: &str = "Enter";
     pub const WHOLE: &str = "ทั้งจอ";
     pub const TAB: &str = "Tab";

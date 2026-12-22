@@ -229,11 +229,17 @@ mod tests {
             assert_eq!(Some((place.x, place.y)), corner, "{area:?}");
             assert_eq!(place.intersect(area), None);
         }
-        for pointer in [
+        let spots = [
             free.middle(),
             PxPoint::new(960, 1000),
             PxPoint::new(960, 20),
-        ] {
+        ];
+        let long = Scale::ONE.size_px(ui::long_panel::SIZE);
+        for (size, pointer) in spots
+            .map(|p| (size, p))
+            .into_iter()
+            .chain(spots.map(|p| (long, p)))
+        {
             let place = beside_place(free, size, free, pointer).unwrap();
             assert!(!place.contains(pointer) && !place.contains(free.middle()));
             assert_eq!(place.intersect(free), Some(place));

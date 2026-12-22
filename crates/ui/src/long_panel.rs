@@ -17,6 +17,8 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LongCommand {
+    /// Whether the app is to scroll by itself.
+    Roll(bool),
     Done,
     Cancel,
     /// The answer to the question whether what has been taken may go.
@@ -32,11 +34,12 @@ pub struct LongPanel {
     pub is_asking: bool,
 }
 
-pub const SIZE: DipSize = DipSize { w: 468.0, h: 76.0 };
+pub const SIZE: DipSize = DipSize { w: 606.0, h: 76.0 };
 const PAD: f32 = 16.0;
 const CHIP: f32 = 44.0;
 const BUTTON: f32 = 44.0;
 const WIDE: f32 = 76.0;
+const WIDEST: f32 = 132.0;
 const GAP: f32 = 6.0;
 const TEXT_LEFT: f32 = PAD + CHIP + 14.0;
 
@@ -56,15 +59,26 @@ impl LongPanel {
             Mode::Paused => words::PAUSED,
             Mode::ByHand => words::BY_HAND,
             Mode::Behind => words::BEHIND,
+            Mode::Stuck => words::STUCK,
         }
     }
 
     fn label(&self, command: LongCommand) -> &'static str {
         match command {
+            LongCommand::Roll(true) => words::ROLL,
+            LongCommand::Roll(false) => words::TAKE_OVER,
             LongCommand::Done if self.is_asking => words::KEEP,
             LongCommand::Done => words::DONE,
             LongCommand::Cancel => words::CANCEL,
             LongCommand::Discard => words::DISCARD,
+        }
+    }
+
+    fn style(command: LongCommand) -> Type {
+        match command {
+            LongCommand::Roll(_) => Type::medium(15.0),
+            LongCommand::Done => Type::medium(17.0),
+            LongCommand::Cancel | LongCommand::Discard => Type::regular(17.0),
         }
     }
 
@@ -76,7 +90,9 @@ impl LongPanel {
         }
         match self.mode {
             Mode::Rolling => so_far.into(),
+            Mode::ByHand if self.screens <= 1 => words::FOLLOWS.into(),
             Mode::ByHand => format!("{so_far} {}", words::END_BY_HAND).into(),
+            Mode::Stuck => words::GO_ON.into(),
             Mode::Paused => words::COME_BACK.into(),
             Mode::Behind => words::GO_BACK.into(),
         }
@@ -101,10 +117,23 @@ impl View for LongPanel {
             ];
         }
         let (done, cancel) = (first, last);
-        vec![
+        let mut all = vec![
             Control::main(LongCommand::Done, done).tip(words::DONE_TIP),
             Control::plain(LongCommand::Cancel, cancel).tip(words::CANCEL_TIP),
-        ]
+        ];
+        // Only people know the way back to where the picture ends.
+        if self.mode != Mode::Behind {
+            let on = !self.mode.is_by_itself();
+            let place = DipRect::new(done.x - GAP - WIDEST, top, WIDEST, BUTTON);
+            let tip = if on {
+                words::ROLL_TIP
+            } else {
+                words::TAKE_OVER_TIP
+            };
+            // It comes last, so that the others keep their numbers while a click is on its way.
+            all.push(Control::plain(LongCommand::Roll(on), place).tip(tip));
+        }
+        all
     }
 
     fn can_drag(&self, _: DipPoint) -> bool {
@@ -136,10 +165,12 @@ impl View for LongPanel {
     }
 
     fn paint_control(&self, c: &Control<LongCommand>, _: bool, p: &Painter, theme: &Theme) {
-        let (style, ink) = match c.command {
-            LongCommand::Done => (Type::medium(17.0), WHITE),
-            LongCommand::Cancel | LongCommand::Discard => (Type::regular(17.0), theme.ink),
-        };
+        let is_main = c.command == LongCommand::Done;
+        let ink = if is_main { WHITE } else { theme.ink };
+        if matches!(c.command, LongCommand::Roll(_)) {
+            p.outline(c.place.inset(0.75), c.radius - 0.75, 1.5, ink);
+        }
+        let style = Self::style(c.command);
         p.text(self.label(c.command), c.place, style, Align::Centre, ink);
     }
 
@@ -152,6 +183,8 @@ impl View for LongPanel {
         match c.command {
             LongCommand::Done => said.key(keys::ENTER),
             LongCommand::Cancel => said.key(keys::ESC),
+            LongCommand::Roll(true) => said.hint(words::ROLL_TIP),
+            LongCommand::Roll(false) => said.hint(words::TAKE_OVER_TIP),
             LongCommand::Discard => said,
         }
     }
@@ -162,7 +195,9 @@ impl View for LongPanel {
             _ if self.is_asking => self.state().to_owned(),
             Mode::Rolling => self.state().to_owned(),
             Mode::ByHand => format!("{} {}", self.state(), words::END_BY_HAND),
-            Mode::Paused | Mode::Behind => format!("{} {}", self.state(), self.detail()),
+            Mode::Paused | Mode::Behind | Mode::Stuck => {
+                format!("{} {}", self.state(), self.detail())
+            }
         };
         vec![say]
     }
@@ -173,7 +208,13 @@ mod tests {
     use super::*;
     use crate::{heard::assert_named, painter::Studio};
 
-    const MODES: [Mode; 4] = [Mode::Rolling, Mode::Paused, Mode::ByHand, Mode::Behind];
+    const MODES: [Mode; 5] = [
+        Mode::ByHand,
+        Mode::Behind,
+        Mode::Rolling,
+        Mode::Paused,
+        Mode::Stuck,
+    ];
 
     fn all(screens: i32) -> Vec<LongPanel> {
         let with = |is_asking| {
@@ -202,16 +243,35 @@ mod tests {
     #[test]
     fn the_words_end_before_the_buttons() {
         let studio = Studio::new().unwrap();
-        for panel in all(150) {
+        for panel in all(150).into_iter().chain(all(1)) {
             let state = studio.measure(panel.state(), Type::medium(18.0));
             let detail = studio.measure(&panel.detail(), Type::regular(14.0));
-            let room = panel.controls()[0].place.x - 8.0 - TEXT_LEFT;
+            let controls = panel.controls();
+            let first = controls.iter().map(|c| c.place.x).fold(SIZE.w, f32::min);
+            let room = first - 8.0 - TEXT_LEFT;
             assert!(state.max(detail) <= room, "{panel:?}: {state} {detail}");
             for c in panel.controls() {
-                let label = studio.measure(panel.label(c.command), Type::medium(17.0));
+                let label = studio.measure(panel.label(c.command), LongPanel::style(c.command));
                 assert!(label + 12.0 <= c.place.w, "{:?}: {label}", c.command);
             }
         }
+    }
+
+    #[test]
+    fn people_can_always_choose_who_scrolls_where_that_makes_sense() {
+        let offer = |mode| {
+            let panel = LongPanel {
+                mode,
+                screens: 2,
+                is_asking: false,
+            };
+            panel.controls().iter().find_map(|c| match c.command {
+                LongCommand::Roll(on) => Some(on),
+                _ => None,
+            })
+        };
+        let offers = [Some(true), None, Some(false), Some(false), Some(true)];
+        assert_eq!(MODES.map(offer), offers);
     }
 
     #[test]

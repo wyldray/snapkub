@@ -358,7 +358,7 @@ impl Overlay {
     }
 
     /// The pointer is on the bar, so it says nothing about what people mean on the screen.
-    pub fn is_on_bar(&self) -> bool {
+    fn is_on_bar(&self) -> bool {
         self.bar_under_pointer().is_some()
     }
 

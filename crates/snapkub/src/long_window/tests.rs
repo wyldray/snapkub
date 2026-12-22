@@ -33,6 +33,12 @@ fn pixel(x: i32, y: i32) -> u32 {
     0xFF00_0000 | (y as u32 * 1009 + x as u32 / 4).wrapping_mul(0x9E37_79B1) >> 8
 }
 
+impl Page {
+    fn go_to(&self, top: i32) {
+        self.at.lock().unwrap().0 = top;
+    }
+}
+
 impl ScreenSource for Page {
     fn screens(&self) -> Result<Vec<Screen>, PortError> {
         Desk.screens()
@@ -90,7 +96,6 @@ impl Rig {
             area: AREA,
             screen: PxRect::new(0, 0, 1024, 768),
             scale: Scale::ONE,
-            is_pointed: true,
         };
         let window = LongWindow::open(kit, part).unwrap();
         let panel = stage.standing_at(window.panel.place()).unwrap();
@@ -100,6 +105,21 @@ impl Rig {
             panel,
             _host: host,
             _stage: stage,
+        }
+    }
+
+    /// Clicks the button that says who scrolls.
+    fn switch(&mut self) {
+        let place = self.window.panel.place();
+        self.panel.click(PxPoint::new(place.w - 230, place.h / 2));
+        let time = double_click_time() + Duration::from_millis(30);
+        assert_eq!(self.run(time), None);
+    }
+
+    fn roll_past_what_is_quickly_taken(&mut self) {
+        self.switch();
+        while self.window.panel.view.screens <= QUICKLY_TAKEN {
+            assert_eq!(self.run(Duration::from_millis(50)), None);
         }
     }
 
@@ -132,17 +152,71 @@ impl Rig {
 }
 
 #[test]
-fn a_page_is_taken_whole_without_a_hand_on_the_mouse() {
+fn it_scrolls_to_the_end_by_itself_on_request() {
     let mut rig = Rig::new();
     let place = rig.window.panel.place();
     assert_eq!(place.intersect(AREA), None);
+    rig.switch();
+    assert!(rig.window.capture.mode().is_by_itself());
     assert_eq!(rig.run(Duration::from_secs(20)), Some(Ended::Done));
     rig.check(LENGTH..=LENGTH);
 }
 
 #[test]
+fn it_follows_people_who_scroll() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.run(Duration::from_millis(300)), None);
+    assert_eq!(rig.window.capture.height(), AREA.h);
+    let mut at = 0;
+    while at < LENGTH - AREA.h {
+        at = (at + AREA.h / 2).min(LENGTH - AREA.h);
+        rig.page.go_to(at);
+        assert_eq!(rig.run(Duration::from_millis(100)), None);
+    }
+    // It leaves the end to them, and says how far it is.
+    assert_eq!(rig.run(Duration::from_millis(600)), None);
+    let view = rig.window.panel.view;
+    assert_eq!(view.mode, Mode::ByHand);
+    assert_eq!(view.screens, long_panel::screens(LENGTH, AREA.h));
+    rig.panel.key(ENTER);
+    assert_eq!(rig.run(Duration::from_secs(1)), Some(Ended::Done));
+    rig.check(LENGTH..=LENGTH);
+}
+
+#[test]
+fn people_can_take_the_scrolling_back() {
+    let mut rig = Rig::new();
+    rig.switch();
+    rig.run(Duration::from_millis(300));
+    rig.switch();
+    assert_eq!(rig.window.capture.mode(), Mode::ByHand);
+    rig.run(Duration::from_millis(600));
+    let so_far = rig.window.capture.height();
+    assert!(so_far < LENGTH);
+    rig.run(Duration::from_millis(600));
+    assert_eq!(rig.window.capture.height(), so_far);
+}
+
+#[test]
+fn a_second_click_neither_stops_it_nor_reaches_the_page() {
+    let mut rig = Rig::new();
+    rig.page.put_pointer(PxPoint::new(5, 5));
+    let place = rig.window.panel.place();
+    let button = PxPoint::new(place.w - 230, place.h / 2);
+    rig.panel.click(button);
+    assert_eq!(rig.run(Duration::from_millis(60)), None);
+    assert_eq!(rig.window.panel.view.mode, Mode::Rolling);
+    assert_eq!(rig.page.pointer(), PxPoint::new(5, 5));
+    rig.panel.click(button);
+    assert_eq!(rig.run(double_click_time()), None);
+    assert!(rig.window.capture.mode().is_by_itself());
+    assert_eq!(rig.page.pointer(), AREA.middle());
+}
+
+#[test]
 fn enter_ends_it_with_what_is_there() {
     let mut rig = Rig::new();
+    rig.switch();
     assert_eq!(rig.run(Duration::from_millis(700)), None);
     rig.panel.key(ENTER);
     assert_eq!(rig.run(Duration::from_secs(1)), Some(Ended::Done));
@@ -159,9 +233,7 @@ fn esc_gives_it_up() {
 #[test]
 fn what_took_a_while_is_not_thrown_away_without_a_question() {
     let mut rig = Rig::new();
-    while rig.window.panel.view.screens <= QUICKLY_TAKEN {
-        assert_eq!(rig.run(Duration::from_millis(50)), None);
-    }
+    rig.roll_past_what_is_quickly_taken();
     rig.panel.key(ESC);
     assert_eq!(rig.run(Duration::from_millis(300)), None);
     assert!(rig.window.panel.view.is_asking);
@@ -182,9 +254,7 @@ fn what_took_a_while_is_not_thrown_away_without_a_question() {
 #[test]
 fn people_can_throw_it_away_once_they_were_asked() {
     let mut rig = Rig::new();
-    while rig.window.panel.view.screens <= QUICKLY_TAKEN {
-        assert_eq!(rig.run(Duration::from_millis(50)), None);
-    }
+    rig.roll_past_what_is_quickly_taken();
     rig.panel.key(ESC);
     assert_eq!(rig.run(Duration::from_millis(50)), None);
     let place = rig.window.panel.place();

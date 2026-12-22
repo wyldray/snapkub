@@ -1,8 +1,8 @@
 //! Scrolls through something and takes all of it as one picture.
 //!
-//! It looks at the screen many times a second. Once nothing moves any more, it joins what is new to the
-//! picture and turns the wheel again. Where turning the wheel does nothing, people scroll themselves, and
-//! it goes on joining.
+//! It looks at the screen many times a second. People scroll as they like, and it joins what is new to the
+//! picture. On request it scrolls to the end by itself: once nothing moves any more, it turns the wheel
+//! again. Where that does nothing, it is up to people again.
 
 use std::{
     mem,
@@ -11,7 +11,7 @@ use std::{
 
 use domain::{
     geometry::{PxPoint, PxRect},
-    long_picture::{Frame, LongPicture, Step},
+    long_picture::{Frame, Link, LongPicture, Step},
     picture::Picture,
 };
 
@@ -19,6 +19,8 @@ use crate::ports::{PortError, ScreenSource, WHEEL_NOTCH, Wheel};
 
 /// From one look to the next.
 const LOOK_AGAIN: Duration = Duration::from_millis(40);
+/// The same while people scroll. Dragging a scroll bar moves a long page by a whole view in no time.
+const LOOK_CLOSELY: Duration = Duration::from_millis(15);
 /// The same while nothing moves and nothing is expected to.
 const LOOK_IDLY: Duration = Duration::from_millis(100);
 /// Nothing that people scroll has come to rest earlier than this, and pictures in it take a moment to
@@ -39,19 +41,31 @@ const LEAST_TURN: i32 = 30;
 const MOST_TURN: i32 = 10 * WHEEL_NOTCH;
 /// When turning it this far changes nothing, this is the end.
 const FRUITLESS: i32 = 2 * WHEEL_NOTCH;
+/// A hand that rests on the mouse moves the pointer no further than this. Whoever moves it further may be
+/// scrolling with it.
+const AT_REST: i32 = 8;
 /// Where else to try the wheel, as shares of the area. People may have the pointer on something that does
 /// not scroll, such as a toolbar, or a window of ours may lie there.
 const SPOTS: [(f32, f32); 3] = [(0.5, 0.5), (0.5, 0.75), (0.75, 0.5)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    Rolling,
-    /// The pointer is somewhere else, such as on its way to a button.
-    Paused,
-    /// The wheel does nothing here, so people have to scroll.
+    /// People scroll.
     ByHand,
     /// They scrolled so far that what is there does not join what was there.
     Behind,
+    /// It scrolls by itself.
+    Rolling,
+    /// It would, but the pointer is somewhere else, such as on its way to a button.
+    Paused,
+    /// It was to scroll by itself and could not, so people have to go on.
+    Stuck,
+}
+
+impl Mode {
+    pub fn is_by_itself(self) -> bool {
+        matches!(self, Self::Rolling | Self::Paused)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +93,19 @@ pub struct ScrollCapture {
     mode: Mode,
     /// What the look before this one said.
     seen: Option<Step>,
+    /// The one before that said the same.
+    is_still: bool,
+    /// Since when nothing joins the picture.
+    lost: Option<Instant>,
+    /// Something new that has not moved far enough yet to be worth joining.
+    near: Option<(Frame, Link)>,
+    /// Where the pointer was at the last look, and whether it was there before.
+    pointer: PxPoint,
+    is_resting: bool,
+    /// Where the pointer was when people scrolled last, and the window there.
+    spot: Option<(PxPoint, usize)>,
+    /// So many rows the last view was above the end of the picture.
+    above: i32,
     /// What the screen looked like then.
     print: u64,
     /// In how many steps, one after the other, something went on playing.
@@ -86,6 +113,8 @@ pub struct ScrollCapture {
     turned: Turned,
     /// How far the wheel turned last, and when.
     turn: i32,
+    /// Where the pointer was then.
+    turned_at: PxPoint,
     since: Instant,
     /// The most rows that went by for one unit of the wheel.
     rate: f32,
@@ -93,27 +122,35 @@ pub struct ScrollCapture {
     limit: i32,
     /// How far it has turned since anything moved.
     fruitless: i32,
+    /// The wheel has moved something.
     has_moved: bool,
     /// How many of the spots were tried.
     tried: usize,
     /// The window that the wheel turned in first. Nothing else is for scrolling.
     window: Option<usize>,
-    /// The pointer is where people want it to scroll, and not only where a button was.
-    is_pointed: bool,
 }
 
 impl ScrollCapture {
+    /// Follows people who scroll, until `roll` says otherwise.
     pub fn new(area: PxRect, now: Instant) -> Self {
         Self {
             area,
             first: None,
             long: None,
-            mode: Mode::Rolling,
+            mode: Mode::ByHand,
             seen: None,
+            is_still: false,
+            lost: None,
+            near: None,
+            pointer: PxPoint::default(),
+            is_resting: false,
+            spot: None,
+            above: 0,
             print: 0,
             restless: 0,
             turned: Turned::Answered,
             turn: WHEEL_NOTCH,
+            turned_at: PxPoint::default(),
             since: now,
             rate: 0.0,
             limit: MOST_TURN,
@@ -121,15 +158,23 @@ impl ScrollCapture {
             has_moved: false,
             tried: 0,
             window: None,
-            is_pointed: true,
         }
     }
 
-    /// The pointer says nothing about what to scroll, so it starts in the middle.
-    pub fn from_the_middle(self) -> Self {
-        Self {
-            is_pointed: false,
-            ..self
+    /// Scrolls to the end by itself from now on, or leaves that to people again.
+    pub fn roll(&mut self, on: bool, now: Instant, wheel: &dyn Wheel) {
+        if on == self.mode.is_by_itself() {
+            return;
+        }
+        self.mode = match (on, self.seen) {
+            (false, _) => Mode::ByHand,
+            // What is there does not join the picture. Only people know the way back.
+            (true, Some(Step::Lost)) => Mode::Behind,
+            (true, _) => Mode::Rolling,
+        };
+        // Before the first view stands still there is nothing to go on from.
+        if self.mode == Mode::Rolling && self.long.is_some() {
+            self.start(now, wheel);
         }
     }
 
@@ -143,8 +188,14 @@ impl ScrollCapture {
 
     /// How long to wait for the next look.
     pub fn pause(&self) -> Duration {
-        let is_idle = self.mode != Mode::Rolling && self.seen == Some(Step::Same);
-        if is_idle { LOOK_IDLY } else { LOOK_AGAIN }
+        match self.mode {
+            _ if self.long.is_none() => LOOK_AGAIN,
+            Mode::Paused if self.seen == Some(Step::Same) => LOOK_IDLY,
+            Mode::ByHand | Mode::Stuck if !self.is_still => LOOK_CLOSELY,
+            // Whoever drags a scroll bar moves the pointer first. The wheel and the keys do not go as far.
+            Mode::ByHand | Mode::Stuck if self.is_resting => LOOK_IDLY,
+            _ => LOOK_AGAIN,
+        }
     }
 
     /// How high the picture is by now.
@@ -154,7 +205,8 @@ impl ScrollCapture {
     }
 
     /// Nothing, if it ended before anything was there to take.
-    pub fn finish(self) -> Option<Result<Picture, PortError>> {
+    pub fn finish(mut self) -> Option<Result<Picture, PortError>> {
+        self.join_near();
         match (self.long, self.first) {
             (Some(long), _) => Some(long.finish().map_err(PortError::from)),
             (None, first) => first.map(|frame| Ok(frame.picture().clone())),
@@ -173,15 +225,24 @@ impl ScrollCapture {
             self.begin(frame, now, wheel);
             return Ok(None);
         };
-        let step = long.look(&frame);
-        let is_still = self.seen.replace(step) == Some(step);
-        let is_calm = mem::replace(&mut self.print, frame.print()) == frame.print();
-        let end = match self.mode {
-            Mode::Rolling | Mode::Paused => self.roll(frame, step, is_still && is_calm, now, wheel),
-            Mode::ByHand | Mode::Behind => {
-                self.follow(frame, step, is_still);
-                None
+        let print = frame.print();
+        let is_calm = mem::replace(&mut self.print, print) == print;
+        let (step, link) = match self.seen {
+            // Comparing takes far longer than looking, and nothing has changed.
+            Some(step) if is_calm => (step, None),
+            _ => {
+                let link = long.link(&frame);
+                (link.step(), Some(link))
             }
+        };
+        self.is_still = self.seen.replace(step) == Some(step);
+        let pointer = wheel.pointer();
+        self.is_resting = mem::replace(&mut self.pointer, pointer) == pointer;
+        let end = if self.mode.is_by_itself() {
+            self.go_on(frame, step, self.is_still && is_calm, now, wheel)
+        } else {
+            self.follow(frame, step, link, now, wheel);
+            None
         };
         let is_full = self.long.as_ref().is_some_and(LongPicture::is_full);
         Ok(if is_full { Some(End::Full) } else { end })
@@ -189,16 +250,47 @@ impl ScrollCapture {
 
     /// The window under the area may still be taking on the look of an active one.
     fn begin(&mut self, frame: Frame, now: Instant, wheel: &dyn Wheel) {
-        let before = self.first.replace(frame);
-        let has_waited = now.saturating_duration_since(self.since) >= SLOW;
-        let Some(frame) = self.first.take_if(|frame| {
-            has_waited || before.is_some_and(|b| b.picture().argb() == frame.picture().argb())
-        }) else {
+        let Some(before) = self.first.take() else {
+            self.first = Some(frame);
             return;
         };
-        self.long = Some(LongPicture::new(frame));
-        // People who clicked on a window did so on the part that they mean.
-        if !self.is_pointed || !self.is_well_inside(wheel.pointer()) {
+        let is_still = before.picture().argb() == frame.picture().argb();
+        let before = LongPicture::new(before);
+        // People who scroll already want what was there before.
+        if !is_still && matches!(before.look(&frame), Step::Down(_)) {
+            self.long = Some(before);
+        } else if is_still || now.saturating_duration_since(self.since) >= SLOW {
+            self.long = Some(LongPicture::new(frame));
+        } else {
+            self.first = Some(frame);
+            return;
+        }
+        if self.mode == Mode::Rolling {
+            self.start(now, wheel);
+        }
+    }
+
+    /// Begins to scroll by itself, wherever people have scrolled to.
+    fn start(&mut self, now: Instant, wheel: &dyn Wheel) {
+        self.join_near();
+        self.above = match self.seen {
+            Some(Step::Up(by)) => by,
+            _ => 0,
+        };
+        self.turned = Turned::Answered;
+        self.restless = 0;
+        self.limit = MOST_TURN;
+        self.fruitless = 0;
+        self.has_moved = false;
+        self.tried = 0;
+        self.window = None;
+        // The pointer is on a button now. What people scrolled is where it was before.
+        let is_there = self.spot.is_some_and(|(spot, window)| {
+            wheel.put_pointer(spot);
+            // Something else may have come over it since.
+            wheel.window_under() == window
+        });
+        if !is_there {
             self.try_elsewhere(wheel);
         }
         self.turn_on(now, wheel);
@@ -227,7 +319,7 @@ impl ScrollCapture {
         self.area.grow(-edge).contains(at)
     }
 
-    fn roll(
+    fn go_on(
         &mut self,
         frame: Frame,
         step: Step,
@@ -252,21 +344,38 @@ impl ScrollCapture {
             self.restless.saturating_add(1)
         };
         let turned = mem::replace(&mut self.turned, Turned::Answered);
+        // People may scroll at the same time. What they do says nothing about the wheel.
+        let has_worked = turned != Turned::Answered && is_near(wheel.pointer(), self.turned_at);
+        let before = self.above;
+        self.above = match step {
+            Step::Up(by) => by,
+            Step::Lost => before,
+            Step::Same | Step::Down(_) => 0,
+        };
+        // They had gone back up, and it comes down again to where the picture ends.
+        let is_coming = turned == Turned::Down && self.above < before;
         match step {
-            Step::Up(_) if turned == Turned::Back(1) => return Some(End::Bottom),
+            Step::Same | Step::Up(_) if is_coming => self.has_moved |= has_worked,
+            Step::Up(by) if turned == Turned::Back(1) && by > before => return Some(End::Bottom),
             // Pages get shorter at their end, when what said that more was coming goes away.
             Step::Same | Step::Up(_) if turned == Turned::Down => {
-                self.fruitless += self.turn;
+                self.fruitless += match step {
+                    Step::Same => self.turn,
+                    // Once may have been people.
+                    _ => self.turn.min(FRUITLESS / 2),
+                };
                 if self.fruitless >= FRUITLESS {
                     if self.has_moved {
                         return Some(End::Bottom);
                     }
                     if self.try_elsewhere(wheel) {
                         self.fruitless = 0;
+                        // What did not scroll says nothing about where to go on.
+                        self.window = None;
                         self.turn_on(now, wheel);
                         return None;
                     }
-                    self.mode = Mode::ByHand;
+                    self.mode = Mode::Stuck;
                     return None;
                 }
             }
@@ -294,12 +403,12 @@ impl ScrollCapture {
                 return None;
             }
             Step::Down(by) => {
-                if turned == Turned::Down {
+                if turned == Turned::Down && has_worked {
                     self.rate = self.rate.max(by as f32 / self.turn as f32);
                     self.limit = (self.limit * 3 / 2).min(MOST_TURN);
                 }
                 self.fruitless = 0;
-                self.has_moved = true;
+                self.has_moved |= has_worked;
             }
             Step::Same | Step::Up(_) => {}
         }
@@ -326,6 +435,7 @@ impl ScrollCapture {
         let has_turned = is_there && wheel.turn(by);
         if has_turned {
             self.window = Some(window);
+            self.turned_at = wheel.pointer();
         }
         has_turned
     }
@@ -351,29 +461,82 @@ impl ScrollCapture {
     }
 
     /// People scroll, and this only looks.
-    fn follow(&mut self, frame: Frame, step: Step, is_still: bool) {
+    fn follow(
+        &mut self,
+        frame: Frame,
+        mut step: Step,
+        mut link: Option<Link>,
+        now: Instant,
+        wheel: &dyn Wheel,
+    ) {
         let quarter = self.view() / 4;
+        // They scroll fast. What was there a moment ago may be what holds it together.
+        let has_near = step == Step::Lost && self.join_near();
+        let is_well_inside = self.is_well_inside(self.pointer);
         let Some(long) = &mut self.long else {
             return;
         };
-        let is_far = matches!(step, Step::Down(by) if by >= quarter);
-        match step {
-            Step::Down(_) if is_far || is_still => {
-                long.add(frame);
-                // The next look starts from here.
-                self.seen = None;
-            }
-            Step::Same => {
-                long.add(frame);
-            }
-            _ => {}
+        if has_near {
+            let found = long.link(&frame);
+            step = found.step();
+            link = Some(found);
+            self.seen = Some(step);
         }
         if step != Step::Lost {
-            self.mode = Mode::ByHand;
-        } else if is_still {
-            self.mode = Mode::Behind;
+            self.lost = None;
+        }
+        match step {
+            Step::Down(by) => {
+                let link = link.unwrap_or_else(|| long.link(&frame));
+                if is_well_inside {
+                    self.spot = Some((self.pointer, wheel.window_under()));
+                }
+                if by >= quarter || self.is_still {
+                    long.join(frame, link);
+                    self.near = None;
+                    // The next look starts from here.
+                    self.seen = None;
+                } else {
+                    self.near = Some((frame, link));
+                }
+                self.mode = Mode::ByHand;
+            }
+            Step::Same => {
+                // Without a link this is the very view that is there already.
+                if let Some(link) = link {
+                    long.join(frame, link);
+                }
+                self.near = None;
+                if self.mode == Mode::Behind {
+                    self.mode = Mode::ByHand;
+                }
+            }
+            Step::Up(_) => {
+                self.near = None;
+                self.mode = Mode::ByHand;
+            }
+            Step::Lost => {
+                // On their way past they need not hear about it.
+                let since = *self.lost.get_or_insert(now);
+                if now.saturating_duration_since(since) >= SOONEST {
+                    self.mode = Mode::Behind;
+                }
+            }
         }
     }
+
+    /// Says whether there was anything to join.
+    fn join_near(&mut self) -> bool {
+        let (Some(long), Some((frame, link))) = (&mut self.long, self.near.take()) else {
+            return false;
+        };
+        long.join(frame, link);
+        true
+    }
+}
+
+fn is_near(a: PxPoint, b: PxPoint) -> bool {
+    (a.x - b.x).abs() <= AT_REST && (a.y - b.y).abs() <= AT_REST
 }
 
 #[cfg(test)]

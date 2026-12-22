@@ -276,6 +276,7 @@ fn take(folder: &Path) {
     let mut panel = Panel::open(view, kit, stand).unwrap();
     let start = Instant::now();
     let mut capture = ScrollCapture::new(AREA, start);
+    capture.roll(true, start, &Mouse);
     let mut ended = None;
     let (mut looks, mut longest) = (0, Duration::ZERO);
     let mut at = start;

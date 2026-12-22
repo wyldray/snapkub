@@ -86,22 +86,33 @@ impl LongPicture {
         (self.foot - self.title).max(1)
     }
 
+    /// How this view follows from the last one, for `join`. Changes nothing.
+    pub fn link(&self, now: &Frame) -> Link {
+        Link(now.since(&self.last, self.title..self.foot))
+    }
+
     /// What `add` would say. Changes nothing.
     pub fn look(&self, now: &Frame) -> Step {
-        step(&now.since(&self.last, self.title..self.foot))
+        self.link(now).step()
     }
 
     /// Goes on with what people see now.
     pub fn add(&mut self, now: Frame) -> Step {
-        let found = now.since(&self.last, self.title..self.foot);
-        let step = step(&found);
-        match found {
+        let link = self.link(&now);
+        let step = link.step();
+        self.join(now, link);
+        step
+    }
+
+    /// The same as `add` without comparing again. The link must be the one between the last view and
+    /// this one.
+    pub fn join(&mut self, now: Frame, link: Link) {
+        match link.0 {
             // It may show more than before, such as a picture that has come in since.
             Found::Same => self.last = now,
             Found::Moved(shift) if shift.by > 0 => self.go_down(now, &shift),
             Found::Moved(_) | Found::Nothing => {}
         }
-        step
     }
 
     fn go_down(&mut self, now: Frame, shift: &Shift) {
@@ -154,12 +165,17 @@ impl LongPicture {
     }
 }
 
-fn step(found: &Found) -> Step {
-    match found {
-        Found::Same => Step::Same,
-        Found::Moved(shift) if shift.by > 0 => Step::Down(shift.by),
-        Found::Moved(shift) => Step::Up(-shift.by),
-        Found::Nothing => Step::Lost,
+/// How a view follows from the one before it. Finding out takes long, so it is worth keeping.
+pub struct Link(Found);
+
+impl Link {
+    pub fn step(&self) -> Step {
+        match &self.0 {
+            Found::Same => Step::Same,
+            Found::Moved(shift) if shift.by > 0 => Step::Down(shift.by),
+            Found::Moved(shift) => Step::Up(-shift.by),
+            Found::Nothing => Step::Lost,
+        }
     }
 }
 
