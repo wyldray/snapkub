@@ -26,7 +26,7 @@ use crate::{
 
 /// When the app is gone, the file still has to be finished.
 const LIMITS: Limits = Limits {
-    memory: 1024 * 1024 * 1024,
+    memory: Some(1024 * 1024 * 1024),
     work: None,
     ends_with_us: false,
 };

@@ -2,9 +2,8 @@
 //! settings of the keyboard. Windows looks at it all the time, so a change holds at once.
 
 use application::ports::{PortError, SnippingToolSwitch};
-use windows::Win32::System::Registry::RRF_RT_REG_DWORD;
 
-use crate::registry;
+use crate::registry::{self, Root};
 
 const KEYBOARD: &str = r"Control Panel\Keyboard";
 const NAME: &str = "PrintScreenKeyForSnippingEnabled";
@@ -24,7 +23,7 @@ impl PrintScreenSwitch {
 impl SnippingToolSwitch for PrintScreenSwitch {
     /// Windows writes the value only when people move the switch, and until then it is on.
     fn is_on(&self) -> bool {
-        registry::read(&self.keyboard, NAME, RRF_RT_REG_DWORD, 4).is_none_or(|v| v.data != [0; 4])
+        registry::read_number(Root::Person, &self.keyboard, NAME) != Some(0)
     }
 
     fn set(&self, on: bool) -> Result<(), PortError> {

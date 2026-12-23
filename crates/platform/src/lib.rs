@@ -33,6 +33,7 @@ pub mod snipping_tool;
 #[cfg(feature = "stage")]
 pub mod stage;
 pub mod tray;
+pub mod web;
 pub mod wheel;
 pub mod window;
 pub mod windows_finder;

@@ -54,3 +54,22 @@ opt-level = 2
 
 [profile.dev.package.domain]
 opt-level = 2
+
+# Tests pack and unpack whole pictures.
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.simd-adler32]
+opt-level = 2
+
+[profile.dev.package.crc32fast]
+opt-level = 2

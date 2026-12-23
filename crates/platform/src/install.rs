@@ -472,7 +472,7 @@ pub fn start(program: &Path) -> Result<(), PortError> {
 }
 
 /// Whether this process has more rights than people's other programs.
-fn is_raised() -> bool {
+pub(crate) fn is_raised() -> bool {
     let (mut token, mut raised, mut written) = (HANDLE::default(), TOKEN_ELEVATION::default(), 0);
     let size = size_of_val(&raised) as u32;
     // SAFETY: the new handle has no other owner, and the answer has room for what is asked for.
@@ -1243,7 +1243,7 @@ fn identity_of_path(path: &Path) -> Option<Identity> {
 // ---------------------------------------------------------------------------------------------
 // Windows' own folders and shortcuts
 
-fn known_folder(id: &GUID) -> Result<PathBuf, PortError> {
+pub(crate) fn known_folder(id: &GUID) -> Result<PathBuf, PortError> {
     // SAFETY: Windows allocates the path, and it is freed once after it has been copied.
     unsafe {
         let path = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).step("find a folder")?;
@@ -1331,7 +1331,7 @@ mod tests {
     use std::{collections::BTreeMap, process::Child};
 
     use windows::Win32::System::Registry::{
-        HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, RRF_RT_REG_DWORD, RegDeleteTreeW,
+        HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, RegDeleteTreeW,
     };
 
     use super::*;
@@ -1467,8 +1467,7 @@ mod tests {
     }
 
     fn number(places: &Places, name: &str) -> Option<u32> {
-        let stored = registry::read(&places.uninstall_key, name, RRF_RT_REG_DWORD, 4)?;
-        Some(u32::from_le_bytes(stored.data.try_into().unwrap()))
+        registry::read_number(registry::Root::Person, &places.uninstall_key, name)
     }
 
     fn run_value(places: &Places) -> Option<String> {

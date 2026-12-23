@@ -6,7 +6,7 @@
 use std::fmt;
 
 use crate::{
-    geometry::{DipSize, PxSize},
+    geometry::{DipSize, PxRect, PxSize, Scale},
     long_picture::{MOST_PIXELS, MOST_ROWS},
 };
 
@@ -252,6 +252,60 @@ pub fn view(device: Device, room: DipSize, narrowest: f32) -> View {
     }
 }
 
+/// What the browser's window has around the page, in design units.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Frame {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Frame {
+    pub fn between(window: PxRect, page: PxRect, scale: Scale) -> Self {
+        let side = |px: i32| scale.dip(px.max(0));
+        Self {
+            left: side(page.x - window.x),
+            top: side(page.y - window.y),
+            right: side(window.right() - page.right()),
+            bottom: side(window.bottom() - page.bottom()),
+        }
+    }
+
+    /// How much of a window is not the page.
+    pub fn size(self) -> DipSize {
+        DipSize {
+            w: self.left + self.right,
+            h: self.top + self.bottom,
+        }
+    }
+
+    /// The window for a page of this size. The page is in the middle of `room`, and the window begins at the
+    /// top of it.
+    pub fn around(self, page: DipSize, room: PxRect, scale: Scale) -> PxRect {
+        let page = scale.size_px(page);
+        let [left, top] = [self.left, self.top].map(|side| scale.px(side));
+        let [right, bottom] = [self.right, self.bottom].map(|side| scale.px(side));
+        PxRect::new(
+            room.middle().x - page.w / 2 - left,
+            room.y,
+            left + page.w + right,
+            top + page.h + bottom,
+        )
+    }
+
+    /// Where the page is in this window.
+    pub fn inside(self, window: PxRect, scale: Scale) -> PxRect {
+        let frame = self.size();
+        PxRect::new(
+            window.x + scale.px(self.left),
+            window.y + scale.px(self.top),
+            (window.w - scale.px(frame.w)).max(0),
+            (window.h - scale.px(frame.h)).max(0),
+        )
+    }
+}
+
 // The capture
 
 /// How many dots make a unit of the page in a capture, whatever the device has, so that all of them are as
@@ -262,7 +316,7 @@ const HIGHEST_STRIP: i32 = 4000;
 /// Nor larger, so that little of a page is in memory at once.
 const LARGEST_STRIP: i32 = 16_000_000;
 /// A page that is wider than its device shows that something sticks out. This much of it is enough.
-const WIDEST: i32 = 3;
+const WIDEST: i32 = 4;
 
 /// How a whole page is captured, from the top to the bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -484,6 +538,36 @@ mod tests {
     }
 
     #[test]
+    fn the_window_goes_around_the_page() {
+        // It has a title and edges that nobody sees.
+        let scale = Scale::from_dpi(144);
+        let (window, now) = (
+            PxRect::new(100, 50, 624, 1356),
+            PxRect::new(112, 95, 600, 1299),
+        );
+        let frame = Frame::between(window, now, scale);
+        assert_eq!(frame.size(), DipSize { w: 16.0, h: 38.0 });
+        assert_eq!(frame.inside(window, scale), now);
+        let (page, room) = (
+            DipSize { w: 820.0, h: 600.0 },
+            PxRect::new(1920, 10, 2000, 1000),
+        );
+        let place = frame.around(page, room, scale);
+        assert_eq!(place, PxRect::new(2920 - 615 - 12, 10, 1254, 957));
+        assert_eq!(frame.inside(place, scale).size(), scale.size_px(page));
+        // On another monitor everything is smaller.
+        let place = frame.around(page, room, Scale::from_dpi(96));
+        assert_eq!(place.size(), PxSize::new(836, 638));
+        // Whatever the browser says, there is a window.
+        let odd = Frame::between(now, window, scale);
+        assert_eq!(odd, Frame::default());
+        assert_eq!(
+            frame.inside(PxRect::new(0, 0, 5, 5), scale).size(),
+            PxSize::new(0, 0)
+        );
+    }
+
+    #[test]
     fn a_page_is_captured_whole_and_sharp_as_long_as_that_is_possible() {
         let phone = course(Device::Phone, (390.0, 6000.4));
         assert_eq!(phone.page, PxSize::new(390, 6001));
@@ -497,7 +581,7 @@ mod tests {
         let endless = course(Device::Phone, (390.0, 90_000.0));
         assert_eq!((endless.page.h, endless.is_cut), (30_000, true));
         let wide = course(Device::Desktop, (9_000.0, 90_000.0));
-        assert_eq!(wide.page.w, 4320);
+        assert_eq!(wide.page.w, 5760);
         assert!(wide.is_cut && wide.picture().area().unwrap() <= MOST_PIXELS);
     }
 

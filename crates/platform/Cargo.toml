@@ -63,5 +63,11 @@ name = "recording"
 harness = false
 required-features = ["stage"]
 
+# Opens the real browser on a desktop that nobody sees, and starts itself there.
+[[test]]
+name = "web"
+harness = false
+required-features = ["stage"]
+
 [lints]
 workspace = true

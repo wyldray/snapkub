@@ -50,7 +50,7 @@ const MOST_MEMORY: usize = 1024 * 1024 * 1024;
 const MOST_WORK: Duration = Duration::from_secs(120);
 /// Nobody wants the text any more when the app is gone.
 const LIMITS: Limits = Limits {
-    memory: MOST_MEMORY,
+    memory: Some(MOST_MEMORY),
     work: Some(MOST_WORK),
     ends_with_us: true,
 };

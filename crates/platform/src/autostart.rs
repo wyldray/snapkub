@@ -8,7 +8,7 @@ use windows::Win32::System::Registry::RRF_RT_REG_BINARY;
 
 use crate::{
     error::from_io,
-    registry::{self, LONGEST_COMMAND, Stored},
+    registry::{self, LONGEST_COMMAND, Root, Stored},
 };
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -54,7 +54,7 @@ impl RunKey {
 
     /// People switched it off outside the app. Windows marks that with an odd first byte.
     fn is_held_back(&self) -> bool {
-        registry::read(&self.approved, NAME, RRF_RT_REG_BINARY, 64)
+        registry::read(Root::Person, &self.approved, NAME, RRF_RT_REG_BINARY, 64)
             .and_then(|v| v.data.first().copied())
             .is_some_and(|state| state & 1 == 1)
     }

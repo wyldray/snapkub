@@ -1,0 +1,616 @@
+//! Steers the browser: one thread asks it for one thing after the other, and hears in between what people
+//! want next.
+//!
+//! What the browser says about a page can be anything, because the page has a say in it. It is only ever
+//! compared, or bounded before it is used, and none of it is written down anywhere.
+
+use std::{
+    collections::VecDeque,
+    io::Write,
+    sync::mpsc::{Receiver, RecvTimeoutError},
+    time::{Duration, Instant},
+};
+
+use domain::{
+    geometry::DipSize,
+    web::{Address, Device, Trouble, View, course},
+};
+use serde_json::{Value, json};
+
+use super::{
+    News, Shot,
+    stitch::{Mismatch, stitched},
+    wire::Message,
+};
+
+/// Until the browser answers at all. The first start of a new profile takes the longest.
+const START: Duration = Duration::from_secs(30);
+/// For what takes no time at all.
+const SOON: Duration = Duration::from_secs(10);
+/// Until a page answers. Browsers wait much longer, but people do not.
+const PAGE: Duration = Duration::from_secs(30);
+/// A capture does not wait longer than this for a page that is still loading.
+const LOADING: Duration = Duration::from_secs(8);
+/// For looking through the page once. The script itself ends long before.
+const WALK: Duration = Duration::from_secs(12);
+/// One strip. A large one takes two seconds on a slow computer.
+const STRIP: Duration = Duration::from_secs(30);
+const RETRY: Duration = Duration::from_millis(50);
+
+/// What the window shows as long as there is no page.
+const NOTHING: &str =
+    "data:text/html,<title>SnapKub</title><meta name=color-scheme content='light dark'>";
+
+/// Where people are on the page.
+const POSITION: &str = "globalThis.isOver = false; [scrollX, scrollY]";
+
+/// Scrolls through the page once, because many pages load their pictures only when somebody comes near them,
+/// waits a little for those, and ends at the top.
+const WALK_THROUGH: &str = "(async () => {
+const rest = ms => new Promise(done => setTimeout(done, ms));
+const to = y => globalThis.isOver || scrollTo({ left: 0, top: y, behavior: 'instant' });
+const page = document.scrollingElement || document.documentElement;
+const end = performance.now() + 2500;
+for (let y = 0; y < Math.min(page.scrollHeight, 30000) && performance.now() < end; y += innerHeight) {
+to(y); await rest(60); }
+to(0);
+const late = [...document.images].filter(image => !image.complete).slice(0, 500);
+const come = late.map(image => new Promise(done => {
+image.addEventListener('load', done, { once: true });
+image.addEventListener('error', done, { once: true }); }));
+await Promise.race([Promise.all([...come, document.fonts.ready]), rest(3000)]);
+await rest(150); })()";
+
+/// What the thread hears.
+pub(super) enum Heard {
+    Message(Message),
+    Order(Order),
+    /// The browser says no more.
+    Gone,
+}
+
+/// What people want.
+pub(super) enum Order {
+    Show(Device, View),
+    Go(Address),
+    Reload,
+    Capture(Vec<Device>),
+    /// Stops the capture or the way to a page.
+    Cancel,
+    Close,
+}
+
+/// Why something was not done.
+#[derive(Debug, PartialEq, Eq)]
+enum Stop {
+    /// The browser is gone, or has to go.
+    Over,
+    Cancelled,
+    Late,
+    Refused,
+}
+
+impl From<Mismatch> for Stop {
+    fn from(_: Mismatch) -> Self {
+        Self::Refused
+    }
+}
+
+/// A place on a page, and the world of ours there that knows it.
+#[derive(Clone, Copy)]
+struct Place {
+    world: u64,
+    left: f64,
+    top: f64,
+}
+
+pub(super) struct Driver<W, T> {
+    to: W,
+    heard: Receiver<Heard>,
+    tell: T,
+    last: u64,
+    /// The page that we steer, as the browser calls it.
+    session: Option<String>,
+    waiting: VecDeque<Order>,
+    /// People want the window closed.
+    is_unwanted: bool,
+    /// Something is going on that people can stop.
+    can_stop: bool,
+    is_loaded: bool,
+    shown: Option<(Device, View)>,
+    /// What the page takes itself to be on. That takes several calls, and mostly stays the same.
+    posing_as: Option<Device>,
+    /// The number that browsers of this version tell pages.
+    version: String,
+}
+
+impl<W: Write, T: FnMut(News)> Driver<W, T> {
+    /// `tell` hears the news.
+    pub fn new(to: W, heard: Receiver<Heard>, tell: T) -> Self {
+        Self {
+            to,
+            heard,
+            tell,
+            last: 0,
+            session: None,
+            waiting: VecDeque::new(),
+            is_unwanted: false,
+            can_stop: false,
+            is_loaded: true,
+            shown: None,
+            posing_as: None,
+            version: String::new(),
+        }
+    }
+
+    /// Follows orders until people close the window or want it closed. `false` when the browser never
+    /// became ready.
+    pub fn run(&mut self, process: u32) -> bool {
+        if self.connect().is_err() {
+            return self.is_unwanted;
+        }
+        (self.tell)(News::Ready { process });
+        while let Ok(order) = self.next_order() {
+            if self.follow(order) == Err(Stop::Over) {
+                break;
+            }
+        }
+        true
+    }
+
+    /// Asks the browser to end, as if people had closed all of its windows. It ends sooner when the pipe that
+    /// it listens to is gone as well.
+    pub fn close(mut self) {
+        self.session = None;
+        let _ = self.send("Browser.close", &json!({}));
+    }
+
+    fn next_order(&mut self) -> Result<Order, Stop> {
+        loop {
+            if let Some(order) = self.waiting.pop_front() {
+                return Ok(order);
+            }
+            self.hear(None)?;
+        }
+    }
+
+    fn follow(&mut self, order: Order) -> Result<(), Stop> {
+        match order {
+            Order::Show(device, view) => {
+                self.shown = Some((device, view));
+                only_if_over(self.show(device, view))
+            }
+            Order::Go(address) => self.go(address),
+            Order::Reload => {
+                self.is_loaded = false;
+                only_if_over(self.call("Page.reload", json!({}), SOON).map(drop))
+            }
+            Order::Capture(devices) => self.capture(&devices),
+            Order::Cancel => Ok(()),
+            Order::Close => Err(Stop::Over),
+        }
+    }
+
+    // The conversation
+
+    fn send(&mut self, method: &str, what: &Value) -> Result<u64, Stop> {
+        self.last += 1;
+        let mut message = json!({ "id": self.last, "method": method, "params": what });
+        if let (Some(session), Some(parts)) = (&self.session, message.as_object_mut()) {
+            parts.insert("sessionId".to_owned(), json!(session));
+        }
+        let mut text = message.to_string().into_bytes();
+        text.push(0);
+        let sent = self.to.write_all(&text).and_then(|()| self.to.flush());
+        sent.map(|()| self.last).map_err(|_| Stop::Over)
+    }
+
+    /// Asks for something and waits for the answer.
+    fn call(&mut self, method: &str, what: Value, patience: Duration) -> Result<Message, Stop> {
+        let id = self.send(method, &what)?;
+        let end = Instant::now() + patience;
+        loop {
+            // An answer to an earlier question comes too late.
+            if let Some(answer) = self.hear(Some(end))?.filter(|m| m.id == Some(id)) {
+                return if answer.is_refusal() {
+                    Err(Stop::Refused)
+                } else {
+                    Ok(answer)
+                };
+            }
+        }
+    }
+
+    /// Whatever comes next, until `end`. Only answers are handed on.
+    fn hear(&mut self, end: Option<Instant>) -> Result<Option<Message>, Stop> {
+        let heard = match end {
+            None => self.heard.recv().map_err(|_| Stop::Over)?,
+            Some(end) => {
+                let left = end.saturating_duration_since(Instant::now());
+                self.heard.recv_timeout(left).map_err(|e| match e {
+                    RecvTimeoutError::Timeout => Stop::Late,
+                    RecvTimeoutError::Disconnected => Stop::Over,
+                })?
+            }
+        };
+        match heard {
+            Heard::Gone => Err(Stop::Over),
+            Heard::Order(Order::Close) => {
+                self.is_unwanted = true;
+                Err(Stop::Over)
+            }
+            Heard::Order(Order::Cancel) => {
+                let before = self.waiting.len();
+                let is_long = |order: &Order| matches!(order, Order::Go(_) | Order::Capture(_));
+                self.waiting.retain(|order| !is_long(order));
+                if self.can_stop {
+                    return Err(Stop::Cancelled);
+                }
+                // It had not even begun.
+                if self.waiting.len() < before {
+                    (self.tell)(News::Cancelled);
+                }
+                Ok(None)
+            }
+            Heard::Order(order) => {
+                self.waiting.push_back(order);
+                Ok(None)
+            }
+            Heard::Message(message) if message.id.is_some() => Ok(Some(message)),
+            Heard::Message(message) => self.note(&message).map(|()| None),
+        }
+    }
+
+    fn note(&mut self, message: &Message) -> Result<(), Stop> {
+        match message.event.as_deref() {
+            Some("Page.loadEventFired") if message.session == self.session => {
+                self.is_loaded = true;
+                Ok(())
+            }
+            // People have closed the window. The browser may well stay without one.
+            Some("Target.detachedFromTarget")
+                if self.session.is_some() && message.word(&["sessionId"]) == self.session =>
+            {
+                Err(Stop::Over)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn wait(&mut self, time: Duration) -> Result<(), Stop> {
+        let end = Instant::now() + time;
+        loop {
+            match self.hear(Some(end)) {
+                Ok(_) => {}
+                Err(Stop::Late) => return Ok(()),
+                Err(stop) => return Err(stop),
+            }
+        }
+    }
+
+    // The page
+
+    fn connect(&mut self) -> Result<(), Stop> {
+        let end = Instant::now() + START;
+        let answer = self.call("Browser.getVersion", json!({}), START)?;
+        self.version = answer
+            .word(&["product"])
+            .map_or_else(String::new, |p| major(&p));
+        let target = loop {
+            let answer = self.call("Target.getTargets", json!({}), SOON)?;
+            if let Some(target) = answer.value(&["targetInfos"]).as_ref().and_then(first_page) {
+                break target;
+            }
+            if Instant::now() > end {
+                return Err(Stop::Late);
+            }
+            self.wait(RETRY)?;
+        };
+        let what = json!({ "targetId": target, "flatten": true });
+        let answer = self.call("Target.attachToTarget", what, SOON)?;
+        self.session = Some(answer.word(&["sessionId"]).ok_or(Stop::Refused)?);
+        self.call("Page.enable", json!({}), SOON)?;
+        // They would take their width from the page.
+        let what = json!({ "hidden": true });
+        only_if_over(
+            self.call("Emulation.setScrollbarsHidden", what, SOON)
+                .map(drop),
+        )
+    }
+
+    /// Lays the page out as on this device.
+    fn show(&mut self, device: Device, view: View) -> Result<(), Stop> {
+        let (screen, is_wide) = (view.screen, view.screen.w > view.screen.h);
+        let what = json!({
+            "width": screen.w,
+            "height": screen.h,
+            "screenWidth": screen.w,
+            "screenHeight": screen.h,
+            "deviceScaleFactor": device.density(),
+            "mobile": device.has_touch(),
+            "scale": view.zoom,
+            "screenOrientation": {
+                "type": if is_wide { "landscapePrimary" } else { "portraitPrimary" },
+                "angle": 0,
+            },
+        });
+        self.call("Emulation.setDeviceMetricsOverride", what, SOON)?;
+        if self.posing_as != Some(device) {
+            self.pose_as(device)?;
+            self.posing_as = Some(device);
+        }
+        Ok(())
+    }
+
+    fn pose_as(&mut self, device: Device) -> Result<(), Stop> {
+        let has_touch = device.has_touch();
+        let fingers = if has_touch { 5 } else { 1 };
+        let what = json!({ "enabled": has_touch, "maxTouchPoints": fingers });
+        self.call("Emulation.setTouchEmulationEnabled", what, SOON)?;
+        let kind = if has_touch { "mobile" } else { "desktop" };
+        let what = json!({ "enabled": has_touch, "configuration": kind });
+        self.call("Emulation.setEmitTouchEventsForMouse", what, SOON)?;
+        let what = agent(device, &self.version);
+        self.call("Emulation.setUserAgentOverride", what, SOON)?;
+        Ok(())
+    }
+
+    fn go(&mut self, address: Address) -> Result<(), Stop> {
+        self.can_stop = true;
+        let mut reached = self.reach(&address);
+        // Older pages have no safe connection, and only we wanted one.
+        if reached == Ok(Some(Trouble::NoAnswer))
+            && let Some(address) = address.without_safety()
+        {
+            reached = self.reach(&address);
+        }
+        self.can_stop = false;
+        let news = match reached {
+            Ok(None) => News::Opened,
+            Ok(Some(trouble)) => News::Failed(trouble),
+            Err(Stop::Over) => return Err(Stop::Over),
+            Err(Stop::Cancelled) => News::Cancelled,
+            Err(Stop::Late) => News::Failed(Trouble::NoAnswer),
+            Err(Stop::Refused) => News::Failed(Trouble::NoPage),
+        };
+        if news != News::Opened {
+            // The browser has words of its own for this, and they are hard to understand.
+            only_if_over(self.call("Page.stopLoading", json!({}), SOON).map(drop))?;
+            let nothing = json!({ "url": NOTHING });
+            only_if_over(self.call("Page.navigate", nothing, SOON).map(drop))?;
+        }
+        (self.tell)(news);
+        Ok(())
+    }
+
+    fn reach(&mut self, address: &Address) -> Result<Option<Trouble>, Stop> {
+        self.is_loaded = false;
+        let what = json!({ "url": address.as_str() });
+        let answer = self.call("Page.navigate", what, PAGE)?;
+        Ok(answer.word(&["errorText"]).as_deref().and_then(trouble))
+    }
+
+    // The capture
+
+    fn capture(&mut self, devices: &[Device]) -> Result<(), Stop> {
+        let Some((device, view)) = self.shown else {
+            (self.tell)(News::NoCapture(Trouble::NoPicture));
+            return Ok(());
+        };
+        let place = self.place()?;
+        self.can_stop = true;
+        let width = f64::from(view.zoom) * f64::from(device.size().w);
+        let shots = self.shots(devices, place.map(|place| place.world), width);
+        self.can_stop = false;
+        let news = match shots {
+            Ok(shots) => News::Captured(shots),
+            Err(Stop::Over) => return Err(Stop::Over),
+            Err(Stop::Cancelled) => News::Cancelled,
+            Err(Stop::Late | Stop::Refused) => News::NoCapture(Trouble::NoPicture),
+        };
+        only_if_over(self.show(device, view))?;
+        if let Some(place) = place {
+            self.go_back(place)?;
+        }
+        (self.tell)(news);
+        Ok(())
+    }
+
+    /// `width` is how wide the page is in the window, so that people see all of it meanwhile.
+    fn shots(
+        &mut self,
+        devices: &[Device],
+        world: Option<u64>,
+        width: f64,
+    ) -> Result<Vec<Shot>, Stop> {
+        let end = Instant::now() + LOADING;
+        while !self.is_loaded {
+            match self.hear(Some(end)) {
+                Ok(_) => {}
+                // It is captured as far as it is there.
+                Err(Stop::Late) => break,
+                Err(stop) => return Err(stop),
+            }
+        }
+        let mut shots = Vec::with_capacity(devices.len());
+        for (index, device) in devices.iter().enumerate() {
+            (self.tell)(News::Capturing {
+                device: *device,
+                number: index + 1,
+                of: devices.len(),
+            });
+            let zoom = (width / f64::from(device.size().w)).clamp(0.05, 1.0) as f32;
+            shots.push(self.shot(*device, world, zoom)?);
+        }
+        Ok(shots)
+    }
+
+    fn shot(&mut self, device: Device, world: Option<u64>, zoom: f32) -> Result<Shot, Stop> {
+        let view = View {
+            zoom,
+            screen: device.size(),
+            room: DipSize::default(),
+        };
+        self.show(device, view)?;
+        if let Some(world) = world {
+            let what = json!({
+                "expression": WALK_THROUGH,
+                "contextId": world,
+                "awaitPromise": true,
+            });
+            match self.call("Runtime.evaluate", what, WALK) {
+                // Whatever kept the page from being looked through, there is still something to capture.
+                Ok(_) | Err(Stop::Late | Stop::Refused) => {}
+                Err(stop) => return Err(stop),
+            }
+        }
+        self.picture(device)
+    }
+
+    /// Where people are on the page. Nothing if the page does not say.
+    fn place(&mut self) -> Result<Option<Place>, Stop> {
+        let found = self.own_world().and_then(|world| {
+            let what = json!({
+                "expression": POSITION,
+                "contextId": world,
+                "returnByValue": true,
+            });
+            let answer = self.call("Runtime.evaluate", what, SOON)?;
+            let from = answer.value(&["result", "value"]);
+            let at = |i: usize| {
+                let at = from.as_ref().and_then(|from| from.get(i)?.as_f64());
+                at.filter(|at| at.is_finite()).unwrap_or(0.0)
+            };
+            Ok(Place {
+                world,
+                left: at(0),
+                top: at(1),
+            })
+        });
+        match found {
+            Ok(place) => Ok(Some(place)),
+            Err(Stop::Over) => Err(Stop::Over),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn go_back(&mut self, place: Place) -> Result<(), Stop> {
+        let Place { world, left, top } = place;
+        let what = json!({
+            "expression": format!(
+                "globalThis.isOver = true; scrollTo({{ left: {left}, top: {top}, behavior: 'instant' }})"
+            ),
+            "contextId": world,
+        });
+        only_if_over(self.call("Runtime.evaluate", what, SOON).map(drop))
+    }
+
+    /// A place for our scripts where nothing of the page can change what they do.
+    fn own_world(&mut self) -> Result<u64, Stop> {
+        let answer = self.call("Page.getFrameTree", json!({}), SOON)?;
+        let frame = answer.word(&["frameTree", "frame", "id"]);
+        let what = json!({ "frameId": frame.ok_or(Stop::Refused)?, "worldName": "SnapKub" });
+        let answer = self.call("Page.createIsolatedWorld", what, SOON)?;
+        let world = answer.value(&["executionContextId"]);
+        world.and_then(|id| id.as_u64()).ok_or(Stop::Refused)
+    }
+
+    fn picture(&mut self, device: Device) -> Result<Shot, Stop> {
+        let answer = self.call("Page.getLayoutMetrics", json!({}), SOON)?;
+        let side = |name| answer.number(&["cssContentSize", name]).unwrap_or(0.0);
+        let course = course(device, (side("width"), side("height")));
+        let scale = f64::from(course.density) / f64::from(device.density());
+        let strips = course.strips().map(|(from, height)| {
+            let what = json!({
+                "format": "png",
+                "captureBeyondViewport": true,
+                "optimizeForSpeed": true,
+                "clip": { "x": 0, "y": from, "width": course.page.w, "height": height, "scale": scale },
+            });
+            let answer = self.call("Page.captureScreenshot", what, STRIP)?;
+            let png = answer.bytes("data").ok_or(Stop::Refused)?;
+            Ok::<_, Stop>((height * course.density, png))
+        });
+        Ok(Shot {
+            device,
+            png: stitched(course.picture(), strips)?,
+            size: course.picture(),
+            dpi: course.dpi(),
+            is_cut: course.is_cut,
+        })
+    }
+}
+
+/// Most of what goes wrong is no reason to give the window up.
+fn only_if_over(result: Result<(), Stop>) -> Result<(), Stop> {
+    match result {
+        Err(Stop::Over) => result,
+        _ => Ok(()),
+    }
+}
+
+/// The first page that has a window.
+fn first_page(targets: &Value) -> Option<String> {
+    let mut targets = targets.as_array()?.iter();
+    let page = targets.find(|target| target["type"] == "page")?;
+    page["targetId"].as_str().map(str::to_owned)
+}
+
+/// The first number in something like `Edg/159.0.4402.72`.
+fn major(product: &str) -> String {
+    let version = product.split('/').nth(1).unwrap_or_default();
+    version
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(6)
+        .collect()
+}
+
+/// How the browser introduces itself to pages. On a desktop it is what it is.
+fn agent(device: Device, version: &str) -> Value {
+    let name = match device {
+        Device::Desktop => return json!({ "userAgent": "" }),
+        Device::Phone => "Mobile ",
+        Device::Tablet => "",
+    };
+    json!({
+        "userAgent": format!(
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) \
+             Chrome/{version}.0.0.0 {name}Safari/537.36"
+        ),
+        "platform": "Linux armv81",
+        "userAgentMetadata": {
+            "platform": "Android",
+            "platformVersion": "10",
+            "architecture": "",
+            "model": "K",
+            "mobile": device == Device::Phone,
+            "brands": [
+                { "brand": "Chromium", "version": version },
+                { "brand": "Google Chrome", "version": version },
+            ],
+        },
+    })
+}
+
+/// What the browser's name of an error means to people. Nothing if there is something to see, such as a
+/// warning that people can answer in the window itself.
+fn trouble(error: &str) -> Option<Trouble> {
+    let error = error.strip_prefix("net::ERR_").unwrap_or(error);
+    let is = |starts: &[&str]| starts.iter().any(|start| error.starts_with(start));
+    if is(&["CERT_", "HTTP_RESPONSE_CODE_FAILURE"]) {
+        None
+    } else if is(&["NAME_", "DNS_"]) {
+        Some(Trouble::NoSuchName)
+    } else if is(&["INTERNET_DISCONNECTED", "NETWORK_", "PROXY_"]) {
+        Some(Trouble::Offline)
+    } else if is(&["ABORTED", "UNKNOWN_URL", "UNSAFE_", "INVALID_", "BLOCKED_"]) {
+        Some(Trouble::NoPage)
+    } else {
+        Some(Trouble::NoAnswer)
+    }
+}
+
+#[cfg(test)]
+#[path = "driver_tests.rs"]
+mod tests;
