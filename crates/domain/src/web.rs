@@ -40,6 +40,27 @@ impl Device {
     }
 }
 
+/// Why people do not get what they wanted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// The browser that comes with Windows is not there.
+    NoBrowser,
+    /// Whoever looks after this computer does not let other programs steer the browser.
+    Forbidden,
+    /// The app runs with more rights than people have, and the browser refuses to.
+    TooManyRights,
+    Offline,
+    /// Nobody knows a computer by this name.
+    NoSuchName,
+    /// The computer is there, but no web page.
+    NoAnswer,
+    /// The address leads to a file to keep, or to nothing at all.
+    NoPage,
+    /// The page is there, but no picture of it could be made.
+    NoPicture,
+    Other,
+}
+
 // The address
 
 /// Longer ones do not work everywhere, and nobody types them.
