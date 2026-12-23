@@ -16,4 +16,5 @@ pub mod selection;
 pub mod settings;
 pub mod stack;
 pub mod typing;
+pub mod web;
 pub mod zoom;
