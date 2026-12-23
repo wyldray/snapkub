@@ -159,13 +159,24 @@ impl Address {
     }
 }
 
-/// Whether others can listen to what goes to the page at this address and back.
+/// Whether others can listen to what goes to the page at this address and back. Only what is known to be safe
+/// counts as that.
 pub fn is_unsafe(address: &str) -> bool {
-    let Some(("http", rest)) = address.split_once("://") else {
-        return false;
-    };
-    // What does not look like an address is not one of this computer.
-    !host_of(rest).is_some_and(is_here)
+    // A page that another one made. It is as safe as that one.
+    let address = ["blob:", "filesystem:"]
+        .into_iter()
+        .find_map(|made| address.strip_prefix(made))
+        .unwrap_or(address);
+    let (scheme, rest) = address.split_once(':').unwrap_or_default();
+    match scheme {
+        // Nothing, or pages that the browser makes itself.
+        "" | "https" | "about" | "data" | "edge" | "chrome" | "chrome-error" => false,
+        "http" => {
+            let host = rest.strip_prefix("//").and_then(host_of);
+            !host.is_some_and(is_here)
+        }
+        _ => true,
+    }
 }
 
 /// The scheme in front of the first colon, and what comes after it. What follows the name of a computer
@@ -499,6 +510,9 @@ mod tests {
             "http://localhost.a.com/",
             "http://localhost@a.com/",
             "http://a.com#localhost",
+            "blob:http://a.com/1",
+            "filesystem:http://a.com/1",
+            "ftp://a.com/",
             "http://",
         ] {
             assert!(is_unsafe(address), "{address}");
@@ -509,7 +523,9 @@ mod tests {
             "http://app.localhost/",
             "http://127.0.0.1/",
             "http://[::1]:80/",
+            "blob:https://a.com/1",
             "data:text/html,http://a.com",
+            "chrome-error://chromewebdata/",
             "about:blank",
             "",
         ] {

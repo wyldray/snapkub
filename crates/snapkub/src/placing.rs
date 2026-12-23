@@ -7,7 +7,7 @@ use ui::panel::{Keyboard, Panel, Stand, View};
 /// The menu grows out of the tray icon, which sits near this spot of its lower edge.
 const MENU_ANCHOR: (f32, f32) = (0.76, 1.0);
 /// Free space between a window and the edge of the screen.
-const MARGIN: f32 = 12.0;
+pub const MARGIN: f32 = 12.0;
 /// The same for what comes up after a capture.
 const CORNER_ROOM: f32 = 20.0;
 /// Between two things that stand side by side there.
@@ -39,6 +39,15 @@ pub fn at_the_top(size: DipSize) -> Option<Stand> {
         keyboard: Keyboard::Never,
         ..Stand::new(PxPoint::new(x, free.y + scale.px(TOP_ROOM)), scale)
     })
+}
+
+/// Where something of this size stands at the lower edge of a screen, in the middle.
+pub fn at_the_bottom(size: DipSize, (free, scale): (PxRect, Scale)) -> PxPoint {
+    let size = scale.size_px(size);
+    PxPoint::new(
+        (free.middle().x - size.w / 2).max(free.x),
+        (free.bottom() - scale.px(MARGIN) - size.h).max(free.y),
+    )
 }
 
 /// In the middle of the screen people are looking at.

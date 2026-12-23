@@ -19,7 +19,9 @@ mod set_corner;
 mod settings_window;
 mod setup;
 mod texts;
+mod visiting;
 mod wait_window;
+mod web_window;
 
 use std::{
     process::ExitCode,

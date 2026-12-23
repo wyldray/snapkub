@@ -25,7 +25,10 @@ use platform::{
     session_end::Objection,
 };
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
+use windows::Win32::{
+    Foundation::HWND,
+    UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN},
+};
 
 pub use crate::{
     face::{Face, Stage, Touch},
@@ -516,6 +519,33 @@ impl<V: View> Panel<V> {
     pub fn give_way<W: View>(&self, front: &Panel<W>) {
         self.layer.lie_behind(&front.shade);
         self.shade.lie_behind(&self.layer);
+    }
+
+    /// Lies right above `window`, which may be one of another program, and goes along when that one comes
+    /// forward or falls behind.
+    pub fn lie_on(&self, window: HWND) {
+        if !self.shade.is_right_above(window) {
+            self.layer.lie_above(window);
+            self.shade.lie_behind(&self.layer);
+        }
+    }
+
+    /// The lowest window of the panel, for one of another program that has to lie right behind it.
+    pub fn lowest(&self) -> HWND {
+        self.shade.handle()
+    }
+
+    /// Out of sight for a while, or back again without the keyboard.
+    pub fn set_hidden(&mut self, on: bool) {
+        if on == self.down || self.is_closing() {
+            return;
+        }
+        self.go_down(on);
+        if on {
+            self.layer.hide();
+        } else {
+            self.layer.reveal();
+        }
     }
 
     /// Goes down to the taskbar, as a click on its button there does.

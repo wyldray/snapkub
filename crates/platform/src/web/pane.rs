@@ -12,9 +12,10 @@ use windows::{
             WindowsAndMessaging::{
                 CHILDID_SELF, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW,
                 EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EnumChildWindows, EnumWindows,
-                GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-                IsWindowVisible, OBJID_WINDOW, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-                SWP_NOZORDER, SetWindowPos, ShowWindowAsync, WINEVENT_OUTOFCONTEXT,
+                GW_HWNDPREV, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+                GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, OBJID_WINDOW, SW_RESTORE,
+                SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                SetWindowPos, ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WS_VISIBLE,
             },
         },
     },
@@ -44,9 +45,7 @@ impl Pane {
     /// The window of this process that people see.
     pub fn of(process: u32) -> Option<Self> {
         let window = first(None, |window| {
-            // SAFETY: a plain question about a window.
-            let is_visible = unsafe { IsWindowVisible(window).as_bool() };
-            is_visible && class_of(window) == WINDOW && process_of(window).0 == process
+            is_out(window) && class_of(window) == WINDOW && process_of(window).0 == process
         })?;
         WATCHED.set(Some(window));
         NEWS.set(true);
@@ -89,8 +88,8 @@ impl Pane {
 
     /// Whether people can see it, unless something lies over it.
     pub fn is_shown(&self) -> bool {
-        // SAFETY: plain questions. A window that is gone gives `false`.
-        unsafe { IsWindowVisible(self.window).as_bool() && !IsIconic(self.window).as_bool() }
+        // SAFETY: a plain question.
+        is_out(self.window) && !unsafe { IsIconic(self.window).as_bool() }
     }
 
     pub fn is_there(&self) -> bool {
@@ -113,7 +112,7 @@ impl Pane {
     pub fn move_to(&self, place: PxRect) {
         // SAFETY: plain values. It does not wait for the browser, which may be busy.
         unsafe {
-            if IsIconic(self.window).as_bool() {
+            if IsIconic(self.window).as_bool() || IsZoomed(self.window).as_bool() {
                 let _ = ShowWindowAsync(self.window, SW_RESTORE);
             }
             let _ = SetWindowPos(
@@ -128,8 +127,38 @@ impl Pane {
         }
     }
 
-    /// People go on in this window.
+    /// Lies right behind `front`, a window of ours that people work in.
+    pub fn lie_behind(&self, front: HWND) {
+        // SAFETY: plain questions and values. It does not wait for the browser.
+        unsafe {
+            if GetWindow(self.window, GW_HWNDPREV).ok() == Some(front) {
+                return;
+            }
+            let _ = SetWindowPos(
+                self.window,
+                Some(front),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+
+    /// Whether people are working in this window.
+    pub fn is_active(&self) -> bool {
+        focus::is_on(self.window)
+    }
+
+    /// People go on in this window, even if they have minimised it.
     pub fn come_forward(&self) {
+        // SAFETY: a plain question, and a request that does not wait for the browser.
+        unsafe {
+            if IsIconic(self.window).as_bool() {
+                let _ = ShowWindowAsync(self.window, SW_RESTORE);
+            }
+        }
         focus::take(self.window);
     }
 }
@@ -159,6 +188,14 @@ unsafe extern "system" fn changed(
     if is_window && WATCHED.get() == Some(window) {
         NEWS.set(true);
     }
+}
+
+/// The browser has not hidden it. The usual question also says no where nobody could look at any window, as on
+/// the desktops that tests use.
+fn is_out(window: HWND) -> bool {
+    // SAFETY: a plain question. A window that is gone gives 0.
+    let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) };
+    style as u32 & WS_VISIBLE.0 != 0
 }
 
 fn place_of(window: HWND) -> Option<PxRect> {

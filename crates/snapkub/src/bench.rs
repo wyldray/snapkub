@@ -2,8 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use application::pictures::{Pictures, Taken};
-use domain::{document::Choices, geometry::PxRect, picture::Picture};
+use application::pictures::{Page, Pictures, Taken};
+use domain::{
+    document::Choices,
+    geometry::{PxRect, PxSize},
+    picture::Picture,
+};
 use platform::{
     event_loop::Next,
     open::Opener,
@@ -169,29 +173,78 @@ impl Bench {
         self.make_room();
         self.area = Some(cut.area);
         let taken = self.pictures.take(cut.picture.clone(), cut.dpi);
+        let screens = long_panel::screens(cut.picture.size().h, cut.area.h);
+        self.show_card(&cut.picture, screens, taken, cut.card);
+        if let Some(card) = self.card.as_ref().filter(|_| cut.is_seen)
+            && !self.kit.preferences.calm
+        {
+            self.flight = Flight::start(&cut.picture, cut.area, card.landing()).ok();
+        }
+    }
+
+    /// A new picture of a web page. People see it on its card, as any other.
+    pub fn receive_page(&mut self, page: Page, stand: Option<Stand>) {
+        self.make_room();
+        let (size, screen) = (page.size, page.look.device.size());
+        let one_screen = PxSize::new(size.w, size.w * screen.h / screen.w);
+        self.area = Some(PxRect::new(0, 0, one_screen.w, one_screen.h));
+        let taken = self.pictures.take_page(page);
+        let picture = self.pictures.latest().map(|latest| latest.picture());
+        match picture {
+            Some(Ok(picture)) => {
+                let screens = long_panel::screens(size.h, one_screen.h);
+                self.show_card(&picture, screens, taken, stand.map(|stand| (stand, None)));
+            }
+            // It can still be pasted.
+            _ => self.warn_of(taken),
+        }
+    }
+
+    /// How many more pictures the open set can hold, or a new one.
+    pub fn room(&self) -> usize {
+        self.pictures.room()
+    }
+
+    /// The same page on several devices. They are ready to paste at once, and people see them on the board.
+    pub fn receive_pages(&mut self, pages: Vec<Page>) {
+        self.make_room();
+        let is_kept = self.pictures.take_pages(pages).is_ok();
+        // Without the board the bar comes up for the set.
+        let _ = self.set.open_board(&self.pictures);
+        if !is_kept {
+            self.tell(notice::PAGES_NOT_KEPT);
+        }
+    }
+
+    /// Without its card the picture can still be pasted.
+    fn show_card(
+        &mut self,
+        picture: &Picture,
+        screens: i32,
+        taken: Taken,
+        card: Option<(Stand, Option<Picture>)>,
+    ) {
         let contents = Contents {
-            picture: &cut.picture,
-            screens: long_panel::screens(cut.picture.size().h, cut.area.h),
+            picture,
+            screens,
             step: match taken {
                 Taken::Step(n) => Some(n),
                 _ => None,
             },
             copied: self.pictures.copied(),
         };
-        // Without its card the picture can still be pasted.
         let kit = self.kit.clone();
-        self.card = cut.card.and_then(|(stand, behind)| {
+        self.card = card.and_then(|(stand, behind)| {
             CardWindow::open(kit, stand, contents, behind.as_ref()).ok()
         });
+        self.warn_of(taken);
+    }
+
+    fn warn_of(&mut self, taken: Taken) {
         match taken {
             Taken::SetFull => self.warn(notice::SET_FULL),
             Taken::NotKept => self.warn(notice::NOT_KEPT),
             Taken::Alone | Taken::Step(_) => {}
-        }
-        if let Some(card) = self.card.as_ref().filter(|_| cut.is_seen)
-            && !self.kit.preferences.calm
-        {
-            self.flight = Flight::start(&cut.picture, cut.area, card.landing()).ok();
         }
     }
 

@@ -14,9 +14,10 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION},
         UI::WindowsAndMessaging::{
-            HWND_TOPMOST, IsIconic, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
+            GW_HWNDPREV, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST,
+            IsIconic, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity,
+            SetWindowPos, ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
             UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_APPWINDOW,
             WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             WS_MINIMIZEBOX, WS_POPUP,
@@ -130,6 +131,25 @@ impl Layer {
     /// Lies right behind `front`, and no longer above everything if `front` does not either.
     pub fn lie_behind(&self, front: &Self) {
         self.lie_after(front.handle());
+    }
+
+    /// Whether nothing is between `window` and this one, which lies on it.
+    pub fn is_right_above(&self, window: HWND) -> bool {
+        above(window) == Some(self.handle())
+    }
+
+    /// Lies right above `window`, which may be one of another program, and no longer above everything.
+    pub fn lie_above(&self, window: HWND) {
+        let above = above(window).filter(|above| *above != self.handle());
+        match above.filter(|above| !is_on_top(*above)) {
+            Some(above) => self.lie_after(above),
+            // It is the highest of the ordinary windows. Windows does not let a program that nobody works in
+            // go to the top of those, except from above.
+            None => {
+                self.lie_after(HWND_TOPMOST);
+                self.lie_after(HWND_NOTOPMOST);
+            }
+        }
     }
 
     /// Lies above all ordinary windows again.
@@ -253,6 +273,18 @@ impl Layer {
                 code: e.code().0,
             })
     }
+}
+
+/// The window right above this one, seen or not.
+fn above(window: HWND) -> Option<HWND> {
+    // SAFETY: a plain question. A window that is gone gives an error.
+    unsafe { GetWindow(window, GW_HWNDPREV) }.ok()
+}
+
+fn is_on_top(window: HWND) -> bool {
+    // SAFETY: a plain question. A window that is gone gives 0.
+    let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+    style as u32 & WS_EX_TOPMOST.0 != 0
 }
 
 /// For windows that only show something.

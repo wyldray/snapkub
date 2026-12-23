@@ -8,7 +8,7 @@ use std::{
 
 use application::{
     change_settings::{KeyChange, change_hotkey, leave_unused_print_screen, take_print_screen},
-    pictures::{Pictures, Tools},
+    pictures::{Page, Pictures, Tools},
     ports::{
         Autostart, CopyCount, HotkeyRegistrar, PortError, Screen, ScreenSource, SettingsStore,
     },
@@ -39,6 +39,7 @@ use platform::{
     shell,
     snipping_tool::PrintScreenSwitch,
     tray::TrayIcon,
+    web::Browser,
     wheel::Mouse,
     windows_finder::Desktop,
 };
@@ -62,6 +63,7 @@ use crate::{
     record_window::{RecordWindow, Sound, Told, camera},
     settings_window::{Opening, SettingsWindow, Wish},
     wait_window::{WaitWindow, Waited},
+    web_window::{self, WebWindow},
 };
 
 /// After the last window closes: long enough not to slow down a quick second capture.
@@ -115,6 +117,13 @@ pub struct App {
     film_copied: Option<CopyCount>,
     /// People have closed the app, and it goes as soon as their video is there.
     quits_after_film: bool,
+    /// A web page that people try in several sizes.
+    web: Option<WebWindow>,
+    /// Older ones, until their browser has ended.
+    webs_leaving: Vec<WebWindow>,
+    /// Where people went last. Only until the app ends, because it is nobody else's business.
+    web_words: String,
+    browser: Rc<Browser>,
     /// The drawing tools, kept only while a window is open.
     workshop: Rc<Workshop>,
     tidy_at: Option<Instant>,
@@ -188,6 +197,10 @@ impl App {
             sound: Sound::default(),
             film_copied: None,
             quits_after_film: false,
+            web: None,
+            webs_leaving: Vec::new(),
+            web_words: String::new(),
+            browser: Rc::new(Browser::new(host.waker())),
             tidy_at: Some(Instant::now()),
             is_quitting: false,
             tray_next: None,
@@ -248,6 +261,7 @@ impl App {
             .sooner(self.run_capture(now))
             .sooner(self.run_long(now))
             .sooner(self.run_film(now))
+            .sooner(self.run_web(now))
             .sooner(self.run_tray(now))
             .sooner(self.tidy(now));
         if self.is_quitting {
@@ -277,6 +291,9 @@ impl App {
                 self.bench.screens_changed();
                 if let Some(film) = &mut self.film {
                     film.screens_changed();
+                }
+                if let Some(web) = &mut self.web {
+                    web.screens_changed();
                 }
                 // Its card comes up where it can be seen.
                 self.finish_long();
@@ -322,6 +339,9 @@ impl App {
         }
         if let Some(film) = &mut self.film {
             film.set_preferences(now);
+        }
+        if let Some(web) = &mut self.web {
+            web.set_preferences(now);
         }
         self.bench.set_preferences(now);
     }
@@ -414,7 +434,10 @@ impl App {
             MenuCommand::Capture => self.capture(Start::Button),
             MenuCommand::Long => self.capture(Start::LongButton),
             MenuCommand::Video => self.capture(Start::VideoButton),
-            MenuCommand::Web => {}
+            MenuCommand::Web => {
+                self.open_web();
+                self.menu = None;
+            }
             MenuCommand::StopVideo => {
                 if let Some(film) = &mut self.film {
                     film.stop();
@@ -722,6 +745,10 @@ impl App {
         self.menu = None;
         self.page = None;
         self.farewell = None;
+        // A page that people look at stays: it may be what they want to capture.
+        if let Some(web) = &mut self.web {
+            web.make_way();
+        }
         self.bench.make_room();
     }
 
@@ -837,8 +864,10 @@ impl App {
         let Some(long) = &mut self.long else {
             return Next::Wait;
         };
-        let is_busy_elsewhere =
-            self.menu.is_some() || self.page.is_some() || self.farewell.is_some();
+        let is_busy_elsewhere = self.menu.is_some()
+            || self.page.is_some()
+            || self.farewell.is_some()
+            || self.web.as_ref().is_some_and(WebWindow::is_typed_in);
         long.leave_keys_to_others(is_busy_elsewhere);
         let (ended, next) = long.turn(now, &*self.source, &Mouse);
         match ended {
@@ -910,8 +939,10 @@ impl App {
         let Some(film) = &mut self.film else {
             return Next::Wait;
         };
-        let is_busy_elsewhere =
-            self.menu.is_some() || self.page.is_some() || self.farewell.is_some();
+        let is_busy_elsewhere = self.menu.is_some()
+            || self.page.is_some()
+            || self.farewell.is_some()
+            || self.web.as_ref().is_some_and(WebWindow::is_typed_in);
         film.leave_keys_to_others(is_busy_elsewhere);
         let (told, next) = film.turn(now);
         self.sound = film.sound();
@@ -938,6 +969,58 @@ impl App {
             self.quit();
         }
         next
+    }
+
+    // Trying a web page in several sizes
+
+    fn open_web(&mut self) {
+        if let Some(web) = self.web.as_mut().filter(|web| !web.is_closing()) {
+            return web.raise();
+        }
+        self.webs_leaving.extend(self.web.take());
+        match WebWindow::open(self.kit(), self.browser.clone(), &self.web_words) {
+            Ok(web) => self.web = Some(web),
+            Err(_) => self.tray.tell(notice::WEB_FAILED),
+        }
+    }
+
+    fn run_web(&mut self, now: Instant) -> Next {
+        // Nothing comes up in front of the frozen screens.
+        if self.session.is_some() {
+            return Next::Wait;
+        }
+        let mut next = Next::Wait;
+        self.webs_leaving.retain_mut(|web| {
+            let (told, more) = web.turn(now, 0);
+            next = next.sooner(more);
+            !matches!(told, Some(web_window::Told::Over))
+        });
+        let room = self.bench.room();
+        let Some(web) = &mut self.web else {
+            return next;
+        };
+        let (told, more) = web.turn(now, room);
+        if self.web_words != web.words() {
+            self.web_words = web.words().to_owned();
+        }
+        match told {
+            None => {}
+            Some(web_window::Told::Captured(pages)) => self.receive_pages(pages),
+            Some(web_window::Told::NoRoom) => self.tray.tell(notice::NO_ROOM_FOR_PAGES),
+            Some(web_window::Told::Over) => self.web = None,
+        }
+        next.sooner(more)
+    }
+
+    /// One page is a picture like any other, and several are a set.
+    fn receive_pages(&mut self, mut pages: Vec<Page>) {
+        if pages.len() > 1 {
+            return self.bench.receive_pages(pages);
+        }
+        let stand = placing::in_the_corner(card::SIZE, self.bench.text_place()).map(card_stand);
+        if let Some(page) = pages.pop() {
+            self.bench.receive_page(page, stand);
+        }
     }
 
     fn run_bench(&mut self, now: Instant) -> Next {
@@ -972,7 +1055,9 @@ impl App {
             || self.session.is_some()
             || self.long.is_some()
             || self.wait.is_some()
-            || self.film.is_some();
+            || self.film.is_some()
+            || !self.webs_leaving.is_empty()
+            || self.web.as_ref().is_some_and(|web| !web.is_still());
         if looking || !self.bench.is_resting() {
             self.tidy_at = Some(now + TIDY_AFTER);
             return Next::Wait;
@@ -989,6 +1074,9 @@ impl App {
         self.tidy_at = None;
         self.workshop.close();
         self.bench.rest();
+        if let Some(web) = &mut self.web {
+            web.rest();
+        }
         memory::give_back();
         Next::Wait
     }

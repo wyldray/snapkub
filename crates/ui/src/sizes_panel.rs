@@ -68,7 +68,7 @@ pub struct SizesPanel {
     light: Option<f32>,
 }
 
-const ROW: f32 = 76.0;
+pub const ROW: f32 = 76.0;
 const PAD: f32 = 16.0;
 const EDGE: f32 = 12.0;
 const HEIGHT: f32 = 44.0;
