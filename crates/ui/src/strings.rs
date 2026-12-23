@@ -647,6 +647,7 @@ pub mod web {
     pub const CAPTURE_ALL: &str = "แคปครบ 3 ขนาด";
     pub const CAPTURE_ALL_TIP: &str = "แคปทั้งหน้าจนสุดทุกขนาด แล้ววางทีเดียวได้เลย";
     pub const CLOSE: &str = "ปิดหน้าเว็บนี้";
+    pub const UNSAFE: &str = "เว็บนี้ส่งข้อมูลแบบไม่เข้ารหัส คนอื่นอาจแอบดูได้ อย่ากรอกรหัสผ่าน";
     pub const CUT_SHORT: &str = "หน้านี้ยาวมาก จึงแคปได้แค่ช่วงบน";
 
     pub const fn name(device: Device) -> &'static str {

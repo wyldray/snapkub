@@ -48,12 +48,11 @@ const LONGEST_PATH: usize = 1024;
 
 /// What the browser is started with, besides where its window is and where it keeps its things. Each of
 /// these leaves something out that would come between people and their page. Nothing here makes it less safe.
-const ARGUMENTS: [&str; 9] = [
+const ARGUMENTS: [&str; 8] = [
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-sync",
     "--disable-extensions",
-    "--disable-component-update",
     // Nobody wants the page of last time back, whatever ended it.
     "--hide-crash-restore-bubble",
     // The last one keeps the page alive while another window covers it.

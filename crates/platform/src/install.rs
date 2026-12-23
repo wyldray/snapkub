@@ -76,7 +76,7 @@ use crate::{
     error::{Step, from_io, told},
     registry::{self, Stored},
     set_store::{make_private, random},
-    settings_store,
+    settings_store, web,
 };
 
 /// What the installed program is started with when Windows' list of programs asks to remove it.
@@ -116,6 +116,8 @@ const HELPER_AGE: Duration = Duration::from_secs(10 * 60);
 /// How long the copy waits for the installed file to be free.
 const PATIENCE: Duration = Duration::from_secs(60);
 const WAIT_STEP: Duration = Duration::from_millis(100);
+/// A browser that lost the app is gone within a fraction of this.
+const BROWSER_ENDS: Duration = Duration::from_secs(10);
 
 /// The values of our entry in Windows' list of programs.
 const ENTRY_NAMES: [&str; 10] = [
@@ -869,6 +871,8 @@ fn remove_everything(
         for name in settings_store::FILE_NAMES {
             outcome.note(remove_ours(&places.settings.join(name)));
         }
+        // Whoever was signed in to a page there does not want to stay so.
+        outcome.note(forget_pages(&places.settings.join(web::FOLDER)));
         let _ = fs::remove_dir(&places.settings);
     }
     outcome.first.map_or(Ok(()), Err)
@@ -919,6 +923,18 @@ fn delete_when_free(program: &Path, patience: Duration) -> Result<(), Problem> {
             Ok(()) => return Ok(()),
             Err(error) if is_in_use(&error) && started.elapsed() < patience => sleep(WAIT_STEP),
             Err(error) => return Err(problem_of("remove the program", &error)),
+        }
+    }
+}
+
+/// Deletes what web pages left behind. The browser may still be on its way out.
+fn forget_pages(folder: &Path) -> Result<(), Problem> {
+    let started = Instant::now();
+    loop {
+        match web::forget(folder) {
+            Ok(()) => return Ok(()),
+            Err(_) if started.elapsed() < BROWSER_ENDS => sleep(WAIT_STEP),
+            Err(error) => return Err(problem_of("remove what web pages left", &error)),
         }
     }
 }
@@ -1087,7 +1103,7 @@ fn check_removal(places: &Places, forgets_settings: bool) -> Result<(), PortErro
                 ERROR_REPARSE_POINT_ENCOUNTERED,
             ));
         }
-        for name in settings_store::FILE_NAMES {
+        for name in settings_store::FILE_NAMES.into_iter().chain([web::FOLDER]) {
             if look(&places.settings.join(name))? == Found::Link {
                 return Err(refused(
                     "check the settings folder",
@@ -2160,6 +2176,24 @@ mod tests {
     }
 
     #[test]
+    fn a_link_in_place_of_the_folder_for_web_pages_is_refused() {
+        let sandbox = Sandbox::new();
+        let places = sandbox.places();
+        let from = sandbox.download(b"program");
+        install(&places, &from, &release("1.0", b"l"), NONE).unwrap();
+        let elsewhere = sandbox.folder.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("mine.txt"), b"mine").unwrap();
+        fs::create_dir_all(&places.settings).unwrap();
+        make_junction(&places.settings.join(web::FOLDER), &elsewhere);
+
+        uninstall(&places, true).unwrap_err();
+        // Nothing was touched, on neither side.
+        assert!(places.program().exists());
+        assert_eq!(names_in(&elsewhere), ["mine.txt"]);
+    }
+
+    #[test]
     fn a_symbolic_link_in_place_of_the_program_file_is_refused() {
         let sandbox = Sandbox::new();
         let places = sandbox.places();
@@ -2195,6 +2229,9 @@ mod tests {
             fs::write(places.settings.join(name), b"{}").unwrap();
         }
         fs::write(places.settings.join("other.json"), b"{}").unwrap();
+        let pages = places.settings.join(web::FOLDER);
+        fs::create_dir_all(pages.join("Default")).unwrap();
+        fs::write(pages.join("Default").join("Cookies"), b"signed in").unwrap();
 
         // The settings stay unless people say so.
         assert_eq!(uninstall(&places, false), Ok(Removal::Done));
@@ -2204,11 +2241,12 @@ mod tests {
         assert!(!places.desktop_shortcut().exists());
         assert!(!registry::key_exists(&places.uninstall_key));
         assert_eq!(run_value(&places), None);
-        assert_eq!(names_in(&places.settings).len(), 3);
+        assert_eq!(names_in(&places.settings).len(), 4);
 
         install(&places, &from, &release("1.0", b"l"), NONE).unwrap();
         assert_eq!(uninstall(&places, true), Ok(Removal::Done));
         assert_eq!(names_in(&places.settings), ["other.json"]);
+        assert!(!pages.exists());
         assert_eq!(names_in(places.app_folder()), ["notes.txt"]);
 
         // A folder named like a file of ours is not a file of ours: an install refuses it, and an

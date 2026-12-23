@@ -181,12 +181,13 @@ fn go(words: &str) -> Order {
 }
 
 const READY: News = News::Ready { process: 42 };
+const OPENED: News = News::Opened { is_unsafe: false };
 
 #[test]
 fn a_page_opens_in_the_size_of_the_device() {
-    let is_open = then_close(|news| *news == News::Opened);
+    let is_open = then_close(|news| *news == OPENED);
     let scene = play(vec![phone(), go("example.com")], |_, _| None, is_open);
-    assert_eq!(scene.news, [READY, News::Opened]);
+    assert_eq!(scene.news, [READY, OPENED]);
     assert!(scene.was_there);
     let metrics = scene.all("Emulation.setDeviceMetricsOverride");
     assert_eq!(metrics.len(), 1);
@@ -225,7 +226,7 @@ fn a_page_without_a_safe_connection_opens_when_nobody_asked_for_one() {
     };
     let (closed, guessed) = ("net::ERR_CONNECTION_REFUSED", || vec![go("example.com")]);
     let scene = play(guessed(), refuse(closed, "https:"), is_done());
-    assert_eq!(scene.news, [READY, News::Opened]);
+    assert_eq!(scene.news, [READY, News::Opened { is_unsafe: true }]);
     assert_eq!(
         addresses(&scene),
         ["https://example.com", "http://example.com"]
@@ -242,6 +243,15 @@ fn a_page_without_a_safe_connection_opens_when_nobody_asked_for_one() {
         is_done(),
     );
     assert_eq!(scene.news, [READY, News::Failed(Trouble::NoAnswer)]);
+    // Whoever cuts the safe one off must not get people to use the other.
+    for cut in [
+        "net::ERR_CONNECTION_RESET",
+        "net::ERR_CONNECTION_TIMED_OUT",
+        "net::ERR_SSL_PROTOCOL_ERROR",
+    ] {
+        let scene = play(guessed(), refuse(cut, "https:"), is_done());
+        assert_eq!(scene.news, [READY, News::Failed(Trouble::NoAnswer)]);
+    }
     // Without a name there is no other way either, and a certificate is a question for people.
     let scene = play(
         guessed(),
@@ -254,30 +264,57 @@ fn a_page_without_a_safe_connection_opens_when_nobody_asked_for_one() {
         refuse("net::ERR_CERT_AUTHORITY_INVALID", "https:"),
         is_done(),
     );
-    assert_eq!(
-        (&scene.news[1], addresses(&scene).len()),
-        (&News::Opened, 1)
-    );
+    assert_eq!((&scene.news[1], addresses(&scene).len()), (&OPENED, 1));
 }
 
 #[test]
 fn errors_of_the_browser_mean_something_to_people() {
     for (error, expected) in [
-        ("net::ERR_NAME_NOT_RESOLVED", Some(Trouble::NoSuchName)),
-        ("net::ERR_DNS_TIMED_OUT", Some(Trouble::NoSuchName)),
-        ("net::ERR_INTERNET_DISCONNECTED", Some(Trouble::Offline)),
-        ("net::ERR_PROXY_CONNECTION_FAILED", Some(Trouble::Offline)),
-        ("net::ERR_CONNECTION_TIMED_OUT", Some(Trouble::NoAnswer)),
-        ("net::ERR_EMPTY_RESPONSE", Some(Trouble::NoAnswer)),
-        ("net::ERR_ABORTED", Some(Trouble::NoPage)),
-        ("net::ERR_UNSAFE_PORT", Some(Trouble::NoPage)),
-        ("net::ERR_BLOCKED_BY_ADMINISTRATOR", Some(Trouble::NoPage)),
-        ("net::ERR_CERT_DATE_INVALID", None),
-        ("net::ERR_HTTP_RESPONSE_CODE_FAILURE", None),
-        ("something new", Some(Trouble::NoAnswer)),
-        ("", Some(Trouble::NoAnswer)),
+        (
+            "net::ERR_NAME_NOT_RESOLVED",
+            Reached::Nothing(Trouble::NoSuchName),
+        ),
+        (
+            "net::ERR_DNS_TIMED_OUT",
+            Reached::Nothing(Trouble::NoSuchName),
+        ),
+        (
+            "net::ERR_INTERNET_DISCONNECTED",
+            Reached::Nothing(Trouble::Offline),
+        ),
+        (
+            "net::ERR_PROXY_CONNECTION_FAILED",
+            Reached::Nothing(Trouble::Offline),
+        ),
+        (
+            "net::ERR_CONNECTION_TIMED_OUT",
+            Reached::Nothing(Trouble::NoAnswer),
+        ),
+        ("net::ERR_CONNECTION_REFUSED", Reached::Refused),
+        (
+            "net::ERR_CONNECTION_RESET",
+            Reached::Nothing(Trouble::NoAnswer),
+        ),
+        (
+            "net::ERR_SSL_PROTOCOL_ERROR",
+            Reached::Nothing(Trouble::NoAnswer),
+        ),
+        (
+            "net::ERR_EMPTY_RESPONSE",
+            Reached::Nothing(Trouble::NoAnswer),
+        ),
+        ("net::ERR_ABORTED", Reached::Nothing(Trouble::NoPage)),
+        ("net::ERR_UNSAFE_PORT", Reached::Nothing(Trouble::NoPage)),
+        (
+            "net::ERR_BLOCKED_BY_ADMINISTRATOR",
+            Reached::Nothing(Trouble::NoPage),
+        ),
+        ("net::ERR_CERT_DATE_INVALID", Reached::Page),
+        ("net::ERR_HTTP_RESPONSE_CODE_FAILURE", Reached::Page),
+        ("something new", Reached::Nothing(Trouble::NoAnswer)),
+        ("", Reached::Nothing(Trouble::NoAnswer)),
     ] {
-        assert_eq!(trouble(error), expected, "{error}");
+        assert_eq!(Reached::of(error), expected, "{error}");
     }
 }
 
@@ -313,9 +350,9 @@ fn people_can_stop_the_way_to_a_page() {
     assert!(scene.all("Page.navigate").is_empty());
     // With nothing to stop it does nothing.
     let orders = vec![Order::Cancel, phone(), Order::Cancel, go("example.com")];
-    let is_open = then_close(|news| *news == News::Opened);
+    let is_open = then_close(|news| *news == OPENED);
     let scene = play(orders, |_, _| None, is_open);
-    assert_eq!(scene.news, [READY, News::Opened]);
+    assert_eq!(scene.news, [READY, OPENED]);
     assert_eq!(scene.all("Emulation.setDeviceMetricsOverride").len(), 1);
 }
 
@@ -468,7 +505,7 @@ fn the_end_comes_when_people_close_the_window() {
         (method == "Page.navigate").then(|| vec![gone("another"), usually(method, what), gone("S")])
     };
     let scene = play(vec![go("example.com")], say_so, |_, _| {});
-    assert_eq!(scene.news, [READY, News::Opened]);
+    assert_eq!(scene.news, [READY, OPENED]);
     assert!(scene.was_there);
 }
 
@@ -495,5 +532,5 @@ fn an_answer_to_an_earlier_question_is_not_taken_for_this_one() {
     };
     let is_done = then_close(|news| *news != READY);
     let scene = play(vec![go("example.com")], late, is_done);
-    assert_eq!(scene.news, [READY, News::Opened]);
+    assert_eq!(scene.news, [READY, OPENED]);
 }

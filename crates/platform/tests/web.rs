@@ -55,6 +55,7 @@ const ON_STAGE: &str = "--on-stage";
 const PATIENCE: Duration = Duration::from_secs(40);
 /// Below the window there has to be room for a panel.
 const PANEL: i32 = 100;
+const OPENED: News = News::Opened { is_unsafe: false };
 
 fn main() -> ExitCode {
     let words: Vec<String> = env::args().skip(1).collect();
@@ -412,7 +413,7 @@ fn a_page_is_laid_out_as_on_each_device() {
     let mut window = app.open();
     app.show(&window, Device::Phone);
     window.visit.go(server.address("/shop"));
-    assert_eq!(app.next(&mut window.visit), News::Opened);
+    assert_eq!(app.next(&mut window.visit), OPENED);
     for (device, facts) in [
         (Device::Phone, "2,true,true,true,390,390"),
         (Device::Tablet, "2,true,false,true,820,820"),
@@ -441,7 +442,7 @@ fn a_whole_page_is_captured_in_every_size() {
     let mut window = app.open();
     app.show(&window, Device::Tablet);
     window.visit.go(server.address("/shop"));
-    assert_eq!(app.next(&mut window.visit), News::Opened);
+    assert_eq!(app.next(&mut window.visit), OPENED);
     window.visit.capture(&Device::ALL);
     for (index, device) in Device::ALL.into_iter().enumerate() {
         let (number, of) = (index + 1, 3);
@@ -510,7 +511,7 @@ fn trouble_is_told_and_the_next_address_works() {
         );
     }
     window.visit.go(server.address("/shop"));
-    assert_eq!(app.next(&mut window.visit), News::Opened);
+    assert_eq!(app.next(&mut window.visit), OPENED);
     window.visit.close();
     app.wait_for_end(window);
 }
@@ -520,7 +521,7 @@ fn people_can_stop_it_and_close_it() {
     let mut window = app.open();
     app.show(&window, Device::Phone);
     window.visit.go(server.address("/shop"));
-    assert_eq!(app.next(&mut window.visit), News::Opened);
+    assert_eq!(app.next(&mut window.visit), OPENED);
     window.visit.capture(&Device::ALL);
     assert!(matches!(
         app.next(&mut window.visit),
@@ -540,7 +541,7 @@ fn people_can_stop_it_and_close_it() {
     let mut window = app.open();
     app.show(&window, Device::Phone);
     window.visit.go(server.address("/shop"));
-    assert_eq!(app.next(&mut window.visit), News::Opened);
+    assert_eq!(app.next(&mut window.visit), OPENED);
     window.visit.capture(&Device::ALL);
     assert!(matches!(
         app.next(&mut window.visit),
@@ -560,7 +561,7 @@ fn sign_ins_stay_until_people_forget_them() {
         app.show(&window, Device::Phone);
         server.heard.lock().unwrap().cookies.clear();
         window.visit.go(server.address("/shop"));
-        assert_eq!(app.next(&mut window.visit), News::Opened);
+        assert_eq!(app.next(&mut window.visit), OPENED);
         window.visit.close();
         app.wait_for_end(window);
         let heard = server.heard.lock().unwrap();
@@ -586,7 +587,7 @@ fn odd_pages_are_captured_too() {
     app.show(&window, Device::Phone);
     for path in ["/old", "/wide", "/endless", "/busy"] {
         window.visit.go(server.address(path));
-        assert_eq!(app.next(&mut window.visit), News::Opened);
+        assert_eq!(app.next(&mut window.visit), OPENED);
         let shots = app.capture(&mut window, &[Device::Phone]);
         let picture = picture(&shots[0]);
         let size = picture.size();
@@ -616,7 +617,7 @@ fn look(out: &Path) {
     println!("ready after {:.2} s", since.elapsed().as_secs_f32());
     app.show(&window, Device::Phone);
     window.visit.go(server.address("/nice"));
-    assert_eq!(app.next(&mut window.visit), News::Opened);
+    assert_eq!(app.next(&mut window.visit), OPENED);
     println!("open after {:.2} s", since.elapsed().as_secs_f32());
     for device in Device::ALL {
         let view = app.show(&window, device);

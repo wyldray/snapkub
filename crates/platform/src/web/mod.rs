@@ -72,7 +72,10 @@ pub enum News {
         process: u32,
     },
     /// The page is there, although it may still be loading.
-    Opened,
+    Opened {
+        /// Others can listen to the connection. Nobody asked for that, but the page offers no other.
+        is_unsafe: bool,
+    },
     /// There is no page. The window is empty and waits for another address.
     Failed(Trouble),
     /// The number of the picture that is made now, from one on.

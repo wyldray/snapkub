@@ -358,22 +358,26 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
     fn go(&mut self, address: Address) -> Result<(), Stop> {
         self.can_stop = true;
         let mut reached = self.reach(&address);
-        // Older pages have no safe connection, and only we wanted one.
-        if reached == Ok(Some(Trouble::NoAnswer))
+        let mut is_unsafe = false;
+        // Older pages have no safe connection, and only we wanted one. Whatever else goes wrong with it may
+        // be somebody in between who wants to listen.
+        if reached == Ok(Reached::Refused)
             && let Some(address) = address.without_safety()
         {
             reached = self.reach(&address);
+            is_unsafe = true;
         }
         self.can_stop = false;
         let news = match reached {
-            Ok(None) => News::Opened,
-            Ok(Some(trouble)) => News::Failed(trouble),
+            Ok(Reached::Page) => News::Opened { is_unsafe },
+            Ok(Reached::Refused) => News::Failed(Trouble::NoAnswer),
+            Ok(Reached::Nothing(trouble)) => News::Failed(trouble),
             Err(Stop::Over) => return Err(Stop::Over),
             Err(Stop::Cancelled) => News::Cancelled,
             Err(Stop::Late) => News::Failed(Trouble::NoAnswer),
             Err(Stop::Refused) => News::Failed(Trouble::NoPage),
         };
-        if news != News::Opened {
+        if !matches!(news, News::Opened { .. }) {
             // The browser has words of its own for this, and they are hard to understand.
             only_if_over(self.call("Page.stopLoading", json!({}), SOON).map(drop))?;
             let nothing = json!({ "url": NOTHING });
@@ -383,11 +387,12 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
         Ok(())
     }
 
-    fn reach(&mut self, address: &Address) -> Result<Option<Trouble>, Stop> {
+    fn reach(&mut self, address: &Address) -> Result<Reached, Stop> {
         self.is_loaded = false;
         let what = json!({ "url": address.as_str() });
         let answer = self.call("Page.navigate", what, PAGE)?;
-        Ok(answer.word(&["errorText"]).as_deref().and_then(trouble))
+        let error = answer.word(&["errorText"]);
+        Ok(error.map_or(Reached::Page, |error| Reached::of(&error)))
     }
 
     // The capture
@@ -593,21 +598,34 @@ fn agent(device: Device, version: &str) -> Value {
     })
 }
 
-/// What the browser's name of an error means to people. Nothing if there is something to see, such as a
-/// warning that people can answer in the window itself.
-fn trouble(error: &str) -> Option<Trouble> {
-    let error = error.strip_prefix("net::ERR_").unwrap_or(error);
-    let is = |starts: &[&str]| starts.iter().any(|start| error.starts_with(start));
-    if is(&["CERT_", "HTTP_RESPONSE_CODE_FAILURE"]) {
-        None
-    } else if is(&["NAME_", "DNS_"]) {
-        Some(Trouble::NoSuchName)
-    } else if is(&["INTERNET_DISCONNECTED", "NETWORK_", "PROXY_"]) {
-        Some(Trouble::Offline)
-    } else if is(&["ABORTED", "UNKNOWN_URL", "UNSAFE_", "INVALID_", "BLOCKED_"]) {
-        Some(Trouble::NoPage)
-    } else {
-        Some(Trouble::NoAnswer)
+/// Where an address led.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reached {
+    /// There is something to see, such as the page, or a warning that people can answer in the window itself.
+    Page,
+    /// The computer is there and says that it offers nothing of this kind.
+    Refused,
+    Nothing(Trouble),
+}
+
+impl Reached {
+    /// What the browser's name of an error means.
+    fn of(error: &str) -> Self {
+        let error = error.strip_prefix("net::ERR_").unwrap_or(error);
+        let is = |starts: &[&str]| starts.iter().any(|start| error.starts_with(start));
+        if is(&["CERT_", "HTTP_RESPONSE_CODE_FAILURE"]) {
+            Self::Page
+        } else if error == "CONNECTION_REFUSED" {
+            Self::Refused
+        } else if is(&["NAME_", "DNS_"]) {
+            Self::Nothing(Trouble::NoSuchName)
+        } else if is(&["INTERNET_DISCONNECTED", "NETWORK_", "PROXY_"]) {
+            Self::Nothing(Trouble::Offline)
+        } else if is(&["ABORTED", "UNKNOWN_URL", "UNSAFE_", "INVALID_", "BLOCKED_"]) {
+            Self::Nothing(Trouble::NoPage)
+        } else {
+            Self::Nothing(Trouble::NoAnswer)
+        }
     }
 }
 

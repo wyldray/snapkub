@@ -51,6 +51,8 @@ pub enum SizesStage {
     Failed(Trouble),
     /// There is a capture, but the page goes on below it.
     CutShort,
+    /// As `Looking`, but others can listen to what goes to the page and back.
+    Unsafe,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -179,6 +181,7 @@ impl SizesPanel {
         match self.stage {
             SizesStage::Failed(trouble) => Some(words::trouble(trouble)),
             SizesStage::CutShort => Some(words::CUT_SHORT),
+            SizesStage::Unsafe => Some(words::UNSAFE),
             _ => None,
         }
     }
@@ -409,6 +412,7 @@ mod tests {
             SizesStage::Looking,
             SizesStage::Opening,
             SizesStage::CutShort,
+            SizesStage::Unsafe,
         ]
         .into_iter()
         .chain(captures)
