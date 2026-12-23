@@ -459,7 +459,8 @@ mod tests {
         let state = State::Asking(Some(Trouble::Other));
         assert_eq!(r.visiting.state(), state);
         assert_eq!(r.said(), ["close"]);
-        // The next one gets a window of its own, and news of the old one is not mixed up with it.
+        // The next one gets a window of its own, and news of the old ones is not mixed up with it.
+        r.hear(News::Closed(None));
         r.hear(News::Closed(None));
         r.open("b.com");
         assert_eq!(r.script.borrow().opened, 3);

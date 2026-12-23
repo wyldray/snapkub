@@ -184,7 +184,9 @@ const NICE: &str = include_str!("web/shop.html");
 #[derive(Default)]
 struct Heard {
     facts: Vec<String>,
-    cookies: Vec<String>,
+    /// Whether people were known when they asked for the page, each time. What the page itself asks for later
+    /// comes with the sign-in that it has just given them.
+    known: Vec<bool>,
 }
 
 struct Server {
@@ -222,13 +224,15 @@ fn serve(mut guest: TcpStream, heard: &Mutex<Heard>) {
         return;
     };
     let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+    let mut is_known = false;
     for line in lines
         .map_while(Result::ok)
         .take_while(|line| !line.is_empty())
     {
-        if let Some(cookie) = line.strip_prefix("Cookie: ") {
-            heard.lock().unwrap().cookies.push(cookie.to_owned());
-        }
+        is_known |= line.starts_with("Cookie: ");
+    }
+    if path == "/shop" {
+        heard.lock().unwrap().known.push(is_known);
     }
     let (kind, body) = match path.split('?').next().unwrap_or_default() {
         "/shop" => ("text/html", shop()),
@@ -558,26 +562,22 @@ fn sign_ins_stay_until_people_forget_them() {
     let visit = |app: &App| {
         let mut window = app.open();
         app.show(&window, Device::Phone);
-        server.heard.lock().unwrap().cookies.clear();
         window.visit.go(server.address("/shop"));
         assert_eq!(app.next(&mut window.visit), News::Opened);
         window.visit.close();
         app.wait_for_end(window);
-        let heard = server.heard.lock().unwrap();
-        // The first question of the page is the one that tells.
-        heard.cookies.len()
     };
     assert!(!app.browser.keeps_something());
-    let fresh = visit(&app);
-    let known = visit(&app);
-    assert!(known > fresh, "{fresh} {known}");
+    visit(&app);
+    visit(&app);
     assert!(app.browser.keeps_something());
     let since = Instant::now();
     let answer = app.browser.forget();
     assert!(app.until(|| answer.try_recv().ok()));
     println!("  forgetting took {:.1} s", since.elapsed().as_secs_f32());
     assert!(!app.browser.keeps_something());
-    assert_eq!(visit(&app), fresh);
+    visit(&app);
+    assert_eq!(server.heard.lock().unwrap().known, [false, true, false]);
 }
 
 fn odd_pages_are_captured_too() {

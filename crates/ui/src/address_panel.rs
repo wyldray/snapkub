@@ -559,7 +559,7 @@ mod tests {
         NoAddress::NotWeb,
         NoAddress::Unclear,
     ];
-    const TROUBLES: [Trouble; 9] = [
+    const TROUBLES: [Trouble; 10] = [
         Trouble::NoBrowser,
         Trouble::Forbidden,
         Trouble::TooManyRights,
