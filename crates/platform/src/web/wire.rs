@@ -65,7 +65,7 @@ pub(super) struct Message {
     pub session: Option<String>,
 }
 
-type Parts<'a> = HashMap<&'a str, &'a RawValue>;
+pub(super) type Parts<'a> = HashMap<&'a str, &'a RawValue>;
 
 fn parts(text: &str) -> Option<Parts<'_>> {
     serde_json::from_str(text).ok()
@@ -97,6 +97,11 @@ impl Message {
         let mut parts = parts(&self.text)?;
         let body = parts.remove("result").or_else(|| parts.remove("params"))?;
         self::parts(body.get())
+    }
+
+    /// The parts of one part of what it says, each as it was sent. One that cannot be read spoils no other.
+    pub fn parts_of(&self, name: &str) -> Option<Parts<'_>> {
+        parts(self.body()?.get(name)?.get())
     }
 
     /// A part of what it says, by the names on the way to it.

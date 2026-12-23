@@ -4,12 +4,13 @@
 
 use std::{
     borrow::Cow,
+    cell::Cell,
     ops::RangeInclusive,
     rc::Rc,
     time::{Duration, Instant},
 };
 
-use application::ports::PortError;
+use application::ports::{CopyCount, PortError};
 use domain::{
     geometry::{DipPoint, DipRect, DipSize, PxPoint, PxRect, Scale},
     motion::{self, Arrival, Farewell},
@@ -343,6 +344,7 @@ pub struct Panel<V: View> {
     /// What the window covers at this moment.
     shown: PxRect,
     touch: Touch,
+    copied: Cell<Option<CopyCount>>,
     /// When the press now showing began or ended.
     press: Option<(Instant, bool)>,
     focus: usize,
@@ -450,6 +452,7 @@ impl<V: View> Panel<V> {
             phase: Phase::Opening(Instant::now()),
             shown: place,
             touch: Touch::default(),
+            copied: Cell::new(None),
             press: None,
             focus: 0,
             focused: None,
@@ -530,6 +533,12 @@ impl<V: View> Panel<V> {
         }
     }
 
+    /// Lies among the ordinary windows from now on, in front of them.
+    pub fn leave_the_top(&self) {
+        self.layer.leave_the_top();
+        self.shade.lie_behind(&self.layer);
+    }
+
     /// The lowest window of the panel, for one of another program that has to lie right behind it.
     pub fn lowest(&self) -> HWND {
         self.shade.handle()
@@ -584,7 +593,14 @@ impl<V: View> Panel<V> {
 
     /// Puts words that people copied on the panel on the clipboard.
     pub fn copy_words(&self, text: &str) -> Result<(), PortError> {
-        words::put(self.layer.handle(), text)
+        let put = words::put(self.layer.handle(), text)?;
+        self.copied.set(Some(put));
+        Ok(())
+    }
+
+    /// Since when words of the panel are on the clipboard, if people have copied some since the last call.
+    pub fn newly_copied(&self) -> Option<CopyCount> {
+        self.copied.take()
     }
 
     /// The words on the clipboard, up to `most` characters.
@@ -631,6 +647,10 @@ impl<V: View> Panel<V> {
 
     /// Nothing moves and nobody touches it.
     pub fn is_still(&self) -> bool {
+        // What changed is only drawn once people can see it again.
+        if self.down && !self.is_closing() {
+            return true;
+        }
         self.phase == Phase::Open
             && !self.stale
             && self.stale_parts.is_empty()
@@ -743,7 +763,10 @@ impl<V: View> Panel<V> {
     /// As `move_to`, for a view that wants another size at the same time.
     pub fn reshape(&mut self, corner: PxPoint) -> Result<(), PortError> {
         self.stand.corner = corner;
-        self.rebuild()
+        self.find_focus();
+        let done = self.rebuild();
+        self.follow_pointer();
+        done
     }
 
     /// Follows the hand.
@@ -1121,7 +1144,8 @@ impl<V: View> Panel<V> {
                 let way = WAYS.get(usize::from(arrow - ARROWS.start()))?;
                 self.steer_focus(*way)
             }
-            ENTER | SPACE if key.repeat => None,
+            // Whoever holds a key down wants it once.
+            ENTER | SPACE | ESC if key.repeat => None,
             ENTER if self.keys.is_some() => {
                 let controls = self.view.controls();
                 self.chosen(controls.iter().position(|c| c.kind == Kind::Main)?)

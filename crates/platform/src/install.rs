@@ -6,8 +6,8 @@
 //! Run key of "start with Windows" are the only places in the registry that are touched.
 //!
 //! Rules that hold all through:
-//! - Only exact names are deleted, and never a folder with what is in it. Whatever else lies in
-//!   our folder stays, and so does the folder.
+//! - Only exact names are deleted, and never a folder with what is in it, except the one where the
+//!   browser keeps its things for us. Whatever else lies in our folder stays, and so does the folder.
 //! - A link or a junction is never followed. Where one lies in the way, nothing is changed.
 //! - A new file is written beside the old one and then renamed over it. If a later step fails,
 //!   everything this run did is taken back, and an older installation works as before.
@@ -74,6 +74,7 @@ use crate::{
     autostart::{Kept, RunKey},
     com::Com,
     error::{Step, from_io, told},
+    programs,
     registry::{self, Stored},
     set_store::{make_private, random},
     settings_store, web,
@@ -431,14 +432,15 @@ pub fn leave_nothing_behind() {
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
     let folder = Path::new(&windows).join("System32");
     // It waits for a signal that nobody sends, and gives up.
-    let _ = Command::new(folder.join("waitfor.exe"))
+    let mut command = Command::new(folder.join("waitfor.exe"));
+    command
         .args(["/t", "3", "SnapKubIsGone"])
         .current_dir(&folder)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .spawn();
+        .creation_flags(CREATE_NO_WINDOW.0);
+    let _ = programs::spawn(&mut command);
 }
 
 fn finish_after(
@@ -1006,9 +1008,8 @@ fn start_apart(program: &Path, arguments: &[&OsStr], folder: &Path) -> io::Resul
         command
     };
     let flags = DETACHED_PROCESS.0;
-    let child = command(flags | CREATE_BREAKAWAY_FROM_JOB.0)
-        .spawn()
-        .or_else(|_| command(flags).spawn())?;
+    let child = programs::spawn(&mut command(flags | CREATE_BREAKAWAY_FROM_JOB.0))
+        .or_else(|_| programs::spawn(&mut command(flags)))?;
     // The child goes on without us.
     drop(child);
     Ok(())

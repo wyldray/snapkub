@@ -26,6 +26,7 @@ use platform::{
     codec::PngCodec,
     event_loop::{self, Next},
     host::Host,
+    order,
     screens::work_area,
     web::{Browser, News, Pane, Shot, Visit},
 };
@@ -45,10 +46,13 @@ use windows::{
         },
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
-            WindowsAndMessaging::{PostMessageW, WM_CLOSE},
+            WindowsAndMessaging::{
+                CreateWindowExW, PostMessageW, WINDOW_EX_STYLE, WM_CLOSE, WS_EX_NOACTIVATE,
+                WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+            },
         },
     },
-    core::{HSTRING, PWSTR},
+    core::{HSTRING, PWSTR, w},
 };
 
 const ON_STAGE: &str = "--on-stage";
@@ -120,7 +124,7 @@ fn play(words: &[String]) {
         look(Path::new(&words[1]));
         return;
     }
-    let tests: [(&str, fn()); 6] = [
+    let tests: [(&str, fn()); 9] = [
         (
             "a_page_is_laid_out_as_on_each_device",
             a_page_is_laid_out_as_on_each_device,
@@ -138,8 +142,20 @@ fn play(words: &[String]) {
             people_can_stop_it_and_close_it,
         ),
         (
+            "a_page_is_as_it_was_whenever_people_stop",
+            a_page_is_as_it_was_whenever_people_stop,
+        ),
+        (
             "sign_ins_stay_until_people_forget_them",
             sign_ins_stay_until_people_forget_them,
+        ),
+        (
+            "the_window_never_comes_above_everything",
+            the_window_never_comes_above_everything,
+        ),
+        (
+            "nobody_finds_out_later_where_people_were",
+            nobody_finds_out_later_where_people_were,
         ),
         ("odd_pages_are_captured_too", odd_pages_are_captured_too),
     ];
@@ -557,6 +573,42 @@ fn people_can_stop_it_and_close_it() {
     assert!(has_ended(process));
 }
 
+/// The browser goes on drawing for a while after people have stopped a capture, and then puts the page back
+/// itself, into the size that it had for the capture.
+fn a_page_is_as_it_was_whenever_people_stop() {
+    let (app, server) = (App::new(), Server::new());
+    let mut window = app.open();
+    app.show(&window, Device::Phone);
+    window.visit.go(server.address("/shop"));
+    assert_eq!(app.next(&mut window.visit), News::Opened);
+    let pause = |ms| {
+        let since = Instant::now();
+        app.until(|| (since.elapsed() > Duration::from_millis(ms)).then_some(()));
+    };
+    // The page tells its size whenever that changes.
+    let is_phone = || {
+        server
+            .facts()
+            .last()
+            .is_some_and(|facts| facts.contains(",390,390"))
+    };
+    for after in [100, 400, 700, 900, 1200] {
+        window.visit.capture(&[Device::Desktop]);
+        pause(after);
+        window.visit.cancel();
+        let news = app.result(&mut window.visit);
+        let is_over = matches!(news, News::Cancelled | News::Captured(_));
+        assert!(is_over, "{news:?}");
+        // The browser may be at it for two seconds more.
+        pause(600);
+        app.until(|| is_phone().then_some(()));
+        pause(900);
+        assert!(is_phone(), "{after} ms: {:?}", server.facts());
+    }
+    window.visit.close();
+    app.wait_for_end(window);
+}
+
 fn sign_ins_stay_until_people_forget_them() {
     let (app, server) = (App::new(), Server::new());
     let visit = |app: &App| {
@@ -578,6 +630,61 @@ fn sign_ins_stay_until_people_forget_them() {
     assert!(!app.browser.keeps_something());
     visit(&app);
     assert_eq!(server.heard.lock().unwrap().known, [false, true, false]);
+}
+
+fn the_window_never_comes_above_everything() {
+    let app = App::new();
+    let window = app.open();
+    let pane = &window.pane;
+    let made = |style| {
+        // SAFETY: plain values. The window goes with the program.
+        let made = unsafe {
+            let class = w!("STATIC");
+            let style = WS_EX_NOACTIVATE | style;
+            CreateWindowExW(
+                style,
+                class,
+                None,
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                9,
+                9,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        made.unwrap()
+    };
+    let is_on_top = || order::is_on_top(pane.window());
+    // The taskbar is such a window, and lies below a panel that is above everything.
+    let (_taskbar, panel) = (made(WS_EX_TOPMOST), made(WS_EX_TOPMOST));
+    let since = Instant::now();
+    pane.lie_behind(panel);
+    app.until(|| (since.elapsed() > Duration::from_millis(300)).then_some(()));
+    assert!(!is_on_top());
+    let ordinary = made(WINDOW_EX_STYLE::default());
+    pane.lie_behind(ordinary);
+    // Windows puts some that nobody sees between the two.
+    app.until(|| order::above(pane.window()).filter(|above| *above == ordinary));
+    assert!(!is_on_top());
+}
+
+/// The browser keeps no list of the pages that people were on.
+fn nobody_finds_out_later_where_people_were() {
+    let (app, server) = (App::new(), Server::new());
+    let mut window = app.open();
+    app.show(&window, Device::Phone);
+    window.visit.go(server.address("/shop"));
+    assert_eq!(app.next(&mut window.visit), News::Opened);
+    window.visit.close();
+    app.wait_for_end(window);
+    let file = app.folder.join("Default").join("History");
+    let list = std::fs::read(file).unwrap();
+    let word = format!("{}/shop", server.port).into_bytes();
+    assert!(!list.windows(word.len()).any(|part| part == word));
 }
 
 fn odd_pages_are_captured_too() {

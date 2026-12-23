@@ -19,8 +19,8 @@ use domain::geometry::PxRect;
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_BAD_PATHNAME, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
-            WAIT_OBJECT_0,
+            CloseHandle, ERROR_BAD_PATHNAME, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS,
+            SetHandleInformation, WAIT_OBJECT_0,
         },
         System::Threading::{
             CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
@@ -37,6 +37,7 @@ use crate::{
     error::{Step, told},
     install::known_folder,
     job::{Job, Limits},
+    programs,
     registry::{self, Root},
 };
 
@@ -56,7 +57,7 @@ const ARGUMENTS: [&str; 8] = [
     // Nobody wants the page of last time back, whatever ended it.
     "--hide-crash-restore-bubble",
     // The last one keeps the page alive while another window covers it.
-    "--disable-features=msImplicitSignin,msEdgeWelcomePage,msForceBrowserSignIn,Translate,CalculateNativeWinOcclusion",
+    "--disable-features=msImplicitSignin,msEdgeWelcomePage,Translate,CalculateNativeWinOcclusion",
     // The pages that people try change all the time, so there is little to keep.
     "--disk-cache-size=52428800",
     // A window with a title and without the bars of a browser. It gets the page through the pipe.
@@ -206,8 +207,10 @@ fn start(
     };
     info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     let mut made = PROCESS_INFORMATION::default();
+    // The list below says what this program inherits, and this keeps the handles from all others.
+    let _alone = programs::alone();
     // SAFETY: the texts end in zero, and everything that is pointed to outlives the call. The new handles
-    // have no other owner. The handles are ours, and only the program below is allowed to inherit them.
+    // have no other owner. Those that are handed on are ours.
     unsafe {
         attributes.set(
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
@@ -223,7 +226,7 @@ fn start(
             SetHandleInformation(*handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
                 .step("hand on a pipe")?;
         }
-        CreateProcessW(
+        let started = CreateProcessW(
             PCWSTR(program.as_ptr()),
             Some(PWSTR(line.as_mut_ptr())),
             None,
@@ -234,8 +237,11 @@ fn start(
             PCWSTR(folder.as_ptr()),
             &info.StartupInfo,
             &mut made,
-        )
-        .step("start the browser")?;
+        );
+        for handle in handles {
+            let _ = SetHandleInformation(*handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+        }
+        started.step("start the browser")?;
         let _ = CloseHandle(made.hThread);
         Ok((
             OwnedHandle::from_raw_handle(made.hProcess.0),

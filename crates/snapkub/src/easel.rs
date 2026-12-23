@@ -10,7 +10,7 @@ use std::{
 use application::{
     edit::Tool,
     pictures::Pictures,
-    ports::{PortError, PrivateSpots},
+    ports::{CopyCount, PortError, PrivateSpots},
     shelf::Shelf,
 };
 use domain::{document::Choices, geometry::PxRect, picture_set::PictureId};
@@ -100,8 +100,11 @@ struct Work {
     taken: Option<PxRect>,
     /// The window had the keyboard at the last look.
     was_active: bool,
-    /// The state of the picture that was put on the clipboard last without being asked to.
-    handed_out: Option<u64>,
+    /// It had the keyboard once and does not have it now.
+    is_left: bool,
+    /// The state of the picture that was put on the clipboard last without being asked to, and whether it
+    /// went into the set.
+    handed_out: Option<(u64, bool)>,
     /// The same, as long as nothing else keeps that state.
     only_handed_out: Option<u64>,
     /// When a file dialog was asked for.
@@ -173,10 +176,24 @@ impl Easel {
         }
     }
 
+    /// Words that people have copied in it since the last call.
+    pub fn newly_copied(&self) -> Option<CopyCount> {
+        self.work.as_ref()?.window.newly_copied()
+    }
+
     /// The editor, while people are working in it.
     pub fn in_use(&self) -> Option<&EditorWindow> {
         let window = self.work.as_ref().map(|work| &work.window);
         window.filter(|w| w.is_active() && !w.is_closing())
+    }
+
+    /// The set is about to be copied. A picture of it goes along as people see it here, with what they have
+    /// covered. Before that is possible nobody can paste the set.
+    pub fn prepare_set(&mut self, around: &mut Around) {
+        if let Some(work) = &mut self.work {
+            work.find_home(around.pictures);
+            work.prepare_set(around);
+        }
     }
 
     /// Opens the editor for a picture in the next `turn`. There is only one, so the picture in it
@@ -265,6 +282,7 @@ impl Easel {
                     shelf: order.shelf,
                     taken: order.taken,
                     was_active: false,
+                    is_left: false,
                     handed_out: None,
                     only_handed_out: None,
                     asked_at: None,
@@ -557,11 +575,18 @@ impl Work {
     fn look_after_leaving(&mut self, around: &mut Around) {
         let is_active = self.window.is_active();
         let has_left = std::mem::replace(&mut self.was_active, is_active) && !is_active;
+        self.is_left = !is_active && (self.is_left || has_left);
         self.is_bare &= self.search.is_some() || !is_active;
         self.is_slipping = false;
         if self.is_bare && !self.window.is_closing() {
             let is_offered = self.is_offered_in_set(around.pictures)
                 || around.pictures.offers_alone(&self.shelf);
+            // People can still bring it back into the set.
+            if let Subject::Step(id) = self.subject
+                && !is_active
+            {
+                around.pictures.hold_set(id);
+            }
             if !is_active && is_offered {
                 self.is_slipping = !around.pictures.hold_back();
             }
@@ -571,23 +596,58 @@ impl Work {
         around.pictures.let_go();
     }
 
+    fn prepare_set(&mut self, around: &mut Around) {
+        let Subject::Step(id) = self.subject else {
+            return;
+        };
+        // One that was ended is not copied any more, and what is kept in it would be gone with it. One that is
+        // full is not copied with what comes next.
+        let grows = around.pictures.open_set().is_some() && !around.pictures.is_full();
+        let is_in_set = grows && self.subject.home(around.pictures) == Home::Set;
+        // Whoever works in the editor has to leave it to paste, and it is handed out then.
+        if !is_in_set || !self.is_left || self.window.is_closing() {
+            return;
+        }
+        if self.is_bare {
+            return around.pictures.hold_set(id);
+        }
+        let revision = self.window.revision();
+        if !self.window.has_unsaved_marks() || self.handed_out == Some((revision, true)) {
+            return;
+        }
+        if self.keep(around).is_err() {
+            // The next turn tries it once more, and says so if it still does not work.
+            return around.pictures.hold_set(id);
+        }
+        self.handed_out = Some((revision, true));
+        // To click somewhere else is no answer to a question.
+        if !self.window.is_asking() {
+            self.window.show_kept(revision);
+        }
+    }
+
     /// People go to another window, most likely to paste. If they would get this picture, they get
     /// it as they see it here: what they covered must not show up in a chat. What another program
     /// copied since stays.
     fn hand_out_on_leaving(&mut self, has_left: bool, around: &mut Around) {
         let revision = self.window.revision();
-        let is_new = self.window.has_unsaved_marks() && self.handed_out != Some(revision);
-        if !has_left || !is_new || self.window.is_closing() {
+        let in_set = self.is_offered_in_set(around.pictures);
+        let is_new = match self.handed_out {
+            // The set may have been copied since, and still has the picture from before.
+            Some((last, was_in_set)) => last != revision || (in_set && !was_in_set),
+            None => true,
+        };
+        let is_due = has_left || (in_set && self.is_left);
+        if !is_due || !is_new || !self.window.has_unsaved_marks() || self.window.is_closing() {
             return;
         }
-        let in_set = self.is_offered_in_set(around.pictures);
         let is_alone = around.pictures.offers_alone(&self.shelf);
         // The card hands out the latest picture too, even if something else was copied since.
         if !in_set && !is_alone && !around.pictures.is_latest(&self.shelf) {
             return;
         }
         match self.hand_out(around) {
-            Ok(()) => self.handed_out = Some(revision),
+            Ok(()) => self.handed_out = Some((revision, in_set)),
             Err(words) => {
                 // Better nothing to paste than something that people have covered.
                 if in_set || is_alone {

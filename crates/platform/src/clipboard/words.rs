@@ -1,6 +1,6 @@
 //! Plain text on the clipboard, for what people type into a picture.
 
-use application::ports::PortError;
+use application::ports::{CopyCount, PortError};
 use windows::Win32::{
     Foundation::{HGLOBAL, HWND},
     System::{
@@ -15,17 +15,21 @@ use crate::error::Step;
 
 const FORMAT: u32 = CF_UNICODETEXT.0 as u32;
 
-/// Puts `words` on the clipboard in place of what is there. `owner` is a window of ours.
-pub fn put(owner: HWND, words: &str) -> Result<(), PortError> {
+/// Puts `words` on the clipboard in place of what is there. `owner` is a window of ours. The answer tells
+/// later whether they are still there.
+pub fn put(owner: HWND, words: &str) -> Result<CopyCount, PortError> {
     let bytes: Vec<u8> = words
         .encode_utf16()
         .chain([0])
         .flat_map(u16::to_le_bytes)
         .collect();
-    let _open = Open::new(owner)?;
+    let open = Open::new(owner)?;
     // SAFETY: the clipboard is open.
     unsafe { EmptyClipboard() }.step("empty clipboard")?;
-    put_bytes(FORMAT, &bytes, false)
+    put_bytes(FORMAT, &bytes, false)?;
+    // Closing is the last change.
+    drop(open);
+    Ok(super::count())
 }
 
 /// The text on the clipboard, or the first `most` characters of it. Another program wrote it,

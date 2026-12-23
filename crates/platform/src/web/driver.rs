@@ -109,6 +109,8 @@ pub(super) struct Driver<W, T> {
     heard: Receiver<Heard>,
     tell: T,
     last: u64,
+    /// A picture that the browser has not handed over yet, and how long to wait for that at most.
+    drawing: Option<(u64, Instant)>,
     /// The page that we steer, as the browser calls it.
     session: Option<String>,
     waiting: VecDeque<Order>,
@@ -117,6 +119,12 @@ pub(super) struct Driver<W, T> {
     /// Something is going on that people can stop.
     can_stop: bool,
     is_loaded: bool,
+    /// Of the page that people are on. Nothing if the browser has said something that makes no sense.
+    address: Option<String>,
+    /// People went on although nobody vouches for the other computer.
+    has_bad_certificate: bool,
+    /// They could at some time since the window came up.
+    was_unsafe: bool,
     /// Others can listen to the connection to the page.
     is_unsafe: bool,
     shown: Option<(Device, View)>,
@@ -134,11 +142,15 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
             heard,
             tell,
             last: 0,
+            drawing: None,
             session: None,
             waiting: VecDeque::new(),
             is_unwanted: false,
             can_stop: false,
             is_loaded: true,
+            address: Some(String::new()),
+            has_bad_certificate: false,
+            was_unsafe: false,
             is_unsafe: false,
             shown: None,
             posing_as: None,
@@ -211,6 +223,10 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
     /// Asks for something and waits for the answer.
     fn call(&mut self, method: &str, what: Value, patience: Duration) -> Result<Message, Stop> {
         let id = self.send(method, &what)?;
+        self.answer(id, patience)
+    }
+
+    fn answer(&mut self, id: u64, patience: Duration) -> Result<Message, Stop> {
         let end = Instant::now() + patience;
         loop {
             // An answer to an earlier question comes too late.
@@ -259,7 +275,11 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
                 self.waiting.push_back(order);
                 Ok(None)
             }
-            Heard::Message(message) if message.id.is_some() => Ok(Some(message)),
+            Heard::Message(message) if message.id.is_some() => {
+                let is_it = |(id, _): &mut (u64, Instant)| message.id == Some(*id);
+                self.drawing.take_if(is_it);
+                Ok(Some(message))
+            }
             Heard::Message(message) => self.note(&message).map(|()| None),
         }
     }
@@ -274,6 +294,12 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
                 self.look_at(message);
                 Ok(())
             }
+            Some("Security.visibleSecurityStateChanged") if message.session == self.session => {
+                let state = message.word(&["visibleSecurityState", "securityState"]);
+                self.has_bad_certificate = state.is_none_or(|state| state == "insecure-broken");
+                self.judge();
+                Ok(())
+            }
             // People have closed the window. The browser may well stay without one.
             Some("Target.detachedFromTarget")
                 if self.session.is_some() && message.word(&["sessionId"]) == self.session =>
@@ -284,13 +310,30 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
         }
     }
 
-    /// The page has changed, or a part of it.
+    /// The page has changed, or a part of it. A part can have a name that nobody can read, and must not be
+    /// taken for the page because of that.
     fn look_at(&mut self, message: &Message) {
-        if message.word(&["frame", "parentId"]).is_some() {
+        let frame = message.parts_of("frame").unwrap_or_default();
+        if frame.contains_key("parentId") {
             return;
         }
-        let address = message.word(&["frame", "url"]).unwrap_or_default();
-        let is_unsafe = is_unsafe(&address);
+        let address = frame.get("url").map(|part| part.get());
+        self.address = address.and_then(|part| serde_json::from_str(part).ok());
+        self.judge();
+    }
+
+    /// Says when it changes whether others can listen. What nobody understands counts as unsafe.
+    fn judge(&mut self) {
+        let address = self.address.as_ref();
+        // A page can fill another one of its own making, and go there. The browser says nothing about the
+        // certificate then, and nobody can tell which page it was.
+        let is_made = address.is_some_and(|address| {
+            let made = ["blob:", "filesystem:", "about:"];
+            made.iter().any(|made| address.starts_with(made))
+        });
+        let is_unsafe = address.is_none_or(|address| is_unsafe(address, self.has_bad_certificate))
+            || (is_made && self.was_unsafe);
+        self.was_unsafe |= is_unsafe;
         if is_unsafe != self.is_unsafe {
             self.is_unsafe = is_unsafe;
             (self.tell)(News::Connected { is_unsafe });
@@ -330,6 +373,14 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
         let answer = self.call("Target.attachToTarget", what, SOON)?;
         self.session = Some(answer.word(&["sessionId"]).ok_or(Stop::Refused)?);
         self.call("Page.enable", json!({}), SOON)?;
+        // It tells about certificates. The address alone tells the rest.
+        only_if_over(self.call("Security.enable", json!({}), SOON).map(drop))?;
+        // A page that was opened ahead of time comes with a session of its own, and we would lose sight of it.
+        let what = json!({ "isAllowed": false });
+        only_if_over(
+            self.call("Page.setPrerenderingAllowed", what, SOON)
+                .map(drop),
+        )?;
         // They would take their width from the page.
         let what = json!({ "hidden": true });
         only_if_over(
@@ -340,6 +391,7 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
 
     /// Lays the page out as on this device.
     fn show(&mut self, device: Device, view: View) -> Result<(), Stop> {
+        self.finish_drawing()?;
         let (screen, is_wide) = (view.screen, view.screen.w > view.screen.h);
         let what = json!({
             "width": screen.w,
@@ -354,24 +406,41 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
                 "angle": 0,
             },
         });
-        self.call("Emulation.setDeviceMetricsOverride", what, SOON)?;
+        // The browser gets all of it at once and does it in this order. So even if the page is too busy to
+        // answer now, or people stop waiting for it, it is all of this device in the end.
+        let mut asked = vec![self.send("Emulation.setDeviceMetricsOverride", &what)?];
         if self.posing_as != Some(device) {
-            self.pose_as(device)?;
+            for (method, what) in pose(device, &self.version) {
+                asked.push(self.send(method, &what)?);
+            }
             self.posing_as = Some(device);
+        }
+        // The answers can come in any order.
+        let end = Instant::now() + SOON;
+        while !asked.is_empty() {
+            let Some(answer) = self.hear(Some(end))? else {
+                continue;
+            };
+            let before = asked.len();
+            asked.retain(|id| answer.id != Some(*id));
+            if asked.len() < before && answer.is_refusal() {
+                self.posing_as = None;
+                return Err(Stop::Refused);
+            }
         }
         Ok(())
     }
 
-    fn pose_as(&mut self, device: Device) -> Result<(), Stop> {
-        let has_touch = device.has_touch();
-        let fingers = if has_touch { 5 } else { 1 };
-        let what = json!({ "enabled": has_touch, "maxTouchPoints": fingers });
-        self.call("Emulation.setTouchEmulationEnabled", what, SOON)?;
-        let kind = if has_touch { "mobile" } else { "desktop" };
-        let what = json!({ "enabled": has_touch, "configuration": kind });
-        self.call("Emulation.setEmitTouchEventsForMouse", what, SOON)?;
-        let what = agent(device, &self.version);
-        self.call("Emulation.setUserAgentOverride", what, SOON)?;
+    /// Waits until the browser has handed over the last picture. It goes on with that when nobody wants it any
+    /// more, and gives the page the size back then that it had before, whatever came in between.
+    fn finish_drawing(&mut self) -> Result<(), Stop> {
+        while let Some((_, end)) = self.drawing {
+            match self.hear(Some(end)) {
+                Ok(_) => {}
+                Err(Stop::Late) => self.drawing = None,
+                Err(stop) => return Err(stop),
+            }
+        }
         Ok(())
     }
 
@@ -415,26 +484,40 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
             (self.tell)(News::NoCapture(Trouble::NoPicture));
             return Ok(());
         };
-        let place = self.place()?;
         self.can_stop = true;
         let width = f64::from(view.zoom) * f64::from(device.size().w);
-        let shots = self.shots(devices, place.map(|place| place.world), width);
+        let mut place = None;
+        let shots = self.place().and_then(|found| {
+            place = found;
+            self.shots(devices, found.map(|place| place.world), width)
+        });
         self.can_stop = false;
-        let news = match shots {
-            Ok(shots) => News::Captured(shots),
-            Err(Stop::Over) => return Err(Stop::Over),
-            Err(Stop::Cancelled) => News::Cancelled,
-            Err(Stop::Late | Stop::Refused) => News::NoCapture(Trouble::NoPicture),
-        };
-        only_if_over(self.show(device, view))?;
-        if let Some(place) = place {
-            self.go_back(place)?;
+        match shots {
+            Ok(shots) => {
+                self.put_back(device, view, place)?;
+                (self.tell)(News::Captured(shots));
+                Ok(())
+            }
+            Err(Stop::Over) => Err(Stop::Over),
+            // The page may be too busy to answer, and people should not have to wait for that.
+            Err(stop) => {
+                (self.tell)(match stop {
+                    Stop::Cancelled => News::Cancelled,
+                    _ => News::NoCapture(Trouble::NoPicture),
+                });
+                self.put_back(device, view, place)
+            }
         }
-        (self.tell)(news);
-        Ok(())
     }
 
-    /// `width` is how wide the page is in the window, so that people see all of it meanwhile.
+    /// The page is again as people looked at it.
+    fn put_back(&mut self, device: Device, view: View, place: Option<Place>) -> Result<(), Stop> {
+        only_if_over(self.show(device, view))?;
+        place.map_or(Ok(()), |place| self.go_back(place))
+    }
+
+    /// The page on each of the devices, without those where that does not work. `width` is how wide the page is
+    /// in the window, so that people see all of it meanwhile.
     fn shots(
         &mut self,
         devices: &[Device],
@@ -458,7 +541,16 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
                 of: devices.len(),
             });
             let zoom = (width / f64::from(device.size().w)).clamp(0.05, 1.0) as f32;
-            shots.push(self.shot(*device, world, zoom)?);
+            match self.shot(*device, world, zoom) {
+                Ok(shot) => shots.push(shot),
+                // It hangs. The others would take as long.
+                Err(Stop::Late) if self.drawing.is_some() => break,
+                Err(Stop::Late | Stop::Refused) => {}
+                Err(stop) => return Err(stop),
+            }
+        }
+        if shots.is_empty() {
+            return Err(Stop::Refused);
         }
         Ok(shots)
     }
@@ -507,8 +599,8 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
         });
         match found {
             Ok(place) => Ok(Some(place)),
-            Err(Stop::Over) => Err(Stop::Over),
-            Err(_) => Ok(None),
+            Err(Stop::Late | Stop::Refused) => Ok(None),
+            Err(stop) => Err(stop),
         }
     }
 
@@ -545,7 +637,9 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
                 "optimizeForSpeed": true,
                 "clip": { "x": 0, "y": from, "width": course.page.w, "height": height, "scale": scale },
             });
-            let answer = self.call("Page.captureScreenshot", what, STRIP)?;
+            let id = self.send("Page.captureScreenshot", &what)?;
+            self.drawing = Some((id, Instant::now() + STRIP + SOON));
+            let answer = self.answer(id, STRIP)?;
             let png = answer.bytes("data").ok_or(Stop::Refused)?;
             Ok::<_, Stop>((height * course.density, png))
         });
@@ -582,6 +676,24 @@ fn major(product: &str) -> String {
         .take_while(char::is_ascii_digit)
         .take(6)
         .collect()
+}
+
+/// What to ask for so that pages take the browser for one on this device.
+fn pose(device: Device, version: &str) -> [(&'static str, Value); 3] {
+    let has_touch = device.has_touch();
+    let fingers = if has_touch { 5 } else { 1 };
+    let kind = if has_touch { "mobile" } else { "desktop" };
+    [
+        (
+            "Emulation.setTouchEmulationEnabled",
+            json!({ "enabled": has_touch, "maxTouchPoints": fingers }),
+        ),
+        (
+            "Emulation.setEmitTouchEventsForMouse",
+            json!({ "enabled": has_touch, "configuration": kind }),
+        ),
+        ("Emulation.setUserAgentOverride", agent(device, version)),
+    ]
 }
 
 /// How the browser introduces itself to pages. On a desktop it is what it is.

@@ -47,7 +47,7 @@ use crate::{
     host::Waker,
     photo::{self, Refused},
     pipe::{receive_png, send_png},
-    shell,
+    programs, shell,
 };
 
 /// Starts the program as the file dialog. After it comes how wide and how high the picture may be. The
@@ -146,7 +146,7 @@ impl Opener {
 }
 
 fn start(mut command: Command, room: PxSize, waker: Waker) -> io::Result<Asking> {
-    let mut child = command.stdout(Stdio::piped()).spawn()?;
+    let mut child = programs::spawn(command.stdout(Stdio::piped()))?;
     // SAFETY: passes on the right to come to the front, which people's click gave us.
     unsafe {
         let _ = AllowSetForegroundWindow(child.id());

@@ -153,11 +153,21 @@ pub struct Pictures {
     behind: Option<Behind>,
     /// The offer is kept off the clipboard since this count, because nobody may paste it as it is.
     held: Option<CopyCount>,
+    /// With this picture in it the set does not get onto the clipboard, whatever people copy.
+    unfit: Option<PictureId>,
+    /// What the app has put there last that is no picture.
+    other: Option<CopyCount>,
     /// How many steps of it are known to be unreadable.
     left_out: usize,
     /// How dense the screen was that people captured last.
     dpi: u32,
+    copies: Copies,
 }
+
+/// How many times people have made something ready to paste. Whoever remembers it can tell later whether
+/// they have done so again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Copies(u64);
 
 impl Pictures {
     pub fn new(tools: Tools) -> Self {
@@ -171,9 +181,33 @@ impl Pictures {
             offer: None,
             behind: None,
             held: None,
+            unfit: None,
+            other: None,
             left_out: 0,
             dpi: 96,
+            copies: Copies::default(),
         }
+    }
+
+    pub fn copies(&self) -> Copies {
+        self.copies
+    }
+
+    fn count_copy(&mut self) {
+        self.copies.0 += 1;
+    }
+
+    /// Something of the app that is no picture is on the clipboard since `put`, such as a video or words.
+    pub fn count_other(&mut self, put: CopyCount) {
+        self.count_copy();
+        self.other = Some(put);
+    }
+
+    /// Whether people would still paste something that they made ready after `since`.
+    pub fn has_newer(&self, since: Copies) -> bool {
+        let is_picture = self.offer.is_some() && self.would_paste();
+        let is_there = is_picture || self.other == Some(self.tools.clipboard.count());
+        self.copies > since && is_there
     }
 
     // The latest picture
@@ -181,30 +215,47 @@ impl Pictures {
     /// Takes a new capture in and makes it ready to paste, with its set if one is open.
     pub fn take(&mut self, picture: Picture, dpi: u32) -> Taken {
         self.dpi = dpi;
-        self.take_in(self.shelve(picture), None)
+        let taken = self.take_in(self.shelve(picture), None);
+        self.copy_latest();
+        taken
     }
 
-    /// The same for a web page.
-    pub fn take_page(&mut self, page: Page) -> Taken {
-        self.take_in(self.shelve_page(&page), Some(page.look))
+    /// The same for a web page. `quietly` means that it does not take the place of what people would paste
+    /// now. A set that they would paste still grows with it.
+    pub fn take_page(&mut self, page: Page, quietly: bool) -> Taken {
+        let is_ready = self.is_set_ready();
+        let taken = self.take_in(self.shelve_page(&page), Some(page.look));
+        if is_ready && matches!(taken, Taken::Step(_)) {
+            // While it is held back it stays so.
+            self.follow();
+        } else if !quietly {
+            self.copy_latest();
+        }
+        taken
     }
 
-    /// Takes in several web pages at once. They join the open set, or become a new one, and all of the set
-    /// is ready to paste. An open set without room for all of them stays as it is.
-    pub fn take_pages(&mut self, pages: Vec<Page>) -> Result<(), CollectError> {
+    /// Takes in several web pages at once, and answers how many of them. They join the open set as long as that
+    /// has room, or become a new one. One that cannot be kept leaves the others alone. `quietly` means the same
+    /// as for one page, so a set that was ended goes on if people would paste it now.
+    pub fn take_pages(&mut self, pages: Vec<Page>, quietly: bool) -> usize {
         if pages.is_empty() {
-            return Ok(());
+            return 0;
         }
-        if self.room() < pages.len() {
-            return Err(SetError::Full.into());
-        }
+        let was_open = self.is_open;
+        let is_ready = self.is_set_ready();
+        self.is_open |= quietly && is_ready;
+        let grows = self.is_open && is_ready;
         if !self.is_open {
             self.empty_set();
         }
+        let mut kept = 0;
         // Each one is gone again before the next is unpacked.
         for page in pages {
             let shelf = self.shelve_page(&page);
-            let id = self.join(&shelf, Some(page.look))?;
+            let Ok(id) = self.join(&shelf, Some(page.look)) else {
+                continue;
+            };
+            kept += 1;
             self.is_open = true;
             self.latest = Some(Latest {
                 shelf,
@@ -212,8 +263,21 @@ impl Pictures {
                 look: Some(page.look),
             });
         }
-        self.copy_set();
-        Ok(())
+        if kept == 0 {
+            self.is_open = was_open;
+        }
+        if kept > 0 && !grows && !quietly {
+            self.copy_set();
+        } else {
+            // It is larger now, or what was offered has gone with the old one.
+            self.follow();
+        }
+        kept
+    }
+
+    /// Whether the set can take no more pictures, open or not.
+    pub fn is_full(&self) -> bool {
+        self.collect.set().is_full()
     }
 
     /// How many more pictures the set can hold that they would join.
@@ -232,7 +296,6 @@ impl Pictures {
             (None, Taken::Alone)
         };
         self.latest = Some(Latest { shelf, id, look });
-        self.copy_latest();
         taken
     }
 
@@ -344,10 +407,19 @@ impl Pictures {
 
     fn offer(&mut self, offer: Offer) -> Result<(), PortError> {
         self.held = None;
+        self.count_copy();
+        let waits = self.holds_set() && matches!(offer, Offer::Set(_));
         let then = self.tools.clipboard.count();
-        let done = self.tools.clipboard.offer(offer.what());
+        let done = if waits {
+            Ok(())
+        } else {
+            self.tools.clipboard.offer(offer.what())
+        };
         self.offer = Some(offer);
-        self.behind = done.is_err().then_some(Behind::Other(then));
+        self.behind = (waits || done.is_err()).then_some(Behind::Other(then));
+        if waits {
+            self.hold_back();
+        }
         done
     }
 
@@ -386,7 +458,16 @@ impl Pictures {
 
     /// Whether people would paste the set, with this picture in it.
     pub fn offers_in_set(&self, id: PictureId) -> bool {
-        matches!(self.offer, Some(Offer::Set(_))) && self.has(id) && self.would_paste()
+        self.offers_set() && self.has(id) && self.would_paste()
+    }
+
+    /// Whether people would paste the set, with something in it.
+    fn is_set_ready(&self) -> bool {
+        self.offers_set() && !self.collect.set().is_empty() && self.would_paste()
+    }
+
+    fn offers_set(&self) -> bool {
+        matches!(self.offer, Some(Offer::Set(_)))
     }
 
     /// Takes what we offered off the clipboard, because it must not be pasted any more.
@@ -406,11 +487,12 @@ impl Pictures {
             return true;
         }
         let clipboard = &self.tools.clipboard;
+        let is_ours = clipboard.is_ours();
         let then = match self.behind {
             // It never got there.
-            Some(Behind::Other(then)) => then,
+            Some(Behind::Other(then)) if !is_ours => then,
             // Somebody else has copied since.
-            _ if !clipboard.is_ours() => {
+            _ if !is_ours => {
                 (self.offer, self.behind) = (None, None);
                 return true;
             }
@@ -422,8 +504,19 @@ impl Pictures {
         true
     }
 
+    /// This picture may still show what people want to cover. Until `let_go` no set with it gets onto the
+    /// clipboard, whoever copies it.
+    pub fn hold_set(&mut self, id: PictureId) {
+        self.unfit = Some(id);
+    }
+
+    fn holds_set(&self) -> bool {
+        self.unfit.is_some_and(|id| self.has(id))
+    }
+
     /// Offers what was held back, as it is now. What another program copied since stays.
     pub fn let_go(&mut self) {
+        self.unfit = None;
         if let Some(then) = self.held.take() {
             self.behind = Some(Behind::Other(then));
             self.renew();
@@ -468,6 +561,9 @@ impl Pictures {
             *shelf = new.clone();
             // Nobody pressed copy for this one, so the clipboard history does not get it.
             *chosen = false;
+            if self.would_paste() {
+                self.count_copy();
+            }
             self.renew();
         }
     }
@@ -498,12 +594,26 @@ impl Pictures {
         }
         let latest = self.latest.as_ref().ok_or(SetError::NotFound)?;
         let (shelf, look) = (latest.shelf.clone(), latest.look);
+        // What nobody may paste alone they may not paste with the set either.
+        let is_alone =
+            matches!(&self.offer, Some(Offer::One { shelf: one, .. }) if Rc::ptr_eq(one, &shelf));
+        let is_held = is_alone && self.held.is_some();
         self.empty_set();
-        let id = self.join(&shelf, look)?;
+        let id = match self.join(&shelf, look) {
+            Ok(id) => id,
+            Err(why) => {
+                // What was offered may have gone with the old set.
+                self.follow();
+                return Err(why);
+            }
+        };
         if let Some(latest) = &mut self.latest {
             latest.id = Some(id);
         }
         self.is_open = true;
+        if is_held {
+            self.unfit = Some(id);
+        }
         self.copy_set();
         Ok(())
     }
@@ -519,6 +629,10 @@ impl Pictures {
     pub fn end_set(&mut self) {
         self.settle();
         self.is_open = false;
+        if self.is_set_ready() {
+            // They go to paste it now.
+            self.count_copy();
+        }
     }
 
     /// Goes on with the set that was ended last, as long as the latest picture belongs to it.
@@ -534,8 +648,7 @@ impl Pictures {
 
     /// Whether pasting gives all of the set as it is now.
     pub fn is_set_copied(&self) -> bool {
-        let is_offered = matches!(self.offer, Some(Offer::Set(_)));
-        is_offered && !self.is_behind() && self.tools.clipboard.is_ours()
+        self.offers_set() && !self.is_behind() && self.tools.clipboard.is_ours()
     }
 
     pub fn copy_set(&mut self) {
@@ -667,7 +780,7 @@ impl Pictures {
 
     /// After a change to the set: if it was ready to paste, it is copied again as it is now.
     fn follow(&mut self) {
-        if matches!(self.offer, Some(Offer::Set(_))) {
+        if self.offers_set() {
             self.renew();
         }
     }
@@ -685,8 +798,26 @@ impl Pictures {
             Some(one) => Some(one.clone()),
             None => return,
         };
+        let is_set = matches!(offer, Some(Offer::Set(_)));
+        // Without the picture that it waited for, the set is fit to be pasted.
+        if is_set
+            && self.unfit.is_some_and(|id| !self.has(id))
+            && let Some(then) = self.held.take()
+        {
+            self.behind = Some(Behind::Other(then));
+        }
         if self.held.is_some() {
+            if offer.is_none() {
+                self.held = None;
+            }
             self.offer = offer;
+            return;
+        }
+        if is_set && self.holds_set() {
+            self.offer = offer;
+            if !self.hold_back() {
+                self.behind = self.behind.or(Some(Behind::Older));
+            }
             return;
         }
         let clipboard = &self.tools.clipboard;
@@ -1424,7 +1555,7 @@ mod tests {
     fn web_pages_become_a_set_of_their_own_that_is_ready_to_paste() {
         let mut r = rig();
         r.take(1);
-        r.pictures.take_pages(three()).unwrap();
+        assert_eq!(r.pictures.take_pages(three(), false), 3);
         assert_eq!(devices(&r.pictures), Device::ALL.map(Some));
         assert!(r.pictures.is_set_copied());
         assert_eq!(r.pictures.copied(), Copied::Set(3));
@@ -1437,25 +1568,319 @@ mod tests {
     }
 
     #[test]
-    fn web_pages_join_an_open_set_only_if_all_of_them_find_room() {
+    fn web_pages_join_an_open_set_as_long_as_it_has_room() {
         let mut r = rig().with_set(MAX_PICTURES as u32 - 3);
         assert_eq!(r.pictures.room(), 3);
-        r.pictures.take_pages(three()).unwrap();
+        assert_eq!(r.pictures.take_pages(three(), false), 3);
         assert_eq!(r.pictures.room(), 0);
 
         let mut r = rig().with_set(MAX_PICTURES as u32 - 2);
         let before = r.ids();
-        let full = CollectError::Set(SetError::Full);
-        assert_eq!(r.pictures.take_pages(three()), Err(full));
-        assert_eq!(r.ids(), before);
+        assert_eq!(r.pictures.take_pages(three(), false), 2);
+        assert_eq!(r.ids()[..before.len()], before);
+        assert_eq!(r.pictures.room(), 0);
+        assert!(r.pictures.is_set_copied());
         r.pictures.end_set();
         assert_eq!(r.pictures.room(), MAX_PICTURES);
     }
 
     #[test]
+    fn a_web_page_that_cannot_be_kept_leaves_the_others_alone() {
+        let mut r = rig();
+        let mut pages = three();
+        pages[1].png = vec![1, 2, 3].into();
+        assert_eq!(r.pictures.take_pages(pages, false), 2);
+        let rest = [Some(Device::Phone), Some(Device::Desktop)];
+        assert_eq!(devices(&r.pictures), rest);
+        assert!(r.pictures.is_set_copied());
+        // Without any there is no set.
+        let mut r = rig();
+        let mut pages = three();
+        for page in &mut pages {
+            page.png = vec![1, 2, 3].into();
+        }
+        assert_eq!(r.pictures.take_pages(pages, false), 0);
+        assert!(r.pictures.open_set().is_none());
+    }
+
+    #[test]
+    fn a_web_page_does_not_take_the_place_of_what_people_would_paste_now() {
+        let phone = || page(Device::Phone, 78, 900);
+        // A picture alone.
+        let mut r = rig();
+        r.take(1);
+        let shelf = r.pictures.latest().unwrap().clone();
+        assert_eq!(r.pictures.take_page(phone(), true), Taken::Alone);
+        assert!(r.pictures.offers_alone(&shelf));
+        assert_eq!(r.pictures.copied(), Copied::No);
+        // They can still get the page.
+        r.pictures.copy_latest();
+        assert_eq!(r.pictures.copied(), Copied::Picture);
+
+        // Next to an open set, which the page joins all the same.
+        let mut r = rig().with_set(2);
+        r.pictures.leave_out_latest();
+        let shelf = r.pictures.latest().unwrap().clone();
+        assert_eq!(r.pictures.take_page(phone(), true), Taken::Step(2));
+        assert!(r.pictures.offers_alone(&shelf));
+        assert!(!r.pictures.is_set_copied());
+
+        // A set that was ended. It stays as it is.
+        let mut r = rig().with_set(2);
+        r.pictures.end_set();
+        assert_eq!(r.pictures.take_page(phone(), true), Taken::Alone);
+        assert!(r.pictures.is_set_copied());
+    }
+
+    #[test]
+    fn several_web_pages_do_not_take_the_place_of_what_people_would_paste_now() {
+        // A picture alone.
+        let mut r = rig();
+        r.take(1);
+        let shelf = r.pictures.latest().unwrap().clone();
+        assert_eq!(r.pictures.take_pages(three(), true), 3);
+        assert_eq!(devices(&r.pictures), Device::ALL.map(Some));
+        assert!(r.pictures.offers_alone(&shelf));
+        assert!(!r.pictures.is_set_copied());
+
+        // A set, whether it was ended or not. It grows, and nothing of it is lost.
+        for is_ended in [false, true] {
+            let mut r = rig().with_set(2);
+            let before = r.ids();
+            if is_ended {
+                r.pictures.end_set();
+            }
+            assert_eq!(r.pictures.take_pages(three(), true), 3);
+            assert_eq!(r.ids()[..2], before);
+            assert_eq!(r.pictures.copied(), Copied::Set(5));
+        }
+
+        // The latest picture is no longer in it.
+        let mut r = rig().with_set(3);
+        let before = r.ids();
+        r.pictures.remove(before[2], Instant::now());
+        r.pictures.end_set();
+        assert_eq!(r.pictures.take_pages(three(), true), 3);
+        assert_eq!(r.ids()[..2], before[..2]);
+        assert_eq!(r.pictures.copied(), Copied::Set(5));
+    }
+
+    #[test]
+    fn what_people_make_ready_to_paste_counts_as_newer_as_long_as_it_is_there() {
+        let mut r = rig();
+        assert!(!r.pictures.has_newer(r.pictures.copies()));
+        r.take(1);
+        let since = r.pictures.copies();
+        assert!(!r.pictures.has_newer(since));
+        let shelf = r.pictures.latest().unwrap().clone();
+        let ways: [fn(&mut Rig, &Rc<Shelf>); 5] = [
+            |r, _| assert_eq!(r.take(2), Taken::Alone),
+            |r, shelf| r.pictures.copy_other(shelf).unwrap(),
+            |r, shelf| r.pictures.copy_chosen(shelf).unwrap(),
+            |r, _| r.pictures.start_set().unwrap(),
+            // They mean to paste it now.
+            |r, _| r.pictures.end_set(),
+        ];
+        for copy in ways {
+            let since = r.pictures.copies();
+            copy(&mut r, &shelf);
+            assert!(r.pictures.has_newer(since));
+            assert!(!r.pictures.has_newer(r.pictures.copies()));
+        }
+        r.pictures.take_back();
+        assert!(!r.pictures.has_newer(since));
+    }
+
+    #[test]
+    fn a_set_that_is_held_back_stays_so_when_web_pages_join_it() {
+        for quietly in [false, true] {
+            let mut r = rig().with_set(2);
+            assert!(r.pictures.hold_back() && !r.board.is_ours());
+            let phone = page(Device::Phone, 78, 900);
+            assert_eq!(r.pictures.take_page(phone, quietly), Taken::Step(3));
+            assert_eq!(r.pictures.take_pages(three(), quietly), 3);
+            assert!(!r.board.is_ours());
+            r.pictures.let_go();
+            assert_eq!(r.pictures.copied(), Copied::Set(6));
+        }
+    }
+
+    #[test]
+    fn a_set_that_must_not_be_pasted_yet_waits_whoever_copies_it() {
+        let ways: [fn(&mut Rig); 5] = [
+            |r| assert_eq!(r.take(3), Taken::Step(3)),
+            |r| r.pictures.copy_set(),
+            |r| r.pictures.copy_latest(),
+            |r| {
+                let phone = page(Device::Phone, 78, 900);
+                assert_eq!(r.pictures.take_page(phone, false), Taken::Step(3));
+            },
+            |r| assert_eq!(r.pictures.take_pages(three(), false), 3),
+        ];
+        // Before that the set is ready to paste, held back, or not what people would paste.
+        for before in 0..3 {
+            for copy in ways {
+                let mut r = rig().with_set(2);
+                if before == 1 {
+                    assert!(r.pictures.hold_back());
+                } else if before == 2 {
+                    let alone = r.edited(9);
+                    r.pictures.copy_chosen(&alone).unwrap();
+                }
+                r.pictures.hold_set(r.ids()[1]);
+                copy(&mut r);
+                r.pictures.catch_up();
+                assert!(!r.board.is_ours());
+                assert_eq!(r.pictures.copied(), Copied::No);
+                let all = r.ids().len();
+                r.pictures.let_go();
+                assert_eq!(r.pictures.copied(), Copied::Set(all));
+                assert!(r.board.is_whole_set());
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_set_does_not_wait_for_what_was_in_the_old_one() {
+        let mut r = rig().with_set(2);
+        r.pictures.hold_set(r.ids()[1]);
+        r.pictures.end_set();
+        assert_eq!(r.pictures.take_pages(three(), false), 3);
+        assert_eq!(r.pictures.copied(), Copied::Set(3));
+        assert!(r.board.is_whole_set());
+    }
+
+    #[test]
+    fn a_set_waits_only_as_long_as_the_picture_is_in_it() {
+        let mut r = rig().with_set(3);
+        let ids = r.ids();
+        r.pictures.hold_set(ids[1]);
+        assert!(r.pictures.hold_back() && !r.board.is_ours());
+        r.pictures.remove(ids[1], Instant::now());
+        assert_eq!(r.pictures.copied(), Copied::Set(2));
+        assert!(r.board.is_ours());
+        assert_eq!(r.take(4), Taken::Step(3));
+        assert_eq!(r.pictures.copied(), Copied::Set(3));
+        // People bring it back.
+        r.pictures.put_back().unwrap();
+        assert!(!r.board.is_ours());
+        r.pictures.copy_set();
+        assert!(!r.board.is_ours());
+        r.pictures.let_go();
+        assert_eq!(r.pictures.copied(), Copied::Set(4));
+    }
+
+    #[test]
+    fn a_set_that_changes_while_a_program_reads_the_clipboard_still_waits() {
+        let mut r = rig().with_set(2);
+        let ids = r.ids();
+        r.pictures.hold_set(ids[1]);
+        r.board.refuses.set(true);
+        r.take(3);
+        // Nothing but the set as it was before is there, whatever changes in it now.
+        let offers = r.board.offers.get();
+        r.board.refuses.set(false);
+        r.pictures.remove(ids[0], Instant::now());
+        assert_eq!(r.board.offers.get(), offers);
+        assert!(!r.board.is_ours() && !r.pictures.is_behind());
+        r.pictures.let_go();
+        assert_eq!(r.pictures.copied(), Copied::Set(2));
+    }
+
+    #[test]
+    fn a_set_that_begins_with_a_picture_that_is_held_back_waits_with_it() {
+        let mut r = rig();
+        r.take(1);
+        assert!(r.pictures.hold_back());
+        r.pictures.start_set().unwrap();
+        assert!(!r.board.is_ours());
+        r.pictures.let_go();
+        assert_eq!(r.pictures.copied(), Copied::Set(1));
+    }
+
+    #[test]
+    fn a_program_that_reads_the_clipboard_delays_only_the_holding_back() {
+        let mut r = rig().with_set(2);
+        r.pictures.hold_set(r.ids()[1]);
+        r.board.refuses.set(true);
+        r.take(3);
+        r.pictures.catch_up();
+        // It still has what was there before.
+        assert!(r.board.is_ours() && !r.pictures.hold_back());
+        r.board.refuses.set(false);
+        r.pictures.catch_up();
+        assert!(!r.board.is_ours());
+        r.pictures.let_go();
+        assert_eq!(r.pictures.copied(), Copied::Set(3));
+    }
+
+    #[test]
+    fn a_video_or_words_count_as_newer_as_long_as_they_are_there() {
+        let mut r = rig();
+        r.take(1);
+        let since = r.pictures.copies();
+        r.board.someone_else_copies();
+        r.pictures.count_other(r.board.count());
+        assert!(r.pictures.has_newer(since));
+        assert!(!r.pictures.has_newer(r.pictures.copies()));
+        assert_eq!(r.pictures.take_pages(three(), true), 3);
+        assert!(!r.board.is_ours());
+
+        // To go on with an older picture does not make them newer.
+        let mut r = rig();
+        r.take(1);
+        r.board.someone_else_copies();
+        r.pictures.count_other(r.board.count());
+        let since = r.pictures.copies();
+        let old = r.pictures.latest().unwrap().clone();
+        let new = r.edited(2);
+        r.pictures.outdate(&old, &new);
+        assert!(!r.pictures.has_newer(since));
+
+        // Something else took their place.
+        r.pictures.count_other(r.board.count());
+        r.board.someone_else_copies();
+        assert!(!r.pictures.has_newer(since));
+    }
+
+    #[test]
+    fn a_set_that_was_ended_stays_so_when_no_web_page_joins_it() {
+        let mut r = rig().with_set(MAX_PICTURES as u32);
+        r.pictures.end_set();
+        assert_eq!(r.pictures.take_pages(three(), true), 0);
+        assert!(r.pictures.open_set().is_none());
+        assert_eq!(r.pictures.copied(), Copied::Set(MAX_PICTURES));
+        assert_eq!(r.take(1), Taken::Alone);
+    }
+
+    #[test]
+    fn nothing_is_tried_again_for_a_set_that_became_empty_while_it_was_held_back() {
+        let mut r = rig().with_set(1);
+        assert!(r.pictures.hold_back());
+        r.pictures.remove(r.ids()[0], Instant::now());
+        r.pictures.let_go();
+        assert!(!r.pictures.is_behind());
+        assert_eq!(r.pictures.copied(), Copied::No);
+    }
+
+    #[test]
+    fn nothing_of_a_set_is_offered_once_its_pictures_are_gone() {
+        let mut r = rig().with_set(2);
+        r.pictures.end_set();
+        let mut pages = three();
+        for page in &mut pages {
+            page.png = vec![1, 2, 3].into();
+        }
+        assert_eq!(r.pictures.take_pages(pages, false), 0);
+        assert!(!r.pictures.is_set_copied());
+        assert_eq!(r.pictures.copied(), Copied::No);
+        assert!(!r.board.is_ours());
+    }
+
+    #[test]
     fn a_web_page_alone_keeps_its_device_when_it_begins_a_set() {
         let mut r = rig();
-        let taken = r.pictures.take_page(page(Device::Phone, 78, 900));
+        let taken = r.pictures.take_page(page(Device::Phone, 78, 900), false);
         assert_eq!(taken, Taken::Alone);
         r.pictures.start_set().unwrap();
         r.take(2);
@@ -1469,7 +1894,7 @@ mod tests {
     #[test]
     fn the_small_picture_of_a_long_page_shows_its_top() {
         let mut r = rig();
-        r.pictures.take_pages(three()).unwrap();
+        assert_eq!(r.pictures.take_pages(three(), false), 3);
         let sizes: Vec<_> = r
             .ids()
             .into_iter()
@@ -1494,7 +1919,7 @@ mod tests {
             String::from_utf8_lossy(&out[..length]).into_owned()
         };
         let mut r = rig();
-        r.pictures.take_pages(three()).unwrap();
+        assert_eq!(r.pictures.take_pages(three(), false), 3);
         let page = text(&r);
         assert!(page.contains("None Some(Phone)"));
         // As large as on a screen: 96 of the page to the inch, and 192 dots.

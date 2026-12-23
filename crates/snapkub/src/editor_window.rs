@@ -5,7 +5,7 @@ use std::{borrow::Cow, time::Instant};
 
 use application::{
     edit::{Editing, Tool},
-    ports::PortError,
+    ports::{CopyCount, PortError},
 };
 use domain::{
     document::{Choices, DocumentError},
@@ -194,6 +194,11 @@ impl EditorWindow {
 
     pub fn is_active(&self) -> bool {
         self.panel.is_active()
+    }
+
+    /// Words that people have copied in it since the last call.
+    pub fn newly_copied(&self) -> Option<CopyCount> {
+        self.panel.newly_copied()
     }
 
     pub fn is_dirty(&self) -> bool {

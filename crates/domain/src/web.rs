@@ -159,22 +159,53 @@ impl Address {
     }
 }
 
+/// What people do not have although they asked for it, once the page is captured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lack {
+    /// There is no picture for these. Without a picture for any device there would be no capture.
+    missing: [Option<Device>; 2],
+    /// The page goes on below one of the pictures.
+    pub is_cut: bool,
+}
+
+impl Lack {
+    pub fn new(missing: impl IntoIterator<Item = Device>, is_cut: bool) -> Self {
+        let mut missing = missing.into_iter();
+        Self {
+            missing: [missing.next(), missing.next()],
+            is_cut,
+        }
+    }
+
+    pub fn missing(&self) -> impl Iterator<Item = Device> + use<> {
+        self.missing.into_iter().flatten()
+    }
+}
+
 /// Whether others can listen to what goes to the page at this address and back. Only what is known to be safe
-/// counts as that.
-pub fn is_unsafe(address: &str) -> bool {
+/// counts as that. With a bad certificate nobody knows who is at the other end.
+pub fn is_unsafe(address: &str, has_bad_certificate: bool) -> bool {
+    // There is no page yet.
+    if address.is_empty() {
+        return false;
+    }
     // A page that another one made. It is as safe as that one.
     let address = ["blob:", "filesystem:"]
         .into_iter()
         .find_map(|made| address.strip_prefix(made))
         .unwrap_or(address);
-    let (scheme, rest) = address.split_once(':').unwrap_or_default();
+    let Some((scheme, rest)) = address.split_once(':') else {
+        return true;
+    };
+    let stays_here = || {
+        let host = rest.strip_prefix("//").and_then(host_of);
+        host.is_some_and(is_here)
+    };
     match scheme {
-        // Nothing, or pages that the browser makes itself.
-        "" | "https" | "about" | "data" | "edge" | "chrome" | "chrome-error" => false,
-        "http" => {
-            let host = rest.strip_prefix("//").and_then(host_of);
-            !host.is_some_and(is_here)
-        }
+        // The browser makes these itself.
+        "about" | "data" | "edge" | "chrome" | "chrome-error" => false,
+        "https" => has_bad_certificate && !stays_here(),
+        "http" => !stays_here(),
         _ => true,
     }
 }
@@ -514,8 +545,12 @@ mod tests {
             "filesystem:http://a.com/1",
             "ftp://a.com/",
             "http://",
+            // One that a page without a name of its own has made.
+            "blob:null/1",
+            "blob:",
+            "https",
         ] {
-            assert!(is_unsafe(address), "{address}");
+            assert!(is_unsafe(address, false), "{address}");
         }
         for address in [
             "https://a.com/",
@@ -529,7 +564,23 @@ mod tests {
             "about:blank",
             "",
         ] {
-            assert!(!is_unsafe(address), "{address}");
+            assert!(!is_unsafe(address, false), "{address}");
+        }
+        for address in [
+            "https://a.com/",
+            "blob:https://a.com/1",
+            "https://a.com#localhost",
+        ] {
+            assert!(is_unsafe(address, true), "{address}");
+        }
+        // People who build a page make certificates of their own.
+        for address in [
+            "https://localhost:3000/",
+            "https://127.0.0.1/",
+            "about:blank",
+            "",
+        ] {
+            assert!(!is_unsafe(address, true), "{address}");
         }
     }
 

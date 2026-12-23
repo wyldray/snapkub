@@ -41,7 +41,7 @@ use crate::{
     file_dialog,
     host::Waker,
     pipe::{receive_png, send_png},
-    shell,
+    programs, shell,
 };
 
 /// Starts the program as the file dialog. The picture comes in through the standard input.
@@ -80,10 +80,8 @@ impl Saver {
 
     pub fn ask(&mut self, png: Arc<[u8]>) -> Result<(), PortError> {
         let start = || {
-            let mut child = Command::new(std::env::current_exe()?)
-                .arg(FLAG)
-                .stdin(Stdio::piped())
-                .spawn()?;
+            let mut command = Command::new(std::env::current_exe()?);
+            let mut child = programs::spawn(command.arg(FLAG).stdin(Stdio::piped()))?;
             // SAFETY: passes on the right to come to the front, which people's click gave us.
             unsafe {
                 let _ = AllowSetForegroundWindow(child.id());

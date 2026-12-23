@@ -6,13 +6,13 @@ use std::{borrow::Cow, time::Instant};
 use domain::{
     geometry::{DipPoint, DipRect, DipSize, Scale},
     motion,
-    web::{Device, Trouble},
+    web::{Device, Lack, Trouble},
 };
 use platform::event_loop::Next;
 
 pub use crate::editor::Change;
 use crate::{
-    below::{self, Below},
+    below::Below,
     icons,
     painter::{Align, Painter, Type},
     panel::{Control, Kind, View},
@@ -49,10 +49,8 @@ pub enum SizesStage {
         of: usize,
     },
     Failed(Trouble),
-    /// There is a capture, but the page goes on below it.
-    CutShort,
-    /// As `Looking`, but others can listen to what goes to the page and back.
-    Unsafe,
+    /// There are captures, but not all of what people wanted.
+    Captured(Lack),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +59,8 @@ pub struct SizesPanel {
     /// How large the page is in its window. At 1 it is as large as on the device.
     zoom: f32,
     stage: SizesStage,
+    /// Others can listen to what goes to the page and back.
+    is_unsafe: bool,
     scale: Scale,
     /// When the capture began.
     since: Instant,
@@ -68,7 +68,7 @@ pub struct SizesPanel {
     light: Option<f32>,
 }
 
-pub const ROW: f32 = 76.0;
+const ROW: f32 = 76.0;
 const PAD: f32 = 16.0;
 const EDGE: f32 = 12.0;
 const HEIGHT: f32 = 44.0;
@@ -109,6 +109,8 @@ const FAINT: f32 = 0.07;
 const NOTE_DEVICE: u32 = 1;
 const NOTE_CAPTURING: u32 = 2;
 const NOTE_BELOW: u32 = 3;
+const NOTE_UNSAFE: u32 = 4;
+const NOTE_CUT: u32 = 5;
 
 impl SizesPanel {
     /// `scale` is that of the screen the panel will stand on.
@@ -117,6 +119,7 @@ impl SizesPanel {
             device,
             zoom: 1.0,
             stage: SizesStage::Looking,
+            is_unsafe: false,
             scale,
             since: Instant::now(),
             light: None,
@@ -135,6 +138,16 @@ impl SizesPanel {
             self.light = None;
         }
         self.stage = stage;
+    }
+
+    /// Whether to warn people that others can listen. Nothing else that the panel has to say hides it.
+    pub fn set_unsafe(&mut self, is_unsafe: bool) {
+        self.is_unsafe = is_unsafe;
+    }
+
+    /// How high the panel is as long as people only look at a page.
+    pub const fn height(is_unsafe: bool) -> f32 {
+        ROW + Below::height(is_unsafe as usize)
     }
 
     fn is_capturing(&self) -> bool {
@@ -177,13 +190,25 @@ impl SizesPanel {
         }
     }
 
-    fn below(&self) -> Option<&'static str> {
+    /// The lines under the buttons, each with the number of its note.
+    fn below(&self) -> Vec<(u32, Cow<'static, str>)> {
+        let mut lines = Vec::new();
         match self.stage {
-            SizesStage::Failed(trouble) => Some(words::trouble(trouble)),
-            SizesStage::CutShort => Some(words::CUT_SHORT),
-            SizesStage::Unsafe => Some(words::UNSAFE),
-            _ => None,
+            SizesStage::Failed(trouble) => lines.push((NOTE_BELOW, words::trouble(trouble).into())),
+            SizesStage::Captured(lack) => {
+                if lack.missing().next().is_some() {
+                    lines.push((NOTE_BELOW, words::missing(lack.missing()).into()));
+                }
+                if lack.is_cut {
+                    lines.push((NOTE_CUT, words::CUT_SHORT.into()));
+                }
+            }
+            SizesStage::Looking | SizesStage::Opening | SizesStage::Capturing { .. } => {}
         }
+        if self.is_unsafe {
+            lines.push((NOTE_UNSAFE, words::UNSAFE.into()));
+        }
+        lines
     }
 
     /// Where the two lines at the left end are.
@@ -253,8 +278,7 @@ impl View for SizesPanel {
     type Command = SizesCommand;
 
     fn size(&self) -> DipSize {
-        let below = self.below().map_or(0.0, |_| below::HEIGHT);
-        DipSize::new(WIDTH, ROW + below)
+        DipSize::new(WIDTH, ROW + Below::height(self.below().len()))
     }
 
     fn controls(&self) -> Vec<Control<SizesCommand>> {
@@ -302,8 +326,8 @@ impl View for SizesPanel {
             let edge = SWITCH.inset(0.5);
             p.outline(edge, corner::BUTTON - 0.5, 1.0, theme.line);
         }
-        if let Some(words) = self.below() {
-            BELOW.paint(icons::WARNING, words, p, theme);
+        for (i, (_, words)) in self.below().iter().enumerate() {
+            BELOW.line(i).paint(icons::WARNING, words, p, theme);
         }
     }
 
@@ -364,17 +388,21 @@ impl View for SizesPanel {
             let words = format!("{} {}", self.heading(), self.detail());
             Note::new(NOTE_DEVICE, words, place)
         }];
-        if let Some(words) = self.below() {
-            notes.push(Note::new(NOTE_BELOW, words, BELOW.place()));
-        }
+        let below = self.below().into_iter().enumerate();
+        notes.extend(below.map(|(i, (number, words))| {
+            Note::new(number, words.into_owned(), BELOW.line(i).place())
+        }));
         notes
     }
 
     fn news(&self) -> Vec<String> {
-        match self.stage {
-            SizesStage::Capturing { .. } => vec![self.heading()],
-            _ => self.below().map(str::to_owned).into_iter().collect(),
-        }
+        // What stays true during a capture is not told again after it.
+        let heading = self.is_capturing().then(|| self.heading());
+        let below = self
+            .below()
+            .into_iter()
+            .map(|(_, words)| words.into_owned());
+        heading.into_iter().chain(below).collect()
     }
 }
 
@@ -384,12 +412,25 @@ mod tests {
 
     use super::*;
     use crate::{
+        below,
         heard::{assert_named, named, names},
         painter::Studio,
     };
 
     fn capturing(device: Device, number: usize, of: usize) -> SizesStage {
         SizesStage::Capturing { device, number, of }
+    }
+
+    /// All that can be missing of three captures.
+    fn lacks() -> impl Iterator<Item = Lack> {
+        let some = (0..7).map(|sum| {
+            let devices = Device::ALL.into_iter().enumerate();
+            devices.filter(move |(i, _)| sum & (1 << i) != 0)
+        });
+        some.flat_map(|some| {
+            let devices = some.map(|(_, device)| device);
+            [false, true].map(|is_cut| Lack::new(devices.clone(), is_cut))
+        })
     }
 
     fn stages() -> Vec<SizesStage> {
@@ -409,29 +450,31 @@ mod tests {
             .into_iter()
             .enumerate()
             .flat_map(|(i, device)| [capturing(device, 1, 1), capturing(device, i + 1, 3)]);
-        [
-            SizesStage::Looking,
-            SizesStage::Opening,
-            SizesStage::CutShort,
-            SizesStage::Unsafe,
-        ]
-        .into_iter()
-        .chain(captures)
-        .chain(troubles.map(SizesStage::Failed))
-        .collect()
+        [SizesStage::Looking, SizesStage::Opening]
+            .into_iter()
+            .chain(lacks().map(SizesStage::Captured))
+            .chain(captures)
+            .chain(troubles.map(SizesStage::Failed))
+            .collect()
     }
 
     fn all() -> Vec<SizesPanel> {
         let views = Device::ALL.map(|device| [(device, 1.0), (device, 0.6)]);
         let views = views.into_iter().flatten();
-        let panel = |(device, zoom), stage| {
-            let mut panel = SizesPanel::new(device, Scale::ONE);
-            panel.set_view(device, zoom);
-            panel.set_stage(stage);
-            panel
+        let panels = |(device, zoom), stage| {
+            [false, true].map(|is_unsafe| {
+                let mut panel = SizesPanel::new(device, Scale::ONE);
+                panel.set_view(device, zoom);
+                panel.set_stage(stage);
+                panel.set_unsafe(is_unsafe);
+                panel
+            })
         };
         views
-            .flat_map(|view| stages().into_iter().map(move |stage| panel(view, stage)))
+            .flat_map(|view| {
+                let stages = stages().into_iter();
+                stages.flat_map(move |stage| panels(view, stage))
+            })
             .collect()
     }
 
@@ -457,9 +500,11 @@ mod tests {
                 heading.max(detail) <= room.w,
                 "{panel:?}: {heading} {detail}"
             );
-            if let Some(words) = panel.below() {
+            for (i, (_, words)) in panel.below().iter().enumerate() {
                 let wide = studio.measure(words, below::STYLE);
-                assert!(wide <= BELOW.place().w, "{words}: {wide}");
+                let place = BELOW.line(i).place();
+                assert!(wide <= place.w, "{words}: {wide}");
+                assert!(place.bottom() <= panel.size().h, "{panel:?}");
             }
             let mut left = room.right();
             for c in panel.controls() {
@@ -477,11 +522,7 @@ mod tests {
     #[test]
     fn nothing_jumps_when_a_capture_begins_or_ends() {
         for panel in all() {
-            let h = if panel.below().is_some() {
-                ROW + below::HEIGHT
-            } else {
-                ROW
-            };
+            let h = ROW + Below::height(panel.below().len());
             assert_eq!(panel.size(), DipSize::new(WIDTH, h), "{:?}", panel.stage);
             let last = panel.controls().last().copied().unwrap();
             assert_eq!((last.command, last.place), (SizesCommand::Close, CLOSE));
@@ -511,6 +552,36 @@ mod tests {
             let works = matches!(c.command, SizesCommand::Show(_) | SizesCommand::Close);
             assert_eq!(c.kind != Kind::Off, works, "{:?}", c.command);
         }
+    }
+
+    #[test]
+    fn people_are_warned_of_an_unsafe_page_whatever_else_there_is_to_say() {
+        for stage in stages() {
+            let mut panel = SizesPanel::new(Device::Phone, Scale::ONE);
+            panel.set_stage(stage);
+            let warning = words::UNSAFE.to_owned();
+            assert!(!panel.news().contains(&warning));
+            panel.set_unsafe(true);
+            named(&assert_named(&panel, "unsafe"), words::UNSAFE);
+            // It is there all the time, so nobody hears it anew after each capture.
+            assert_eq!(panel.news().last(), Some(&warning), "{stage:?}");
+        }
+    }
+
+    #[test]
+    fn people_are_told_all_that_the_captures_lack() {
+        let mut panel = SizesPanel::new(Device::Phone, Scale::ONE);
+        panel.set_unsafe(true);
+        assert_eq!(panel.size().h, SizesPanel::height(true));
+        panel.set_stage(SizesStage::Captured(Lack::new([Device::Tablet], true)));
+        let missing = "ยังไม่มีภาพขนาดแท็บเล็ต เลือก \"แท็บเล็ต\" แล้วกด \"แคปขนาดนี้\"";
+        assert_eq!(panel.news(), [missing, words::CUT_SHORT, words::UNSAFE]);
+        assert_eq!(panel.size().h, ROW + Below::height(3));
+        panel.set_unsafe(false);
+        let two = [Device::Tablet, Device::Desktop];
+        panel.set_stage(SizesStage::Captured(Lack::new(two, false)));
+        let missing = "ยังไม่มีภาพขนาดแท็บเล็ตและเดสก์ท็อป เลือกทีละขนาด แล้วกด \"แคปขนาดนี้\"";
+        assert_eq!(panel.news(), [missing]);
     }
 
     #[test]

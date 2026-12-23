@@ -4,7 +4,7 @@
 use std::{rc::Rc, time::Instant};
 
 use application::{
-    ports::{PortError, TextReading},
+    ports::{CopyCount, PortError, TextReading},
     shelf::Shelf,
 };
 use domain::geometry::{PxPoint, PxRect};
@@ -58,6 +58,11 @@ impl Texts {
         if let Some(window) = &mut self.window {
             window.panel.rest();
         }
+    }
+
+    /// Words that people have copied in it since the last call.
+    pub fn newly_copied(&self) -> Option<CopyCount> {
+        self.window.as_ref()?.panel.newly_copied()
     }
 
     /// Where the panel stands.

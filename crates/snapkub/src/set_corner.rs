@@ -136,8 +136,8 @@ impl SetCorner {
         }
     }
 
-    /// Opens the board, or brings it to the front.
-    pub fn open_board(&mut self, pictures: &Pictures) -> Result<(), PortError> {
+    /// Opens the board, or brings it to the front. `keyboard` says when a new one gets the keyboard.
+    pub fn open_board(&mut self, pictures: &Pictures, keyboard: Keyboard) -> Result<(), PortError> {
         if let Some(board) = self.board.as_ref().filter(|b| !b.is_closing()) {
             board.raise();
             return Ok(());
@@ -146,7 +146,7 @@ impl SetCorner {
         let near = self.bar.as_ref().map(Panel::place);
         view.set_room(self.room(near));
         let stand = Stand {
-            keyboard: Keyboard::AtOnce,
+            keyboard,
             ..self.stand(view.size(), near)?
         };
         self.board = Some(BoardWindow::open(self.kit.clone(), stand, view)?);
@@ -211,11 +211,19 @@ impl SetCorner {
         self.run_bar(now).sooner(self.run_board(now)).sooner(undo)
     }
 
+    fn is_board_open(&self) -> bool {
+        self.board.as_ref().is_some_and(|b| !b.is_closing())
+    }
+
+    #[cfg(test)]
+    pub fn shows(&self) -> (bool, bool) {
+        (self.is_board_open(), self.bar.is_some())
+    }
+
     /// As long as a set is open, people see it somewhere. A set without pictures that nobody looks
     /// at is over.
     fn show_bar(&mut self, pictures: &mut Pictures) {
-        let is_board_open = self.board.as_ref().is_some_and(|b| !b.is_closing());
-        if is_board_open || self.bar.is_some() {
+        if self.is_board_open() || self.bar.is_some() {
             return;
         }
         match pictures.open_set().map(|set| set.is_empty()) {
@@ -257,7 +265,7 @@ impl SetCorner {
         }
         if wants_board {
             // If it cannot open the bar is still there.
-            let _ = self.open_board(pictures);
+            let _ = self.open_board(pictures, Keyboard::AtOnce);
         }
     }
 

@@ -292,8 +292,7 @@ impl ClipboardWriter for Clipboard {
     }
 
     fn count(&self) -> CopyCount {
-        // SAFETY: takes no arguments.
-        CopyCount(unsafe { GetClipboardSequenceNumber() })
+        count()
     }
 
     fn replace(&self, what: Rc<dyn Offered>) -> Result<(), PortError> {
@@ -438,6 +437,12 @@ impl Drop for Block {
             let _ = GlobalFree(Some(self.handle));
         }
     }
+}
+
+/// How often something was copied on this computer so far.
+fn count() -> CopyCount {
+    // SAFETY: takes no arguments.
+    CopyCount(unsafe { GetClipboardSequenceNumber() })
 }
 
 /// Puts `len` bytes on the clipboard, written by `write` straight into its memory.

@@ -10,9 +10,9 @@ use windows::{
         UI::{
             Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
             WindowsAndMessaging::{
-                CHILDID_SELF, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW,
+                CHILDID_SELF, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
                 EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EnumChildWindows, EnumWindows,
-                GW_HWNDPREV, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+                GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
                 GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, OBJID_WINDOW, SW_RESTORE,
                 SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
                 SetWindowPos, ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WS_VISIBLE,
@@ -22,7 +22,7 @@ use windows::{
     core::BOOL,
 };
 
-use crate::{focus, screens::rect};
+use crate::{focus, order, screens::rect};
 
 /// A window with a title bar of the browser.
 const WINDOW: &str = "Chrome_WidgetWin_1";
@@ -68,7 +68,7 @@ impl Pane {
         };
         let hooks = [
             watch(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND),
-            watch(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
+            watch(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
             watch(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
         ];
         Some(Self {
@@ -127,13 +127,14 @@ impl Pane {
         }
     }
 
-    /// Lies right behind `front`, a window of ours that people work in.
+    /// Lies right behind `front`, a window of ours that people work in. Behind one that is above everything
+    /// it would come above everything too, and stay there, so then it does not move.
     pub fn lie_behind(&self, front: HWND) {
-        // SAFETY: plain questions and values. It does not wait for the browser.
+        if order::above(self.window) == Some(front) || order::is_on_top(front) {
+            return;
+        }
+        // SAFETY: plain values. It does not wait for the browser.
         unsafe {
-            if GetWindow(self.window, GW_HWNDPREV).ok() == Some(front) {
-                return;
-            }
             let _ = SetWindowPos(
                 self.window,
                 Some(front),
@@ -165,7 +166,10 @@ impl Pane {
 
 impl Drop for Pane {
     fn drop(&mut self) {
-        WATCHED.set(None);
+        // The next one may be there already.
+        if WATCHED.get() == Some(self.window) {
+            WATCHED.set(None);
+        }
         for hook in &self.hooks {
             // SAFETY: each hook was made on this thread, and is given back once.
             unsafe {

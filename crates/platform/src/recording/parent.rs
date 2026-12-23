@@ -22,6 +22,7 @@ use crate::{
     error::told,
     host::Waker,
     job::{Job, Limits},
+    programs,
 };
 
 /// When the app is gone, the file still has to be finished.
@@ -155,12 +156,11 @@ impl Drop for Recording {
 
 pub(super) fn start(mut command: Command, ask: &Ask, waker: Waker) -> Result<Recording, PortError> {
     let job = Job::new(LIMITS)?;
-    let child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let mut child = told("start the recorder", child)?;
+        .stderr(Stdio::null());
+    let mut child = told("start the recorder", programs::spawn(&mut command))?;
     // It waits to be told what to do, so it has done nothing yet when the limits begin to hold.
     if let Err(e) = job.take_in(&child) {
         let _ = child.kill();

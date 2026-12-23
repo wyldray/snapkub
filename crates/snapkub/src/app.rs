@@ -8,9 +8,10 @@ use std::{
 
 use application::{
     change_settings::{KeyChange, change_hotkey, leave_unused_print_screen, take_print_screen},
-    pictures::{Page, Pictures, Tools},
+    pictures::{Copies, Page, Pictures, Tools},
     ports::{
-        Autostart, CopyCount, HotkeyRegistrar, PortError, Screen, ScreenSource, SettingsStore,
+        Autostart, ClipboardWriter, CopyCount, HotkeyRegistrar, PortError, Screen, ScreenSource,
+        SettingsStore,
     },
 };
 use domain::{
@@ -955,6 +956,9 @@ impl App {
                 let is_stuck = self.clipboard.is_stuck();
                 let put = (!is_stuck).then(|| self.clipboard.put_film(&file));
                 self.film_copied = put.and_then(Result::ok);
+                if let Some(put) = self.film_copied {
+                    self.bench.count_other(put);
+                }
                 film.show_copied(self.film_copied.is_some());
             }
             Some(Told::Deleted) => {
@@ -963,6 +967,14 @@ impl App {
                 }
             }
             Some(Told::Over) => self.film = None,
+        }
+        // Something else was copied since.
+        if self.film_copied.is_some()
+            && self.film_copied != Some(self.clipboard.count())
+            && let Some(film) = &mut self.film
+        {
+            self.film_copied = None;
+            film.show_copied(false);
         }
         // Whoever lost a video has to hear of it first.
         if !is_busy && std::mem::take(&mut self.quits_after_film) && !has_failed {
@@ -991,21 +1003,28 @@ impl App {
         }
         let mut next = Next::Wait;
         self.webs_leaving.retain_mut(|web| {
-            let (told, more) = web.turn(now, 0);
+            let (told, more) = web.turn(now, web_window::Desk::default());
             next = next.sooner(more);
             !matches!(told, Some(web_window::Told::Over))
         });
-        let room = self.bench.room();
+        let desk = web_window::Desk {
+            room: self.bench.room(),
+            copies: self.bench.copies(),
+        };
         let Some(web) = &mut self.web else {
             return next;
         };
-        let (told, more) = web.turn(now, room);
+        let (told, more) = web.turn(now, desk);
         if self.web_words != web.words() {
             self.web_words = web.words().to_owned();
         }
         match told {
             None => {}
-            Some(web_window::Told::Captured(pages)) => self.receive_pages(pages),
+            Some(web_window::Told::Captured {
+                pages,
+                since,
+                is_awaited,
+            }) => self.receive_pages(pages, since, is_awaited),
             Some(web_window::Told::NoRoom) => self.tray.tell(notice::NO_ROOM_FOR_PAGES),
             Some(web_window::Told::Over) => self.web = None,
         }
@@ -1013,13 +1032,20 @@ impl App {
     }
 
     /// One page is a picture like any other, and several are a set.
-    fn receive_pages(&mut self, mut pages: Vec<Page>) {
+    fn receive_pages(&mut self, mut pages: Vec<Page>, since: Copies, is_awaited: bool) {
+        let quietly = self.bench.has_newer(since);
         if pages.len() > 1 {
-            return self.bench.receive_pages(pages);
+            // It must not take the letters that people type somewhere else by now.
+            let keyboard = if is_awaited {
+                Keyboard::AtOnce
+            } else {
+                Keyboard::WhenClicked
+            };
+            return self.bench.receive_pages(pages, quietly, keyboard);
         }
         let stand = placing::in_the_corner(card::SIZE, self.bench.text_place()).map(card_stand);
         if let Some(page) = pages.pop() {
-            self.bench.receive_page(page, stand);
+            self.bench.receive_page(page, quietly, stand);
         }
     }
 

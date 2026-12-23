@@ -3,7 +3,7 @@
 use application::ports::PortError;
 use domain::{
     geometry::PxRect,
-    web::{Address, Device, Trouble, View},
+    web::{Address, Device, Lack, Trouble, View, is_unsafe},
 };
 use platform::web::{Browser, News, Shot, Visit};
 
@@ -77,8 +77,8 @@ pub enum State {
 pub enum Note {
     Nothing,
     Failed(Trouble),
-    /// The last picture does not show all of the page.
-    CutShort,
+    /// There are pictures, but not all of what people wanted.
+    Captured(Lack),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -99,6 +99,10 @@ pub struct Visiting {
     to: Option<Address>,
     has_place: bool,
     is_unsafe: bool,
+    /// The devices of the last capture.
+    wanted: Vec<Device>,
+    /// Those that people wanted and have no picture for yet.
+    missing: Vec<Device>,
 }
 
 impl Visiting {
@@ -111,6 +115,8 @@ impl Visiting {
             to: None,
             has_place: false,
             is_unsafe: false,
+            wanted: Vec::new(),
+            missing: Vec::new(),
         }
     }
 
@@ -121,6 +127,17 @@ impl Visiting {
     /// Others can listen to what goes to the page and back.
     pub fn is_unsafe(&self) -> bool {
         self.is_unsafe
+    }
+
+    /// The same, and it already counts when it can be seen from the address that people go to.
+    pub fn may_be_unsafe(&self) -> bool {
+        let to = self.to.as_ref();
+        self.is_unsafe || to.is_some_and(|to| is_unsafe(to.as_str(), false))
+    }
+
+    /// There is a window, or one is on its way.
+    pub fn has_window(&self) -> bool {
+        self.guide.is_some()
     }
 
     /// Nothing is left of any window.
@@ -155,19 +172,31 @@ impl Visiting {
         if let Some(address) = self.to.take() {
             guide.go(address);
         }
-        self.forget_note();
     }
 
     pub fn reload(&mut self) {
         if let (State::Looking(_), Some(guide)) = (self.state, &self.guide) {
             guide.reload();
-            self.forget_note();
+            self.missing.clear();
+            self.show_missing();
         }
     }
 
-    fn forget_note(&mut self) {
-        if let State::Looking(note) = &mut self.state {
-            *note = Note::Nothing;
+    /// People go on, and have read everything else. What is still missing they get by choosing another size, so
+    /// it stays.
+    pub fn show_missing(&mut self) {
+        let note = self.note(false);
+        if let State::Looking(shown) = &mut self.state {
+            *shown = note;
+        }
+    }
+
+    fn note(&self, is_cut: bool) -> Note {
+        let lack = Lack::new(self.missing.iter().copied(), is_cut);
+        if lack == Lack::default() {
+            Note::Nothing
+        } else {
+            Note::Captured(lack)
         }
     }
 
@@ -176,6 +205,7 @@ impl Visiting {
             (self.state, &self.guide, devices.first())
         {
             guide.capture(devices);
+            self.wanted = devices.to_vec();
             self.state = State::Capturing {
                 device: *first,
                 number: 1,
@@ -208,6 +238,7 @@ impl Visiting {
         self.to = None;
         self.has_place = false;
         self.is_unsafe = false;
+        self.missing.clear();
     }
 
     /// The window never came up, so people have to try again.
@@ -215,6 +246,21 @@ impl Visiting {
         if self.state == State::Opening {
             self.leave();
             self.state = State::Asking(Some(Trouble::Other));
+        }
+    }
+
+    /// People have closed the window themselves. The browser takes its time to end, and nobody has to wait for
+    /// that.
+    pub fn lose_window(&mut self) {
+        match self.state {
+            // It has said why already.
+            _ if self.guide.is_none() => {}
+            // The window was empty. They may still want to go somewhere.
+            State::Opening | State::Asking(_) => {
+                self.leave();
+                self.state = State::Asking(None);
+            }
+            _ => self.close(),
         }
     }
 
@@ -248,24 +294,24 @@ impl Visiting {
                 State::Capturing { device, number, of }
             }
             (News::Captured(shots), State::Capturing { .. }) => {
-                let is_cut = shots.iter().any(|shot| shot.is_cut);
-                let note = if is_cut {
-                    Note::CutShort
-                } else {
-                    Note::Nothing
-                };
-                self.state = State::Looking(note);
+                let is_there = |device| shots.iter().any(|shot| shot.device == device);
+                let has = |devices: &[Device], device| devices.contains(&device);
+                let missing = Device::ALL.into_iter().filter(|&device| {
+                    let is_wanted = has(&self.wanted, device) || has(&self.missing, device);
+                    is_wanted && !is_there(device)
+                });
+                self.missing = missing.collect();
+                self.state = State::Looking(self.note(shots.iter().any(|shot| shot.is_cut)));
                 return Some(Told::Captured(shots));
             }
             (News::NoCapture(trouble), State::Capturing { .. }) => {
                 State::Looking(Note::Failed(trouble))
             }
-            (News::Cancelled, State::Capturing { .. }) => State::Looking(Note::Nothing),
+            (News::Cancelled, State::Capturing { .. }) => State::Looking(self.note(false)),
             (News::Closed(trouble), state) => {
                 self.guide = None;
                 self.leave();
                 match state {
-                    // People closed an empty window. They may still want to go somewhere.
                     State::Opening | State::Asking(_) => State::Asking(trouble),
                     _ => State::Over,
                 }
@@ -371,6 +417,12 @@ mod tests {
             self.visiting.show(device, view(device, room, 300.0));
         }
 
+        /// People push the button for it.
+        fn choose(&mut self, device: Device) {
+            self.show(device);
+            self.visiting.show_missing();
+        }
+
         fn said(&self) -> Vec<String> {
             std::mem::take(&mut self.script.borrow_mut().said)
         }
@@ -388,14 +440,78 @@ mod tests {
         }
     }
 
-    fn shot(is_cut: bool) -> Shot {
+    fn shot(device: Device, is_cut: bool) -> Shot {
         Shot {
-            device: PHONE,
+            device,
             png: Vec::new(),
             size: PxSize::new(1, 1),
             dpi: 192,
             is_cut,
         }
+    }
+
+    #[test]
+    fn people_hear_when_a_device_is_missing() {
+        let mut r = Rig::looking();
+        r.visiting.capture(&Device::ALL);
+        let shots = || vec![shot(PHONE, true)];
+        assert_eq!(r.hear(News::Captured(shots())), [Told::Captured(shots())]);
+        let lacks = |devices: &[Device], is_cut| {
+            State::Looking(Note::Captured(Lack::new(devices.iter().copied(), is_cut)))
+        };
+        let both = [Device::Tablet, Device::Desktop];
+        assert_eq!(r.visiting.state(), lacks(&both, true));
+        // The window may still make room for the panel, which does not mean that they have read it.
+        r.show(PHONE);
+        assert_eq!(r.visiting.state(), lacks(&both, true));
+        // They follow what it says, one size after the other.
+        r.choose(Device::Tablet);
+        assert_eq!(r.visiting.state(), lacks(&both, false));
+        r.visiting.capture(&[Device::Tablet]);
+        r.hear(News::Cancelled);
+        assert_eq!(r.visiting.state(), lacks(&both, false));
+        r.visiting.capture(&[Device::Tablet]);
+        r.hear(News::Captured(vec![shot(Device::Tablet, false)]));
+        assert_eq!(r.visiting.state(), lacks(&both[1..], false));
+        r.choose(Device::Desktop);
+        r.visiting.capture(&[Device::Desktop]);
+        r.hear(News::Captured(vec![shot(Device::Desktop, false)]));
+        assert_eq!(r.visiting.state(), State::Looking(Note::Nothing));
+        // Or they go on with another page.
+        r.visiting.capture(&Device::ALL);
+        r.hear(News::Captured(shots()));
+        r.visiting.reload();
+        assert_eq!(r.visiting.state(), State::Looking(Note::Nothing));
+    }
+
+    #[test]
+    fn nobody_waits_for_a_browser_whose_window_they_have_closed() {
+        let mut r = Rig::looking();
+        r.visiting.lose_window();
+        assert_eq!(r.visiting.state(), State::Over);
+        assert!(!r.visiting.is_gone());
+        r.hear(News::Closed(None));
+        assert!(r.visiting.is_gone());
+
+        // An empty window does not end it, and the next address gets one of its own.
+        let mut r = rig();
+        r.open("a.com");
+        r.hear(News::Ready { process: 7 });
+        r.show(PHONE);
+        r.hear(News::Failed(Trouble::NoAnswer));
+        r.visiting.lose_window();
+        assert_eq!(r.visiting.state(), State::Asking(None));
+        r.open("b.com");
+        assert_eq!(r.script.borrow().opened, 2);
+        assert_eq!(r.visiting.state(), State::Opening);
+
+        // What the browser said before it went stays.
+        let mut r = rig();
+        r.open("a.com");
+        r.hear(News::Closed(Some(Trouble::Other)));
+        r.visiting.lose_window();
+        let state = State::Asking(Some(Trouble::Other));
+        assert_eq!(r.visiting.state(), state);
     }
 
     #[test]
@@ -452,6 +568,7 @@ mod tests {
         r.open("a.com");
         r.visiting.cancel();
         assert_eq!(r.visiting.state(), State::Asking(None));
+        assert!(!r.visiting.has_window());
         assert_eq!(r.said(), ["close"]);
         // So do those whose window never comes up.
         r.open("a.com");
@@ -496,10 +613,14 @@ mod tests {
             of: 3,
         });
         assert_eq!(r.visiting.state(), second);
-        let shots = vec![shot(false), shot(true)];
+        let shots = Device::ALL.map(|device| shot(device, device == Device::Tablet));
+        let shots = Vec::from(shots);
         let told = r.hear(News::Captured(shots.clone()));
         assert_eq!(told, [Told::Captured(shots)]);
-        assert_eq!(r.visiting.state(), State::Looking(Note::CutShort));
+        assert_eq!(
+            r.visiting.state(),
+            State::Looking(Note::Captured(Lack::new([], true)))
+        );
         // Whatever people do next, they have read it.
         r.visiting.reload();
         assert_eq!(r.visiting.state(), State::Looking(Note::Nothing));

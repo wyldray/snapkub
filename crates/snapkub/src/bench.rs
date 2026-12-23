@@ -2,7 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use application::pictures::{Page, Pictures, Taken};
+use application::{
+    pictures::{Copied, Copies, Page, Pictures, Taken},
+    ports::CopyCount,
+};
 use domain::{
     document::Choices,
     geometry::{PxRect, PxSize},
@@ -19,7 +22,7 @@ use ui::{
     card::{CardCommand, Contents},
     flight::Flight,
     long_panel,
-    panel::{Kit, Stand},
+    panel::{Keyboard, Kit, Stand},
     strings::notice,
 };
 
@@ -158,6 +161,10 @@ impl Bench {
     /// it is, under the frozen screen.
     pub fn make_room(&mut self) {
         self.easel.go_on();
+        self.clear();
+    }
+
+    fn clear(&mut self) {
         self.flight = None;
         self.drop_card();
         self.set.clear();
@@ -171,6 +178,7 @@ impl Bench {
     /// A new picture: ready to paste first, then on its way to its card.
     pub fn receive(&mut self, cut: Cut) {
         self.make_room();
+        self.prepare_set();
         self.area = Some(cut.area);
         let taken = self.pictures.take(cut.picture.clone(), cut.dpi);
         let screens = long_panel::screens(cut.picture.size().h, cut.area.h);
@@ -182,13 +190,25 @@ impl Bench {
         }
     }
 
-    /// A new picture of a web page. People see it on its card, as any other.
-    pub fn receive_page(&mut self, page: Page, stand: Option<Stand>) {
-        self.make_room();
+    /// The set may be copied with what comes next, and nothing in it that people have covered in the editor
+    /// may show up again then.
+    fn prepare_set(&mut self) {
+        let (easel, mut around) = self.easel();
+        easel.prepare_set(&mut around);
+    }
+
+    /// A new picture of a web page. People see it on its card, as any other. `quietly` means that it does not
+    /// take the place of what they would paste now.
+    pub fn receive_page(&mut self, page: Page, quietly: bool, stand: Option<Stand>) {
+        self.clear();
+        // What people still work on does not go into a set that nobody pastes now.
+        if !quietly {
+            self.prepare_set();
+        }
         let (size, screen) = (page.size, page.look.device.size());
         let one_screen = PxSize::new(size.w, size.w * screen.h / screen.w);
         self.area = Some(PxRect::new(0, 0, one_screen.w, one_screen.h));
-        let taken = self.pictures.take_page(page);
+        let taken = self.pictures.take_page(page, quietly);
         let picture = self.pictures.latest().map(|latest| latest.picture());
         match picture {
             Some(Ok(picture)) => {
@@ -200,19 +220,46 @@ impl Bench {
         }
     }
 
+    /// What people have made ready to paste so far.
+    pub fn copies(&self) -> Copies {
+        self.pictures.copies()
+    }
+
+    /// The app has put something else than a picture on the clipboard.
+    pub fn count_other(&mut self, put: CopyCount) {
+        self.pictures.count_other(put);
+    }
+
+    /// Web pages take a while, and people may have copied something else since they asked for them. As long as
+    /// they would paste that, no page may take its place.
+    pub fn has_newer(&self, since: Copies) -> bool {
+        self.pictures.has_newer(since)
+    }
+
     /// How many more pictures the open set can hold, or a new one.
     pub fn room(&self) -> usize {
         self.pictures.room()
     }
 
-    /// The same page on several devices. They are ready to paste at once, and people see them on the board.
-    pub fn receive_pages(&mut self, pages: Vec<Page>) {
-        self.make_room();
-        let is_kept = self.pictures.take_pages(pages).is_ok();
-        // Without the board the bar comes up for the set.
-        let _ = self.set.open_board(&self.pictures);
-        if !is_kept {
-            self.tell(notice::PAGES_NOT_KEPT);
+    /// The same page on several devices. They are ready to paste at once, unless they come `quietly`, and
+    /// people see them on the board. `keyboard` says when that gets the keyboard.
+    pub fn receive_pages(&mut self, pages: Vec<Page>, quietly: bool, keyboard: Keyboard) {
+        self.clear();
+        if !quietly {
+            self.prepare_set();
+        }
+        let all = pages.len();
+        let kept = self.pictures.take_pages(pages, quietly);
+        // Without the board the bar comes up for the set, as soon as nobody works in the editor.
+        if kept > 0 && self.easel.in_use().is_none() {
+            let _ = self.set.open_board(&self.pictures, keyboard);
+        }
+        if kept < all {
+            self.tell(if self.pictures.is_full() {
+                notice::NO_ROOM_FOR_PAGES
+            } else {
+                notice::PAGES_NOT_KEPT
+            });
         }
     }
 
@@ -241,10 +288,16 @@ impl Bench {
     }
 
     fn warn_of(&mut self, taken: Taken) {
-        match taken {
-            Taken::SetFull => self.warn(notice::SET_FULL),
-            Taken::NotKept => self.warn(notice::NOT_KEPT),
-            Taken::Alone | Taken::Step(_) => {}
+        let words = match taken {
+            Taken::SetFull => notice::SET_FULL,
+            Taken::NotKept => notice::NOT_KEPT,
+            Taken::Alone | Taken::Step(_) => return,
+        };
+        if self.pictures.copied() == Copied::No {
+            // The card itself has to say that, and has the button for it.
+            self.tell(words);
+        } else {
+            self.warn(words);
         }
     }
 
@@ -252,7 +305,8 @@ impl Bench {
     pub fn show_latest(&mut self, stand: Option<Stand>) {
         if self.pictures.latest_is_in_set() {
             self.pictures.reopen_set();
-            if self.set.open_board(&self.pictures).is_ok() {
+            let opened = self.set.open_board(&self.pictures, Keyboard::AtOnce);
+            if opened.is_ok() {
                 return self.drop_card();
             }
         }
@@ -364,6 +418,10 @@ impl Bench {
         self.edit_picked();
         let next = next.sooner(self.run_easel(now, is_choosing));
         let next = next.sooner(self.texts.turn(now, &mut self.asks));
+        let words = [self.easel.newly_copied(), self.texts.newly_copied()];
+        for put in words.into_iter().flatten() {
+            self.pictures.count_other(put);
+        }
         let next = next
             .sooner(self.catch_up(now))
             .sooner(self.mend_pastes(now));

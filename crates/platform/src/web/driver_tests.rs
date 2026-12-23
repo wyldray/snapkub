@@ -2,7 +2,12 @@ use std::{
     cell::RefCell,
     io,
     rc::Rc,
-    sync::mpsc::{Sender, channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Sender, channel},
+    },
+    thread,
 };
 
 use domain::{
@@ -283,6 +288,97 @@ fn people_hear_when_others_can_listen_wherever_they_go_on_the_page() {
     );
 }
 
+const WENT: &str = "Page.frameNavigated";
+const CERTIFICATE: &str = "Security.visibleSecurityStateChanged";
+
+/// What the browser says about a certificate.
+fn state(state: &str) -> String {
+    format!(r#"{{"visibleSecurityState":{{"securityState":"{state}"}}}}"#)
+}
+
+/// What it says when the window goes to this address.
+fn page(url: &str) -> String {
+    format!(r#"{{"frame":{{"id":"1","url":"{url}"}}}}"#)
+}
+
+/// Takes what the browser says, and answers what people are told of it: whether others can listen.
+fn ear() -> impl FnMut(&str, &str) -> Vec<bool> {
+    let (told, news) = (Rc::<RefCell<Vec<bool>>>::default(), channel().1);
+    let ears = told.clone();
+    let mut driver = Driver::new(io::sink(), news, move |news| {
+        if let News::Connected { is_unsafe } = news {
+            ears.borrow_mut().push(is_unsafe);
+        }
+    });
+    driver.session = Some("S".to_owned());
+    move |event, what| {
+        let text = format!(r#"{{"method":"{event}","sessionId":"S","params":{what}}}"#);
+        wire::listen(&[text.as_bytes(), &[0]].concat()[..], 4096, |message| {
+            driver.note(&message).is_ok()
+        });
+        told.take()
+    }
+}
+
+#[test]
+fn a_page_cannot_hide_that_others_can_listen_by_making_another_one() {
+    for made in [
+        "blob:https://a.com/1",
+        "about:blank",
+        "filesystem:https://a.com/1",
+    ] {
+        // The browser knows no certificate for such a page. It says so before or after the page is there.
+        for is_first in [false, true] {
+            let mut hear = ear();
+            hear(WENT, &page("https://a.com/"));
+            assert_eq!(hear(CERTIFICATE, &state("insecure-broken")), [true]);
+            let mut said = Vec::new();
+            if is_first {
+                said.extend(hear(CERTIFICATE, &state("neutral")));
+            }
+            said.extend(hear(WENT, &page(made)));
+            said.extend(hear(CERTIFICATE, &state("neutral")));
+            assert_ne!(said.last(), Some(&false), "{made}");
+            // Another site is what it is.
+            hear(CERTIFICATE, &state("secure"));
+            assert_eq!(hear(WENT, &page("https://b.com/")), [false]);
+        }
+        let mut hear = ear();
+        assert_eq!(hear(WENT, &page("http://a.com/")), [true]);
+        assert!(hear(WENT, &page(made)).is_empty(), "{made}");
+        assert_eq!(hear(WENT, &page("data:text/html,")), [false]);
+        // Without such a site before it there is nothing to say.
+        assert!(ear()(WENT, &page(made)).is_empty(), "{made}");
+    }
+}
+
+#[test]
+fn nothing_that_a_page_says_hides_that_others_can_listen() {
+    let mut hear = ear();
+    assert_eq!(hear(WENT, &page("http://a.com/")), [true]);
+    // Half a letter as the name of a part of the page, which no text can hold.
+    let part = r#"{"frame":{"id":"2","parentId":"1","name":"\ud800","url":"https://a.com/"}}"#;
+    assert!(hear(WENT, part).is_empty());
+    let part = r#"{"frame":{"id":"2","parentId":"\ud800","url":"about:blank"}}"#;
+    assert!(hear(WENT, part).is_empty());
+    assert_eq!(hear(WENT, &page("https://a.com/")), [false]);
+    // What makes no sense is not taken for safe.
+    for odd in [
+        r#"{"frame":{"id":"1"}}"#,
+        r#"{"frame":{"id":"1","url":"\ud800"}}"#,
+        "{}",
+    ] {
+        assert_eq!(hear(WENT, odd), [true], "{odd}");
+        assert_eq!(hear(WENT, &page("https://a.com/")), [false]);
+    }
+    // People went on although the certificate is a bad one.
+    assert!(hear(CERTIFICATE, &state("secure")).is_empty());
+    assert_eq!(hear(CERTIFICATE, &state("insecure-broken")), [true]);
+    assert_eq!(hear(CERTIFICATE, &state("secure")), [false]);
+    assert_eq!(hear(CERTIFICATE, "{}"), [true]);
+    assert_eq!(hear(WENT, &page("https://localhost:3000/")), [false]);
+}
+
 #[test]
 fn errors_of_the_browser_mean_something_to_people() {
     for (error, expected) in [
@@ -474,19 +570,24 @@ fn whatever_a_page_says_about_itself_stays_within_bounds() {
 #[test]
 fn a_capture_can_be_stopped_and_what_was_asked_meanwhile_waits() {
     let room = DipSize::new(1000.0, 600.0);
-    let on = |news: &News, orders: &Sender<Heard>| match news {
-        News::Capturing { number: 2, .. } => {
-            let tablet = view(Device::Tablet, room, 300.0);
-            for order in [Order::Show(Device::Tablet, tablet), Order::Cancel] {
-                orders.send(Heard::Order(order)).unwrap();
+    let on = |news: &News, orders: &Sender<Heard>| {
+        let more = match news {
+            News::Capturing { number: 2, .. } => {
+                let tablet = view(Device::Tablet, room, 300.0);
+                vec![Order::Show(Device::Tablet, tablet), Order::Cancel]
             }
+            // People hear of it before the page is as it was, which can take a while.
+            News::Cancelled => vec![go("example.com")],
+            News::Opened => vec![Order::Close],
+            _ => vec![],
+        };
+        for order in more {
+            orders.send(Heard::Order(order)).unwrap();
         }
-        News::Cancelled => orders.send(Heard::Order(Order::Close)).unwrap(),
-        _ => {}
     };
     let orders = vec![phone(), Order::Capture(Device::ALL.to_vec())];
     let scene = play(orders, |_, _| None, on);
-    assert_eq!(scene.news.last(), Some(&News::Cancelled));
+    assert!(scene.news.ends_with(&[News::Cancelled, News::Opened]));
     let metrics = scene.all("Emulation.setDeviceMetricsOverride");
     // First it is a phone again, and then a tablet.
     let widths: Vec<_> = metrics
@@ -496,6 +597,157 @@ fn a_capture_can_be_stopped_and_what_was_asked_meanwhile_waits() {
         .map(|what| &what["width"])
         .collect();
     assert_eq!(widths, [&json!(820), &json!(390)]);
+}
+
+#[test]
+fn a_capture_that_is_stopped_halfway_to_another_device_leaves_the_page_on_the_right_one() {
+    let (to_us, heard) = channel();
+    let asked = Asked::default();
+    let orders = to_us.clone();
+    let answer = move |method: &str, what: &Value| {
+        let is_desktop = method == "Emulation.setTouchEmulationEnabled" && what["enabled"] == false;
+        if is_desktop {
+            orders.send(Heard::Order(Order::Cancel)).unwrap();
+        }
+        vec![usually(method, what)]
+    };
+    let fake = Fake {
+        to_us: to_us.clone(),
+        asked: asked.clone(),
+        answer,
+        is_gone: false,
+    };
+    for order in [phone(), Order::Capture(vec![Device::Desktop])] {
+        to_us.send(Heard::Order(order)).unwrap();
+    }
+    let mut news = Vec::new();
+    Driver::new(fake, heard, |now| {
+        let more = match now {
+            News::Cancelled => Some(go("a.com")),
+            News::Opened => Some(Order::Close),
+            _ => None,
+        };
+        if let Some(order) = more {
+            to_us.send(Heard::Order(order)).unwrap();
+        }
+        news.push(now);
+    })
+    .run(42);
+    assert!(news.contains(&News::Cancelled), "{news:?}");
+    let asked = asked.borrow();
+    let touch = asked
+        .iter()
+        .filter(|(method, _)| method == "Emulation.setTouchEmulationEnabled");
+    let touch: Vec<_> = touch.map(|(_, what)| &what["enabled"]).collect();
+    assert_eq!(touch, [&json!(true), &json!(false), &json!(true)]);
+}
+
+#[test]
+fn the_page_gets_its_size_back_only_after_the_last_picture_is_done() {
+    let (to_us, heard) = channel();
+    let mut asked = 0;
+    let done = Arc::new(AtomicBool::new(true));
+    let (is_done, orders) = (done.clone(), to_us.clone());
+    let answer = move |method: &str, what: &Value| {
+        asked += 1;
+        let is_sized = method == "Emulation.setDeviceMetricsOverride";
+        assert!(
+            !is_sized || is_done.load(Ordering::SeqCst),
+            "it would not stay"
+        );
+        if method != "Page.captureScreenshot" {
+            return vec![usually(method, what)];
+        }
+        // People stop it, and the browser is not done before a while.
+        let id = asked;
+        is_done.store(false, Ordering::SeqCst);
+        orders.send(Heard::Order(Order::Cancel)).unwrap();
+        let (later, done) = (orders.clone(), done.clone());
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            done.store(true, Ordering::SeqCst);
+            say(&later, &json!({ "id": id, "result": {} }));
+        });
+        vec![]
+    };
+    let fake = Fake {
+        to_us: to_us.clone(),
+        asked: Asked::default(),
+        answer,
+        is_gone: false,
+    };
+    for order in [phone(), Order::Capture(vec![Device::Desktop])] {
+        to_us.send(Heard::Order(order)).unwrap();
+    }
+    let (since, mut news) = (Instant::now(), Vec::new());
+    let mut driver = Driver::new(fake, heard, |now| {
+        match now {
+            News::Cancelled => {
+                // People hear of it at once.
+                assert!(since.elapsed() < Duration::from_millis(70));
+                to_us.send(Heard::Order(go("a.com"))).unwrap();
+            }
+            News::Opened => to_us.send(Heard::Order(Order::Close)).unwrap(),
+            _ => {}
+        }
+        news.push(now);
+    });
+    driver.run(42);
+    assert_eq!(driver.shown.map(|(device, _)| device), Some(Device::Phone));
+    drop(driver);
+    assert!(news.ends_with(&[News::Cancelled, News::Opened]));
+}
+
+#[test]
+fn a_page_that_is_too_busy_becomes_all_of_the_device_later() {
+    let (to_us, heard) = channel();
+    let asked = Asked::default();
+    let fake = Fake {
+        to_us: to_us.clone(),
+        asked: asked.clone(),
+        answer: |method: &str, what: &Value| {
+            if method == "Emulation.setDeviceMetricsOverride" {
+                to_us.send(Heard::Order(Order::Close)).unwrap();
+                return vec![];
+            }
+            vec![usually(method, what)]
+        },
+        is_gone: false,
+    };
+    to_us.send(Heard::Order(phone())).unwrap();
+    Driver::new(fake, heard, |_| {}).run(42);
+    let asked: Vec<_> = asked
+        .borrow()
+        .iter()
+        .rev()
+        .take(4)
+        .map(|(m, _)| m.clone())
+        .collect();
+    let all = [
+        "Emulation.setUserAgentOverride",
+        "Emulation.setEmitTouchEventsForMouse",
+        "Emulation.setTouchEmulationEnabled",
+        "Emulation.setDeviceMetricsOverride",
+    ];
+    assert_eq!(asked, all);
+}
+
+#[test]
+fn a_device_that_cannot_be_captured_leaves_the_others_alone() {
+    let mut captured = 0;
+    let refuse_second = |method: &str, _: &Value| {
+        captured += usize::from(method == "Page.captureScreenshot");
+        let is_it = method == "Page.captureScreenshot" && captured == 2;
+        is_it.then(|| vec![json!({ "error": { "message": "no" } })])
+    };
+    let orders = vec![phone(), Order::Capture(Device::ALL.to_vec())];
+    let is_done = then_close(|news| matches!(news, News::Captured(_)));
+    let scene = play(orders, refuse_second, is_done);
+    let devices: Vec<_> = match scene.news.last() {
+        Some(News::Captured(shots)) => shots.iter().map(|shot| shot.device).collect(),
+        _ => vec![],
+    };
+    assert_eq!(devices, [Device::Phone, Device::Desktop]);
 }
 
 #[test]

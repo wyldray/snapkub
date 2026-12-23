@@ -12,7 +12,7 @@ use domain::{
     picture::Picture,
     picture_set::PictureSet,
     scaling::{fit, scaled},
-    web::{Device, NoAddress, Trouble},
+    web::{Device, Lack, NoAddress, Trouble},
 };
 use platform::{codec::PngCodec, dib::Dib};
 use ui::{
@@ -150,10 +150,19 @@ fn sizes(studio: &Studio, dir: &Path, (tail, dark, dpi): (&str, bool, u32)) {
     }
     panel.set_stage(SizesStage::Failed(Trouble::NoAnswer));
     shot("failed", &panel, rest);
-    panel.set_stage(SizesStage::CutShort);
+    let cut = SizesStage::Captured(Lack::new([], true));
+    panel.set_stage(cut);
     shot("cut-short", &panel, rest);
-    panel.set_stage(SizesStage::Unsafe);
+    panel.set_unsafe(true);
+    shot("cut-short-unsafe", &panel, rest);
+    panel.set_stage(SizesStage::Looking);
     shot("unsafe", &panel, rest);
+    panel.set_stage(SizesStage::Captured(Lack::new([Device::Tablet], true)));
+    shot("missing-cut-unsafe", &panel, rest);
+    panel.set_unsafe(false);
+    let two = [Device::Tablet, Device::Desktop];
+    panel.set_stage(SizesStage::Captured(Lack::new(two, false)));
+    shot("two-missing", &panel, rest);
 }
 
 /// A made-up shop, `w` units wide and `h` high.

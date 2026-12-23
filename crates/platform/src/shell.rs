@@ -31,7 +31,7 @@ use windows::{
     core::{HSTRING, PCWSTR, w},
 };
 
-use crate::{com::Com, error::told, host::Waker};
+use crate::{com::Com, error::told, host::Waker, programs};
 
 /// The page with the switch that gives Print Screen to Snipping Tool.
 pub fn open_keyboard_settings() {
@@ -79,7 +79,7 @@ fn ask_explorer(what: &OsStr) -> Result<(), PortError> {
     let explorer = PathBuf::from(OsString::from_wide(folder)).join("explorer.exe");
     told(
         "ask Explorer",
-        Command::new(explorer).raw_arg(what).spawn().map(drop),
+        programs::spawn(Command::new(explorer).raw_arg(what)).map(drop),
     )
 }
 
@@ -107,7 +107,7 @@ fn ask_for_bin(file: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     let mut command = Command::new(std::env::current_exe()?);
-    let mut child = command.arg(BIN_FLAG).arg(file).spawn()?;
+    let mut child = programs::spawn(command.arg(BIN_FLAG).arg(file))?;
     // SAFETY: passes on the right to come to the front, which people's click gave us.
     unsafe {
         let _ = AllowSetForegroundWindow(child.id());

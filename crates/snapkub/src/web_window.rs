@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use application::{pictures::Page, ports::PortError};
+use application::{
+    pictures::{Copies, Page},
+    ports::PortError,
+};
 use domain::{
     geometry::{DipSize, PxPoint, PxRect, PxSize, Scale},
     web::{Address, Device, Frame, LONGEST_ADDRESS, Look, Trouble, view},
@@ -36,15 +39,32 @@ const AROUND: f32 = 12.0;
 const NARROWEST: f32 = 300.0;
 /// People still drag the edge of the window. The page follows when they stop.
 const SETTLED: Duration = Duration::from_millis(150);
-/// How often to look for the page in a new window, and for how long.
+/// How often to look for a new window and for the page in it.
 const LOOK_AGAIN: Duration = Duration::from_millis(15);
-const LOOK_FOR: Duration = Duration::from_secs(1);
+/// How long to look for them. The first start of the browser can take a while.
+const WINDOW_WITHIN: Duration = Duration::from_secs(10);
+const PAGE_WITHIN: Duration = Duration::from_secs(1);
 /// Out of the lower edge, where both panels stand.
 const ANCHOR: (f32, f32) = (0.5, 1.0);
 
+/// What the pictures of the page come to.
+#[derive(Clone, Copy, Default)]
+pub struct Desk {
+    /// How many more the set can hold.
+    pub room: usize,
+    /// What people have copied so far.
+    pub copies: Copies,
+}
+
 pub enum Told {
     /// Web pages to take in, one for each device.
-    Captured(Vec<Page>),
+    Captured {
+        pages: Vec<Page>,
+        /// What people had copied when they asked for them.
+        since: Copies,
+        /// People still look at the page, and have not gone on with something else.
+        is_awaited: bool,
+    },
     /// The open set has no room for all the pictures that people want.
     NoRoom,
     /// Nothing is left of it.
@@ -61,6 +81,8 @@ pub struct WebWindow {
     /// The process whose window is not there yet, and since when we look for it.
     coming: Option<(u32, Instant)>,
     visiting: Visiting,
+    /// What the panels show of it.
+    shown: (State, bool),
     browser: Rc<Browser>,
     /// The browser's things are being deleted.
     forgetting: Option<Receiver<bool>>,
@@ -68,6 +90,8 @@ pub struct WebWindow {
     /// The screen where all of it is: what the taskbar leaves of it.
     home: (PxRect, Scale),
     device: Device,
+    /// What people had copied when they asked for the last capture.
+    copied: Copies,
     /// What people typed last.
     words: String,
 }
@@ -82,6 +106,12 @@ struct Window {
     room: PxSize,
     /// When it moved or took another size, until that is dealt with.
     moved: Option<Instant>,
+    /// Where we have put it, as long as people leave it there.
+    put: Option<PxRect>,
+    /// The screens changed while people did not see it.
+    owes_layout: bool,
+    /// The panel has become higher than what the window leaves for it.
+    owes_room: bool,
 }
 
 impl WebWindow {
@@ -111,11 +141,13 @@ impl WebWindow {
             window: None,
             coming: None,
             visiting: Visiting::new(door(browser.clone())),
+            shown: (State::Asking(None), false),
             browser,
             forgetting: None,
             kit,
             home,
             device: Device::Phone,
+            copied: Copies::default(),
         })
     }
 
@@ -135,7 +167,9 @@ impl WebWindow {
 
     /// Nothing moves, and nobody touches it.
     pub fn is_still(&self) -> bool {
-        self.address.is_none() && self.sizes.as_ref().is_none_or(Panel::is_still)
+        // A light moves on the panel.
+        let is_capturing = matches!(self.visiting.state(), State::Capturing { .. });
+        self.address.is_none() && !is_capturing && self.sizes.as_ref().is_none_or(Panel::is_still)
     }
 
     /// Frees what is only needed to draw.
@@ -180,31 +214,40 @@ impl WebWindow {
     }
 
     pub fn screens_changed(&mut self) {
+        // Nobody wants a minimised window back because of that, and it says nothing about where it was.
+        let window = self.window.as_mut();
+        if let Some(window) = window.filter(|w| w.pane.is_there() && !w.pane.is_shown()) {
+            window.owes_layout = true;
+            return;
+        }
         let place = self.window.as_ref().and_then(|w| w.pane.place());
         self.move_home(place.map_or_else(pointer, PxRect::middle));
         self.lay_out();
     }
 
-    /// Says what happened, and when it wants to run again. `room` is how many pictures the set can still hold.
-    pub fn turn(&mut self, now: Instant, room: usize) -> (Option<Told>, Next) {
-        let before = self.look();
+    /// Says what happened, and when it wants to run again.
+    pub fn turn(&mut self, now: Instant, desk: Desk) -> (Option<Told>, Next) {
         let mut told = None;
         while let Some(heard) = self.visiting.turn() {
             match heard {
                 Some(Heard::Came(process)) => self.coming = Some((process, now)),
                 Some(Heard::Captured(shots)) => {
-                    told = Some(Told::Captured(shots.into_iter().map(page).collect()));
+                    told = Some(Told::Captured {
+                        pages: shots.into_iter().map(page).collect(),
+                        since: self.copied,
+                        is_awaited: self.is_in_use(),
+                    });
                 }
                 None => {}
             }
         }
+        // Before the panel is asked: what people press now may be meant for what was there until now.
+        self.show_news(now);
         self.hear_address();
-        told = self.hear_sizes(now, room).or(told);
+        told = self.hear_sizes(now, desk).or(told);
         self.hear_forgetting();
         let coming = self.look_for_window(now);
-        if self.look() != before {
-            self.show_state();
-        }
+        self.show_news(now);
         let next = self
             .follow_window(now)
             .sooner(coming)
@@ -217,9 +260,42 @@ impl WebWindow {
         (told, next)
     }
 
-    /// What the panels show of it.
+    /// Brings the panels up to date, whatever it was that changed something.
+    fn show_news(&mut self, now: Instant) {
+        let (before, was_unsafe) = self.shown;
+        if self.look() == self.shown {
+            return;
+        }
+        let is_capturing = |state| matches!(state, State::Capturing { .. });
+        if is_capturing(before) != is_capturing(self.visiting.state()) {
+            // The buttons are others now, and the second half of a double click may be on its way.
+            self.deaf_until = now + double_click_time();
+        }
+        self.show_state();
+        if self.visiting.is_unsafe() != was_unsafe
+            && let Some(window) = &mut self.window
+        {
+            window.owes_room = !was_unsafe;
+        }
+    }
+
     fn look(&self) -> (State, bool) {
         (self.visiting.state(), self.visiting.is_unsafe())
+    }
+
+    /// The panel has one more line for as long as people are on this page, and that must not hide the end of
+    /// it. Where people have put the window themselves it stays. This waits until people see the window, and
+    /// until nothing is captured.
+    fn make_room(&mut self) {
+        let is_busy = matches!(self.visiting.state(), State::Capturing { .. });
+        let window = self.window.as_mut().filter(|w| w.owes_room && !is_busy);
+        let Some(window) = window.filter(|w| w.pane.is_shown()) else {
+            return;
+        };
+        window.owes_room = false;
+        if window.put.is_some() && window.pane.place() == window.put {
+            self.lay_out();
+        }
     }
 
     // The window of the browser
@@ -235,7 +311,7 @@ impl WebWindow {
             return Next::Wait;
         }
         let Some(pane) = Pane::of(process) else {
-            if now.saturating_duration_since(since) < LOOK_FOR {
+            if now.saturating_duration_since(since) < WINDOW_WITHIN {
                 return Next::WaitFor(LOOK_AGAIN);
             }
             self.coming = None;
@@ -249,12 +325,18 @@ impl WebWindow {
             frame: None,
             room: PxSize::default(),
             moved: None,
+            put: None,
+            owes_layout: false,
+            owes_room: false,
         });
-        // The browser takes the keyboard, and people may still want to stop it with Esc.
-        if self.is_in_use()
-            && let Some(address) = &self.address
-        {
-            address.raise();
+        let is_in_use = self.is_in_use();
+        if let Some(address) = &self.address {
+            // The browser takes the keyboard, and people may still want to stop it with Esc.
+            if is_in_use {
+                address.raise();
+            }
+            // The window comes right behind it, and must not lie above other programs.
+            address.leave_the_top();
         }
         Next::Frame
     }
@@ -275,8 +357,9 @@ impl WebWindow {
             return Next::Wait;
         };
         if !window.pane.is_there() {
-            self.window = None;
-            return Next::Wait;
+            self.visiting.lose_window();
+            self.forget_window();
+            return Next::Frame;
         }
         if window.frame.is_none() {
             window.frame = window.measure(now);
@@ -296,6 +379,14 @@ impl WebWindow {
         if let Some(panel) = &mut self.sizes {
             stay_with(panel, &window.pane, is_hidden);
         }
+        if !is_hidden && std::mem::take(&mut window.owes_layout) {
+            self.screens_changed();
+            return Next::Frame;
+        }
+        self.make_room();
+        let Some(window) = &mut self.window else {
+            return Next::Wait;
+        };
         let Some(moved) = window.moved.filter(|_| !is_hidden) else {
             return Next::Wait;
         };
@@ -306,6 +397,21 @@ impl WebWindow {
         window.moved = None;
         self.settle();
         Next::Frame
+    }
+
+    /// Nothing is left of the window, or nobody wants it any more. The panel for the address stands alone again,
+    /// where people see it.
+    fn forget_window(&mut self) {
+        let owes_layout = self.window.take().is_some_and(|w| w.owes_layout);
+        self.coming = None;
+        if owes_layout {
+            self.move_home(pointer());
+        }
+        let is_closing = self.is_closing();
+        if let Some(address) = self.address.as_mut().filter(|_| !is_closing) {
+            address.set_hidden(false);
+            address.come_forward();
+        }
     }
 
     /// People have put the window somewhere else, or made it larger or smaller.
@@ -344,7 +450,8 @@ impl WebWindow {
             return;
         };
         let gap = scale.px(AROUND);
-        let below = scale.px(ui::sizes_panel::ROW) + scale.px(placing::MARGIN) + gap;
+        let panel = SizesPanel::height(self.visiting.may_be_unsafe());
+        let below = scale.px(panel) + scale.px(placing::MARGIN) + gap;
         let around = scale.size_px(frame.size());
         let room = PxRect::new(
             free.x + gap,
@@ -355,7 +462,9 @@ impl WebWindow {
         let most = DipSize::new(scale.dip(room.w - around.w), scale.dip(room.h));
         let view = view(self.device, most, NARROWEST);
         window.room = scale.size_px(view.room);
-        window.pane.move_to(frame.around(view.room, room, scale));
+        let place = frame.around(view.room, room, scale);
+        window.put = Some(place);
+        window.pane.move_to(place);
         self.visiting.show(self.device, view);
         self.show_view(view.zoom);
     }
@@ -385,6 +494,7 @@ impl WebWindow {
 
     /// Shows how it stands now.
     fn show_state(&mut self) {
+        self.shown = self.look();
         match self.visiting.state() {
             State::Asking(trouble) => {
                 let is_in_use = self.is_in_use();
@@ -408,13 +518,11 @@ impl WebWindow {
             }
             State::Looking(note) => {
                 self.show_sizes();
-                let stage = match note {
+                self.show_stage(match note {
                     Note::Failed(trouble) => SizesStage::Failed(trouble),
-                    Note::CutShort => SizesStage::CutShort,
-                    Note::Nothing if self.visiting.is_unsafe() => SizesStage::Unsafe,
+                    Note::Captured(lack) => SizesStage::Captured(lack),
                     Note::Nothing => SizesStage::Looking,
-                };
-                self.show_stage(stage);
+                });
             }
             State::Capturing { device, number, of } => {
                 self.show_stage(SizesStage::Capturing { device, number, of });
@@ -431,8 +539,12 @@ impl WebWindow {
     }
 
     fn show_stage(&mut self, stage: SizesStage) {
+        let is_unsafe = self.visiting.is_unsafe();
         if let Some(sizes) = &mut self.sizes {
-            change(sizes, |view| view.set_stage(stage));
+            change(sizes, |view| {
+                view.set_stage(stage);
+                view.set_unsafe(is_unsafe);
+            });
         }
     }
 
@@ -474,6 +586,10 @@ impl WebWindow {
     }
 
     fn hear_address(&mut self) {
+        // Asking for the tools makes them, and then they stay for a while.
+        if self.address.is_none() {
+            return;
+        }
         let Ok(studio) = self.kit.studio() else {
             return;
         };
@@ -499,12 +615,13 @@ impl WebWindow {
             AddressWish::Open => self.go(),
             AddressWish::Cancel if self.visiting.state() == State::Opening => {
                 self.visiting.cancel();
+                self.let_go();
             }
             AddressWish::Cancel => self.visiting.close(),
             AddressWish::Forget => {
                 // Nothing can be deleted while the browser uses it.
                 self.visiting.leave();
-                self.window = None;
+                self.let_go();
                 self.forgetting = Some(self.browser.forget());
                 if let Some(address) = &mut self.address {
                     change(address, |view| view.set_can_forget(false));
@@ -512,6 +629,13 @@ impl WebWindow {
             }
             // `help` did these, or they cannot be done now.
             AddressWish::Focus(_) | AddressWish::CopyWords { .. } | AddressWish::PasteWords => {}
+        }
+    }
+
+    /// Forgets a window that nobody wants any more, so that the next one is not taken for it.
+    fn let_go(&mut self) {
+        if !self.visiting.has_window() {
+            self.forget_window();
         }
     }
 
@@ -565,38 +689,48 @@ impl WebWindow {
         next
     }
 
-    fn hear_sizes(&mut self, now: Instant, room: usize) -> Option<Told> {
+    fn hear_sizes(&mut self, now: Instant, desk: Desk) -> Option<Told> {
         let events = self.sizes.as_mut().map(Panel::events)?;
         let mut told = None;
         for event in events {
             match event {
                 PanelEvent::Chosen(command) if now >= self.deaf_until => {
-                    told = self.follow_sizes(command, room).or(told);
+                    told = self.follow_sizes(command, desk).or(told);
                 }
-                PanelEvent::Dismissed | PanelEvent::Closed => match self.visiting.state() {
-                    State::Capturing { .. } => self.visiting.cancel(),
-                    _ => self.visiting.close(),
-                },
+                PanelEvent::Dismissed | PanelEvent::Closed
+                    if matches!(self.visiting.state(), State::Capturing { .. }) =>
+                {
+                    self.visiting.cancel();
+                }
+                // Esc was meant for the capture that has just ended, and not for the page.
+                PanelEvent::Dismissed if now < self.deaf_until => {}
+                PanelEvent::Dismissed | PanelEvent::Closed => self.visiting.close(),
                 _ => {}
             }
         }
         told
     }
 
-    fn follow_sizes(&mut self, command: SizesCommand, room: usize) -> Option<Told> {
+    fn follow_sizes(&mut self, command: SizesCommand, desk: Desk) -> Option<Told> {
         match command {
             SizesCommand::Show(device) => {
                 self.device = device;
                 self.lay_out();
+                self.visiting.show_missing();
             }
             SizesCommand::Reload => self.visiting.reload(),
-            SizesCommand::CaptureOne => self.visiting.capture(&[self.device]),
-            SizesCommand::CaptureAll if room < Device::ALL.len() => return Some(Told::NoRoom),
-            SizesCommand::CaptureAll => self.visiting.capture(&Device::ALL),
+            SizesCommand::CaptureOne => self.capture(&[self.device], desk),
+            SizesCommand::CaptureAll if desk.room < Device::ALL.len() => return Some(Told::NoRoom),
+            SizesCommand::CaptureAll => self.capture(&Device::ALL, desk),
             SizesCommand::Cancel => self.visiting.cancel(),
             SizesCommand::Close => self.visiting.close(),
         }
         None
+    }
+
+    fn capture(&mut self, devices: &[Device], desk: Desk) {
+        self.copied = desk.copies;
+        self.visiting.capture(devices);
     }
 
     fn run_sizes(&mut self, now: Instant) -> Next {
@@ -627,7 +761,7 @@ impl Window {
             let page = PxRect::new(8, 39, 100, 100);
             Frame::between(PxRect::new(0, 0, 116, 147), page, Scale::ONE)
         };
-        (now.saturating_duration_since(self.came) > LOOK_FOR).then(usual)
+        (now.saturating_duration_since(self.came) > PAGE_WITHIN).then(usual)
     }
 }
 
@@ -763,3 +897,6 @@ fn help(
         other => Some(other),
     }
 }
+
+#[cfg(test)]
+mod tests;

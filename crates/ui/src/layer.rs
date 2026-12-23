@@ -7,6 +7,7 @@ use domain::geometry::{PxPoint, PxRect, PxSize};
 use platform::{
     dib::Dib,
     focus,
+    order::{above, is_on_top},
     window::{Handler, Window},
 };
 use windows::{
@@ -14,13 +15,12 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION},
         UI::WindowsAndMessaging::{
-            GW_HWNDPREV, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST,
-            IsIconic, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity,
-            SetWindowPos, ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
-            UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WS_EX_APPWINDOW,
-            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            WS_MINIMIZEBOX, WS_POPUP,
+            HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+            SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ULW_ALPHA,
+            UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE,
+            WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_POPUP,
         },
     },
     core::w,
@@ -133,7 +133,7 @@ impl Layer {
         self.lie_after(front.handle());
     }
 
-    /// Whether nothing is between `window` and this one, which lies on it.
+    /// Whether nothing that people can see is between `window` and this one, which lies on it.
     pub fn is_right_above(&self, window: HWND) -> bool {
         above(window) == Some(self.handle())
     }
@@ -152,13 +152,19 @@ impl Layer {
         }
     }
 
+    /// The first of the ordinary windows, and no longer above everything.
+    pub fn leave_the_top(&self) {
+        self.lie_after(HWND_NOTOPMOST);
+    }
+
     /// Lies above all ordinary windows again.
     pub fn go_on_top(&self) {
         self.lie_after(HWND_TOPMOST);
     }
 
     fn lie_after(&self, after: HWND) {
-        // SAFETY: the window is ours. `after` is one of ours too, or a constant that Windows knows.
+        // SAFETY: the window is ours. `after` is only a place in the order, which may be a window of another
+        // program or a constant that Windows knows. One that is gone gives an error.
         unsafe {
             let _ = SetWindowPos(
                 self.handle(),
@@ -275,18 +281,6 @@ impl Layer {
     }
 }
 
-/// The window right above this one, seen or not.
-fn above(window: HWND) -> Option<HWND> {
-    // SAFETY: a plain question. A window that is gone gives an error.
-    unsafe { GetWindow(window, GW_HWNDPREV) }.ok()
-}
-
-fn is_on_top(window: HWND) -> bool {
-    // SAFETY: a plain question. A window that is gone gives 0.
-    let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
-    style as u32 & WS_EX_TOPMOST.0 != 0
-}
-
 /// For windows that only show something.
 pub struct Deaf;
 
@@ -334,6 +328,9 @@ mod tests {
         assert!(!is_on_top(&board) && lies_below(&board, &editor));
         board.go_on_top();
         assert!(is_on_top(&board) && lies_below(&editor, &board));
+        // Without another window it knows its place too.
+        board.leave_the_top();
+        assert!(!is_on_top(&board) && lies_below(&editor, &board));
     }
 
     fn title_of(layer: &Layer) -> String {

@@ -643,8 +643,8 @@ pub mod web {
     pub const OPEN: &str = "เปิดเว็บ";
     pub const OPENING: &str = "กำลังเปิด…";
     pub const CANCEL: &str = "ยกเลิก";
-    pub const FORGET: &str = "ลบคุกกี้และการเข้าสู่ระบบที่จำไว้";
-    pub const FORGOTTEN: &str = "ลบคุกกี้และการเข้าสู่ระบบที่จำไว้แล้ว เว็บที่เคยเข้าไว้ต้องเข้าสู่ระบบใหม่";
+    pub const FORGET: &str = "ลบคุกกี้ การเข้าสู่ระบบ และข้อมูลที่จำไว้ตอนลองเว็บ";
+    pub const FORGOTTEN: &str = "ลบข้อมูลที่จำไว้ตอนลองเว็บแล้ว เว็บที่เคยเข้าไว้ต้องเข้าสู่ระบบใหม่";
 
     pub const RELOAD: &str = "โหลดหน้านี้ใหม่";
     pub const CAPTURE_ONE: &str = "แคปขนาดนี้";
@@ -652,7 +652,7 @@ pub mod web {
     pub const CAPTURE_ALL: &str = "แคปครบ 3 ขนาด";
     pub const CAPTURE_ALL_TIP: &str = "แคปทั้งหน้าจนสุดทุกขนาด แล้ววางทีเดียวได้เลย";
     pub const CLOSE: &str = "ปิดหน้าเว็บนี้";
-    pub const UNSAFE: &str = "เว็บนี้ส่งข้อมูลแบบไม่เข้ารหัส คนอื่นอาจแอบดูได้ อย่ากรอกรหัสผ่าน";
+    pub const UNSAFE: &str = "การเชื่อมต่อกับเว็บนี้ไม่ปลอดภัย คนอื่นอาจแอบดูได้ อย่ากรอกรหัสผ่าน";
     pub const CUT_SHORT: &str = "หน้านี้ยาวมาก จึงแคปได้แค่ช่วงบน";
 
     pub const fn name(device: Device) -> &'static str {
@@ -671,6 +671,17 @@ pub mod web {
     /// The line before its picture in a document.
     pub fn heading(device: Device) -> String {
         format!("{} {}", name(device), size(device))
+    }
+
+    /// There is no picture for these devices, and how people get one.
+    pub fn missing(devices: impl Iterator<Item = Device>) -> String {
+        let names: Vec<_> = devices.map(name).collect();
+        let choose = match names[..] {
+            [one] => format!("เลือก \"{one}\""),
+            _ => "เลือกทีละขนาด".to_owned(),
+        };
+        let names = names.join("และ");
+        format!("ยังไม่มีภาพขนาด{names} {choose} แล้วกด \"{CAPTURE_ONE}\"")
     }
 
     /// The page is shown smaller than it is on the device.

@@ -8,6 +8,7 @@
 mod driver;
 mod edge;
 mod pane;
+mod queue;
 mod stitch;
 mod wire;
 
@@ -15,12 +16,9 @@ use std::{
     fmt, fs,
     io::BufReader,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        mpsc::{Receiver, Sender, TryRecvError, channel},
-    },
+    sync::mpsc::{Receiver, Sender, TryRecvError, channel},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use application::ports::PortError;
@@ -33,6 +31,7 @@ pub use self::pane::Pane;
 use self::{
     driver::{Driver, Heard, Order},
     edge::Edge,
+    queue::Queue,
 };
 use crate::{error::told, host::Waker, install, settings_store};
 
@@ -44,16 +43,21 @@ const ENDING: Duration = Duration::from_secs(8);
 /// How long the app waits at its end for the browser to hear of it.
 const PARTING: Duration = Duration::from_millis(500);
 
-/// What a new profile begins with: no offer to translate a page, and no page of welcome.
-const FIRST_SETTINGS: &str =
-    r#"{"translate":{"enabled":false},"browser":{"has_seen_welcome_page":true}}"#;
+/// How often to look whether the browser of an earlier run is gone.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
+
+/// What a new profile begins with: no offer to translate a page, no page of welcome, and no list of the pages
+/// that people were on.
+const FIRST_SETTINGS: &str = r#"{"translate":{"enabled":false},"browser":{"has_seen_welcome_page":true},"history":{"saving_disabled":true}}"#;
+/// Every browser keeps this file open as long as it uses the folder, and it goes with the browser.
+const IN_USE: &str = "lockfile";
 
 /// Opens web windows.
 pub struct Browser {
     waker: Waker,
     folder: PathBuf,
-    /// Held while a browser uses the folder. A second one would hand its page over to the first and end.
-    turn: Arc<Mutex<()>>,
+    /// Only one browser at a time uses the folder. A second one would hand its page over to the first and end.
+    queue: Queue,
 }
 
 /// One web window. It closes when this is dropped.
@@ -86,6 +90,7 @@ pub enum News {
         number: usize,
         of: usize,
     },
+    /// All that people wanted, but for the devices where it did not work.
     Captured(Vec<Shot>),
     NoCapture(Trouble),
     /// People stopped it, and everything is as it was.
@@ -127,7 +132,7 @@ impl Browser {
         Self {
             waker,
             folder,
-            turn: Arc::default(),
+            queue: Queue::default(),
         }
     }
 
@@ -138,14 +143,15 @@ impl Browser {
         let (tell, news) = channel();
         let (part, parting) = channel();
         let (waker, folder) = (self.waker, self.folder.clone());
-        let (turn, to_driver) = (self.turn.clone(), orders.clone());
+        let (place, to_driver) = (self.queue.join(), orders.clone());
         let tell = move |news| {
             // Nobody hears it when the window was given up.
             let _ = tell.send(news);
             waker.wake();
         };
         let drive = move || {
-            let _turn = taken(&turn);
+            place.wait();
+            wait_until_free(&folder);
             // The browser before this one took its time, and people have changed their mind.
             if heard
                 .try_iter()
@@ -174,9 +180,10 @@ impl Browser {
     /// waker tells when.
     pub fn forget(&self) -> Receiver<bool> {
         let (tell, answer) = channel();
-        let (waker, folder, turn) = (self.waker, self.folder.clone(), self.turn.clone());
+        let (waker, folder, place) = (self.waker, self.folder.clone(), self.queue.join());
         thread::spawn(move || {
-            let _turn = taken(&turn);
+            place.wait();
+            wait_until_free(&folder);
             let _ = tell.send(forget(&folder).is_ok());
             waker.wake();
         });
@@ -184,9 +191,17 @@ impl Browser {
     }
 }
 
-fn taken(turn: &Mutex<()>) -> MutexGuard<'_, ()> {
-    // It guards no value that a panic could leave half done.
-    turn.lock().unwrap_or_else(PoisonError::into_inner)
+/// The browser that an earlier run of the app left to end by itself may still be there.
+fn wait_until_free(folder: &Path) {
+    let (file, since) = (folder.join(IN_USE), Instant::now());
+    while fs::symlink_metadata(&file).is_ok() && since.elapsed() < ENDING {
+        thread::sleep(LOOK_AGAIN);
+    }
+}
+
+/// Something else lies where the browser would keep its things. Behind a link nothing could ever be deleted.
+fn is_blocked(folder: &Path) -> bool {
+    fs::symlink_metadata(folder).is_ok_and(|found| !found.is_dir())
 }
 
 /// Deletes the folder with all that is in it. A link in its place is not followed, and neither are links
@@ -274,6 +289,9 @@ fn drive(
     let Some(program) = edge::find() else {
         return tell(News::Closed(Some(Trouble::NoBrowser)));
     };
+    if is_blocked(folder) {
+        return tell(News::Closed(Some(Trouble::Other)));
+    }
     prepare(folder);
     let Ok((edge, ends)) = Edge::start(&program, folder, window) else {
         return tell(News::Closed(Some(why())));
@@ -326,6 +344,26 @@ fn prepare(folder: &Path) {
 mod tests {
     use super::*;
     use crate::set_store::random;
+
+    #[test]
+    fn the_browser_keeps_nothing_behind_a_link_and_waits_for_the_last_one() {
+        let base = std::env::temp_dir().join(format!("snapkub web {:032x}", random().unwrap()));
+        assert!(!is_blocked(&base.join("Web")));
+        fs::create_dir_all(&base).unwrap();
+        assert!(!is_blocked(&base));
+        let file = base.join(IN_USE);
+        fs::write(&file, b"").unwrap();
+        assert!(is_blocked(&file));
+        let gone = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            fs::remove_file(file).unwrap();
+        });
+        let since = Instant::now();
+        wait_until_free(&base);
+        assert!(since.elapsed() >= Duration::from_millis(200));
+        gone.join().unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn all_that_the_browser_keeps_is_deleted_but_nothing_behind_a_link() {

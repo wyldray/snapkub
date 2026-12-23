@@ -34,6 +34,7 @@ use crate::{
     host::Waker,
     job::{Job, Limits},
     pipe::{receive_png, send_png},
+    programs,
 };
 
 /// Starts the program as the reader. The picture comes in through the standard input, and the text
@@ -203,14 +204,13 @@ fn start<T: Send + 'static>(
         }
     }
     let job = Job::new(LIMITS)?;
-    let child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         // People go on working while it reads.
-        .creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0)
-        .spawn();
-    let mut child = told("start the reader", child)?;
+        .creation_flags(BELOW_NORMAL_PRIORITY_CLASS.0);
+    let mut child = told("start the reader", programs::spawn(&mut command))?;
     // It waits for its picture, so it has done nothing yet when the limits begin to hold.
     if let Err(e) = job.take_in(&child) {
         let _ = child.kill();
