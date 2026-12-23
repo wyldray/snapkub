@@ -20,6 +20,7 @@ pub mod menu {
     pub const CAPTURE: &str = "แคปจอ";
     pub const LONG: &str = "แคปแบบเลื่อน";
     pub const VIDEO: &str = "อัดวิดีโอ";
+    pub const WEB: &str = "ลองเว็บหลายขนาด";
     pub const STOP_VIDEO: &str = "หยุดอัดวิดีโอ";
     pub const LATEST: &str = "เปิดภาพล่าสุด";
     pub const SETTINGS: &str = "ตั้งค่า";
@@ -622,6 +623,89 @@ pub mod record {
 
     pub fn done(time: &str) -> String {
         format!("เก็บวิดีโอแล้ว {time}")
+    }
+}
+
+/// Looking at a web page as a phone, a tablet and a desktop see it.
+pub mod web {
+    use domain::web::{Device, NoAddress, Trouble};
+
+    pub const TITLE: &str = super::menu::WEB;
+    pub const HINT: &str = "วางลิงก์เว็บที่อยากดู";
+    /// What people type in, and what it says there before they do.
+    pub const FIELD: &str = "ลิงก์เว็บ";
+    pub const EXAMPLE: &str = "เช่น example.com หรือ localhost:3000";
+    pub const OPEN: &str = "เปิดเว็บ";
+    pub const OPENING: &str = "กำลังเปิด…";
+    pub const CANCEL: &str = "ยกเลิก";
+    pub const FORGET: &str = "ลบคุกกี้และการเข้าสู่ระบบที่จำไว้";
+    pub const FORGOTTEN: &str = "ลบคุกกี้และการเข้าสู่ระบบที่จำไว้แล้ว เว็บที่เคยเข้าไว้ต้องเข้าสู่ระบบใหม่";
+
+    pub const RELOAD: &str = "โหลดหน้านี้ใหม่";
+    pub const CAPTURE_ONE: &str = "แคปขนาดนี้";
+    pub const CAPTURE_ONE_TIP: &str = "แคปทั้งหน้าจนสุด ในขนาดที่ดูอยู่";
+    pub const CAPTURE_ALL: &str = "แคปครบ 3 ขนาด";
+    pub const CAPTURE_ALL_TIP: &str = "แคปทั้งหน้าจนสุดทุกขนาด แล้ววางทีเดียวได้เลย";
+    pub const CLOSE: &str = "ปิดหน้าเว็บนี้";
+    pub const CUT_SHORT: &str = "หน้านี้ยาวมาก จึงแคปได้แค่ช่วงบน";
+
+    pub const fn name(device: Device) -> &'static str {
+        match device {
+            Device::Phone => "มือถือ",
+            Device::Tablet => "แท็บเล็ต",
+            Device::Desktop => "เดสก์ท็อป",
+        }
+    }
+
+    pub fn size(device: Device) -> String {
+        let size = device.size();
+        format!("{} × {}", size.w, size.h)
+    }
+
+    /// The line before its picture in a document.
+    pub fn heading(device: Device) -> String {
+        format!("{} {}", name(device), size(device))
+    }
+
+    /// The page is shown smaller than it is on the device.
+    pub fn shrunk(device: Device) -> String {
+        format!("{} ย่อให้พอดีจอ", name(device))
+    }
+
+    /// Which of so many captures is being made.
+    pub fn capturing(device: Device, number: usize, of: usize) -> String {
+        if of > 1 {
+            format!("กำลังแคป {} {number}/{of}", name(device))
+        } else {
+            format!("กำลังแคป {}", name(device))
+        }
+    }
+
+    /// Why there is nothing to open yet, and what people can do about it.
+    pub const fn refused(why: NoAddress) -> &'static str {
+        match why {
+            NoAddress::Empty => "ยังไม่มีลิงก์ วางลิงก์เว็บในช่องนี้ก่อน",
+            NoAddress::TooLong => "ลิงก์นี้ยาวเกินไป ลองใช้ลิงก์ที่สั้นกว่านี้",
+            NoAddress::NotWeb => "ลิงก์นี้ไม่ใช่หน้าเว็บ ใช้ลิงก์ที่ขึ้นต้นด้วย http หรือ https",
+            NoAddress::Unclear => "ดูไม่เหมือนลิงก์เว็บ ลองคัดลอกลิงก์มาวางใหม่ให้ครบ",
+        }
+    }
+
+    /// What went wrong with a page, and what people can do about it.
+    pub const fn trouble(trouble: Trouble) -> &'static str {
+        match trouble {
+            Trouble::NoBrowser => "เครื่องนี้ไม่มี Microsoft Edge ติดตั้ง Edge ก่อน แล้วลองอีกครั้ง",
+            Trouble::Forbidden => "เครื่องนี้ตั้งไว้ไม่ให้แอปอื่นใช้ Edge ถ้าเป็นเครื่องขององค์กร ลองถามผู้ดูแลเครื่อง",
+            Trouble::TooManyRights => {
+                "SnapKub เปิดด้วยสิทธิ์ผู้ดูแลเครื่องอยู่ จึงใช้ Edge ไม่ได้ ปิด SnapKub แล้วเปิดใหม่ตามปกติ"
+            }
+            Trouble::Offline => "เครื่องนี้ไม่ได้ต่ออินเทอร์เน็ต ต่อแล้วลองอีกครั้ง",
+            Trouble::NoSuchName => "หาเว็บนี้ไม่เจอ ดูว่าลิงก์สะกดถูกไหม",
+            Trouble::NoAnswer => "เว็บนี้ไม่ตอบ ถ้าเป็นเว็บที่ทำเอง ดูว่าเปิดเซิร์ฟเวอร์ไว้หรือยัง",
+            Trouble::NoPage => "ลิงก์นี้ไม่มีหน้าเว็บให้ดู อาจเป็นไฟล์ให้ดาวน์โหลด ลองใช้ลิงก์อื่น",
+            Trouble::NoPicture => "แคปหน้านี้ไม่ได้ ลองโหลดหน้านี้ใหม่ แล้วแคปอีกครั้ง",
+            Trouble::Other => "ทำไม่สำเร็จ ลองอีกครั้ง",
+        }
     }
 }
 

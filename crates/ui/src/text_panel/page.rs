@@ -482,10 +482,7 @@ impl Page {
     fn paint_row(&self, i: usize, row: &Row, p: &Painter, theme: &Theme) {
         let r = self.row_place(i);
         if let Some(caret) = self.caret.as_ref().filter(|caret| caret.row == i) {
-            let look = Look {
-                ground: theme.surface,
-                ink: theme.ink,
-            };
+            let look = Look::typing(theme.surface, theme.ink);
             let (field, baseline) = (&caret.field, r.y + BASELINE);
             return field.paint_with(p, r, baseline, &look, caret.shows);
         }

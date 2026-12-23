@@ -10,6 +10,7 @@ use domain::{
     picture::Picture,
     picture_set::PictureId,
     scaling,
+    web::Device,
 };
 
 use crate::{
@@ -18,7 +19,7 @@ use crate::{
     icons, menu,
     painter::{Align, Painter, Type},
     panel::{Control, Kind, Stage, View},
-    strings::{card, keys, set as words},
+    strings::{card, keys, set as words, web},
     switch::Switch,
     theme::{SHADOW, SNAP, Theme, WHITE, corner},
     voice::{Note, Role, Spoken},
@@ -59,6 +60,8 @@ struct Tile {
     id: PictureId,
     /// Nothing if it could not be made. The picture itself is fine then.
     thumb: Option<Rc<Shelf>>,
+    /// What the picture shows a web page on, if it does.
+    device: Option<Device>,
     /// Its top left corner on the grid.
     at: Slide,
     /// What it looked like when it was drawn last, and for which look that was.
@@ -106,6 +109,10 @@ const TILE: DipSize = DipSize { w: 162.0, h: 104.0 };
 const STEP: DipSize = DipSize { w: 170.0, h: 112.0 };
 const COLUMNS: usize = 2;
 const THUMB: DipSize = DipSize { w: 142.0, h: 84.0 };
+/// The name of a device below its picture, which gets smaller for it.
+const NAME: DipRect = DipRect::new(0.0, 76.0, TILE.w, 22.0);
+const NAMED_THUMB: DipSize = DipSize { w: 142.0, h: 62.0 };
+const NAME_STYLE: Type = Type::regular(14.0);
 const CHIP: f32 = 26.0;
 const CHIP_GAP: f32 = 6.0;
 const CHIP_STYLE: Type = Type::medium(15.0);
@@ -180,10 +187,11 @@ impl Slide {
 }
 
 impl Tile {
-    fn new(id: PictureId, thumb: Option<Rc<Shelf>>, at: DipPoint) -> Self {
+    fn new(id: PictureId, thumb: Option<Rc<Shelf>>, device: Option<Device>, at: DipPoint) -> Self {
         Self {
             id,
             thumb,
+            device,
             at: Slide::resting(at),
             sheet: RefCell::default(),
         }
@@ -203,6 +211,21 @@ impl Tile {
         Ok(sheet)
     }
 
+    /// The most room the picture takes, and the middle of it.
+    fn room(&self) -> (DipSize, DipPoint) {
+        let size = if self.device.is_some() {
+            NAMED_THUMB
+        } else {
+            THUMB
+        };
+        let above = (TILE.h - THUMB.h) / 2.0;
+        let middle = DipPoint {
+            x: TILE.w / 2.0,
+            y: above + size.h / 2.0,
+        };
+        (size, middle)
+    }
+
     /// Whatever cannot be drawn is left out. The tile can still be moved and taken out.
     fn draw(&self, stage: &mut Stage) {
         let all = DipRect::new(0.0, 0.0, TILE.w, TILE.h);
@@ -210,19 +233,27 @@ impl Tile {
         let scale = stage.scale();
         let _ = stage.paint(|p| {
             mat(p, all, &theme);
+            if let Some(device) = self.device {
+                // Lines of the grid behind letters make them hard to read.
+                let below = DipRect::new(0.0, NAME.y - 2.0, all.w, all.h);
+                p.inside(all, corner::BUTTON, || p.fill(below, 0.0, theme.mat));
+                let name = web::name(device);
+                p.text(name, NAME, NAME_STYLE, Align::Centre, theme.ink);
+            }
             let edge = corner::BUTTON - 0.5;
             p.outline(all.inset(0.5), edge, 1.0, theme.sheet_edge);
         });
+        let (most, c) = self.room();
         let picture = self
             .thumb
             .as_ref()
             .and_then(|thumb| thumb.picture().ok())
             .and_then(|p| {
-                let size = scaling::fit(p.size(), scale.size_px(THUMB));
+                let size = scaling::fit(p.size(), scale.size_px(most));
                 scaling::scaled(&p, size).ok()
             });
         if let Some(picture) = picture {
-            let (c, size) = (all.centre(), picture.size());
+            let size = picture.size();
             let at = PxPoint::new(scale.px(c.x) - size.w / 2, scale.px(c.y) - size.h / 2);
             let place = PxRect::new(at.x, at.y, size.w, size.h);
             stage.shadow(place, SHEET_SHADOW, all.inset(1.0));
@@ -284,17 +315,21 @@ impl SetBoard {
         self.tiles.is_empty()
     }
 
-    /// Shows these pictures in this order. The ones that were here already slide to their place.
-    pub fn show(&mut self, pictures: impl IntoIterator<Item = (PictureId, Option<Rc<Shelf>>)>) {
+    /// Shows these pictures in this order, with the name of the device that a web page was captured
+    /// on. The ones that were here already slide to their place.
+    pub fn show(
+        &mut self,
+        pictures: impl IntoIterator<Item = (PictureId, Option<Rc<Shelf>>, Option<Device>)>,
+    ) {
         let mut before = std::mem::take(&mut self.tiles);
         self.tiles = pictures
             .into_iter()
             .enumerate()
-            .map(|(i, (id, thumb))| {
+            .map(|(i, (id, thumb, device))| {
                 let known = before.iter().position(|tile| tile.id == id);
                 match known {
                     Some(at) => before.swap_remove(at),
-                    None => Tile::new(id, thumb, slot(i)),
+                    None => Tile::new(id, thumb, device, slot(i)),
                 }
             })
             .collect();
@@ -510,6 +545,16 @@ impl SetBoard {
     fn main_place(&self) -> DipRect {
         let y = self.joined_row().bottom() + MAIN_GAP;
         DipRect::new(SIDE, y, INNER, MAIN)
+    }
+
+    /// How a picture is called: by the number on it, and by its device if it has one.
+    fn name_of(&self, id: PictureId) -> String {
+        let at = self.index_of(id);
+        let number = card::number(at.map_or(0, |i| i + 1));
+        match at.and_then(|i| self.tiles.get(i)?.device) {
+            Some(device) => format!("{number} {}", web::name(device)),
+            None => number,
+        }
     }
 
     /// What people would get if they pasted now.
@@ -815,7 +860,7 @@ impl View for SetBoard {
             C::Shrink => Spoken::new(words::SHRINK),
             C::End => Spoken::new(words::END),
             C::CopyAgain => Spoken::new(&words::copy_again(self.len())),
-            C::Picture(id) => Spoken::new(&card::number(step(id))).hint(words::PICTURE_HINT),
+            C::Picture(id) => Spoken::new(&self.name_of(id)).hint(words::PICTURE_HINT),
             C::Remove(id) => Spoken::new(&words::take_out(step(id))),
             C::BringBack => Spoken::new(words::BRING_BACK).key(keys::UNDO),
             C::Steps => Spoken::new(words::STEPS).role(Role::Switch(self.steps.is_on())),
@@ -874,7 +919,7 @@ mod tests {
             set.add(PxSize::new(10, 10)).unwrap();
         }
         let mut board = SetBoard::new("PrtScn".into());
-        board.show(set.items().iter().map(|item| (item.id, None)));
+        board.show(set.items().iter().map(|item| (item.id, None, None)));
         board.is_copied = true;
         board
     }
@@ -990,7 +1035,12 @@ mod tests {
         b.reveal(third);
         assert_eq!(b.scroll.to.y, 112.0);
         // With fewer pictures there is nothing to scroll any more.
-        let left: Vec<_> = b.tiles.iter().take(4).map(|tile| (tile.id, None)).collect();
+        let left: Vec<_> = b
+            .tiles
+            .iter()
+            .take(4)
+            .map(|tile| (tile.id, None, None))
+            .collect();
         b.show(left);
         assert_eq!(b.scroll.to.y, 0.0);
     }
@@ -1012,7 +1062,12 @@ mod tests {
     #[test]
     fn pictures_slide_when_the_order_changes_and_then_rest() {
         let mut b = board(3);
-        let turned: Vec<_> = b.tiles.iter().rev().map(|tile| (tile.id, None)).collect();
+        let turned: Vec<_> = b
+            .tiles
+            .iter()
+            .rev()
+            .map(|tile| (tile.id, None, None))
+            .collect();
         b.show(turned);
         let start = Instant::now();
         assert!(b.step(start + Duration::from_millis(30), false));
@@ -1086,12 +1141,42 @@ mod tests {
             b.tiles
                 .iter()
                 .rev()
-                .map(|tile| (tile.id, None))
+                .map(|tile| (tile.id, None, None))
                 .collect::<Vec<_>>(),
         );
         let scene = assert_named(&b, "turned");
         let name = |id| words::take_out(b.index_of(id).unwrap() + 1);
         assert_eq!(name(second), "เอาภาพที่ 2 ออก");
         assert!(names(&scene).contains(&name(second).as_str()));
+    }
+    #[test]
+    fn a_web_page_is_called_by_its_device_and_nothing_moves_for_it() {
+        let plain = board(3);
+        let mut b = SetBoard::new("PrtScn".into());
+        let ids = plain.tiles.iter().map(|tile| tile.id);
+        let devices = [Some(Device::Phone), None, Some(Device::Desktop)];
+        b.show(ids.zip(devices).map(|(id, device)| (id, None, device)));
+        b.is_copied = true;
+        assert_eq!(b.size(), plain.size());
+        let places = |b: &SetBoard| b.controls().iter().map(|c| c.place).collect::<Vec<_>>();
+        assert_eq!(places(&b), places(&plain));
+        let scene = assert_named(&b, "devices");
+        for name in ["ภาพที่ 1 มือถือ", "ภาพที่ 2", "ภาพที่ 3 เดสก์ท็อป"]
+        {
+            assert_eq!(named(&scene, name).hint, words::PICTURE_HINT);
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_device_lies_below_the_picture_and_inside_the_tile() {
+        let tile = |device| Tile::new(board(1).tiles[0].id, None, device, slot(0));
+        let (size, middle) = tile(None).room();
+        assert_eq!((size, middle), (THUMB, point(TILE.w / 2.0, TILE.h / 2.0)));
+        let (size, middle) = tile(Some(Device::Tablet)).room();
+        assert!(middle.y + size.h / 2.0 < NAME.y && NAME.bottom() < TILE.h);
+        let studio = crate::painter::Studio::new().unwrap();
+        for device in Device::ALL {
+            assert!(studio.measure(web::name(device), NAME_STYLE) < THUMB.w);
+        }
     }
 }

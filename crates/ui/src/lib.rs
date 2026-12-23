@@ -1,5 +1,7 @@
+pub mod address_panel;
 pub mod area_ring;
 pub mod badge;
+mod below;
 pub mod card;
 pub mod countdown;
 pub mod editor;
@@ -29,6 +31,7 @@ pub mod set_board;
 pub mod settings_page;
 pub mod setup_page;
 pub mod sheet;
+pub mod sizes_panel;
 mod step_badge;
 pub mod strings;
 mod strokes;

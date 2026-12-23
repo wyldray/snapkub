@@ -5,6 +5,7 @@
 
 mod editors;
 mod texts;
+mod webs;
 
 use std::{
     fs,
@@ -224,7 +225,7 @@ fn sets(studio: &Studio, dir: &Path) {
             let picture = report(studio, scale, w, h);
             let size = fit(picture.size(), PxSize::new(284, 168));
             let thumb = Shelf::new(Rc::new(PngCodec), scaled(&picture, size).unwrap());
-            (set.add(picture.size()).unwrap(), Some(thumb))
+            (set.add(picture.size()).unwrap(), Some(thumb), None)
         })
         .collect();
     let touch = |hover| Touch {
@@ -245,7 +246,9 @@ fn sets(studio: &Studio, dir: &Path) {
         board.steps = Switch::new(true);
         board.taken_out = (!copied).then_some(2);
         shot(studio, dir, name, &board, dark, dpi, touch(8));
-        let top = pictures.get(count.max(1) - 1).and_then(|(_, t)| t.clone());
+        let top = pictures
+            .get(count.max(1) - 1)
+            .and_then(|(_, t, _)| t.clone());
         let bar = SetBar::new(top, count, copied, studio);
         let name = name.replace("board", "bar");
         shot(studio, dir, &name, &bar, dark, dpi, Touch::default());
@@ -642,7 +645,7 @@ fn main() {
     let farewell = Farewell { pins: 3 };
     shot(&studio, dir, "farewell", &farewell, false, 144, rest);
     shot(&studio, dir, "farewell-dark", &farewell, true, 144, rest);
-    let parts: [(&str, Part); 7] = [
+    let parts: [(&str, Part); 8] = [
         ("setup", setups),
         ("overlay", overlay_shots),
         ("cards", cards),
@@ -650,6 +653,7 @@ fn main() {
         ("sets", sets),
         ("editors", editors::editors),
         ("texts", texts::texts),
+        ("webs", webs::webs),
     ];
     for (part, draw) in parts {
         if wants(part) {

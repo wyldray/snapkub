@@ -50,7 +50,7 @@ fn fill(board: &mut SetBoard, pictures: &Pictures) {
     board.show(
         items
             .iter()
-            .map(|item| (item.id, pictures.thumb(item.id).cloned())),
+            .map(|item| (item.id, pictures.thumb(item.id).cloned(), None)),
     );
     board.is_copied = pictures.is_set_copied();
     board.taken_out = pictures.removed_step();

@@ -517,7 +517,7 @@ fn sheet_size(picture: PxSize, scale: Scale) -> PxSize {
 }
 
 /// How far down the line is after this time, 0 to 1. It goes back and forth.
-fn scan_at(elapsed: Duration) -> f32 {
+pub(crate) fn scan_at(elapsed: Duration) -> f32 {
     let way = motion::SCAN.duration().as_nanos().max(1);
     let ways = elapsed.as_nanos() / way;
     let part = (elapsed.as_nanos() % way) as f32 / way as f32;

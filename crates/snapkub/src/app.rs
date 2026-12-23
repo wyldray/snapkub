@@ -414,6 +414,7 @@ impl App {
             MenuCommand::Capture => self.capture(Start::Button),
             MenuCommand::Long => self.capture(Start::LongButton),
             MenuCommand::Video => self.capture(Start::VideoButton),
+            MenuCommand::Web => {}
             MenuCommand::StopVideo => {
                 if let Some(film) = &mut self.film {
                     film.stop();

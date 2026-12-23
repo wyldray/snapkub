@@ -22,6 +22,8 @@ pub enum MenuCommand {
     Long,
     /// A part of the screen as a video.
     Video,
+    /// A web page in the sizes of a phone, a tablet and a desktop.
+    Web,
     /// Ends the one that is being recorded.
     StopVideo,
     /// A capture after the wait that the menu shows.
@@ -55,7 +57,7 @@ impl View for Menu {
     fn size(&self) -> DipSize {
         DipSize {
             w: WIDTH,
-            h: 3.0 * PAD + MAIN_ROW + 6.0 * ROW,
+            h: 3.0 * PAD + MAIN_ROW + 7.0 * ROW,
         }
     }
 
@@ -76,10 +78,11 @@ impl View for Menu {
             Control::main(main, DipRect::new(PAD, PAD, w, MAIN_ROW)),
             only_if(is_free, MenuCommand::Long, row(0.0)),
             only_if(is_free, MenuCommand::Video, row(1.0)),
-            only_if(is_free, MenuCommand::Later(self.delay), row(2.0)),
-            only_if(self.has_latest, MenuCommand::Latest, row(3.0)),
-            Control::plain(MenuCommand::Settings, row(4.0)),
-            Control::plain(MenuCommand::Quit, row(5.0)),
+            only_if(is_free, MenuCommand::Web, row(2.0)),
+            only_if(is_free, MenuCommand::Later(self.delay), row(3.0)),
+            only_if(self.has_latest, MenuCommand::Latest, row(4.0)),
+            Control::plain(MenuCommand::Settings, row(5.0)),
+            Control::plain(MenuCommand::Quit, row(6.0)),
         ]
     }
 
@@ -90,6 +93,7 @@ impl View for Menu {
             MenuCommand::Capture | MenuCommand::StopVideo => return self.paint_main(c.place, p),
             MenuCommand::Long => (icons::LONG, words::LONG.into()),
             MenuCommand::Video => (icons::VIDEO, words::VIDEO.into()),
+            MenuCommand::Web => (icons::DEVICES, words::WEB.into()),
             MenuCommand::Later(delay) => (icons::LATER, words::later(delay.seconds()).into()),
             MenuCommand::Latest => (icons::PICTURE, words::LATEST.into()),
             MenuCommand::Settings => (icons::SLIDERS, words::SETTINGS.into()),
@@ -113,6 +117,7 @@ impl View for Menu {
             }
             MenuCommand::Long => Spoken::new(words::LONG),
             MenuCommand::Video => Spoken::new(words::VIDEO),
+            MenuCommand::Web => Spoken::new(words::WEB),
             MenuCommand::Later(delay) => Spoken::new(&words::later(delay.seconds())),
             MenuCommand::Latest => Spoken::new(words::LATEST),
             MenuCommand::Settings => Spoken::new(words::SETTINGS),
@@ -188,6 +193,7 @@ mod tests {
                     main,
                     "แคปแบบเลื่อน",
                     "อัดวิดีโอ",
+                    "ลองเว็บหลายขนาด",
                     "แคปในอีก 5 วินาที",
                     "เปิดภาพล่าสุด",
                     "ตั้งค่า",
@@ -198,6 +204,7 @@ mod tests {
             // Only one thing is taken at a time.
             assert_eq!(named(&scene, "แคปแบบเลื่อน").works, !is_recording);
             assert_eq!(named(&scene, "อัดวิดีโอ").works, !is_recording);
+            assert_eq!(named(&scene, "ลองเว็บหลายขนาด").works, !is_recording);
             // A button that is off still has its name, and says that nothing can be done with it.
             assert_eq!(named(&scene, "เปิดภาพล่าสุด").works, has_latest);
         }

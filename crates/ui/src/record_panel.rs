@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use domain::geometry::{DipPoint, DipRect, DipSize};
 
 use crate::{
+    below::{self, Below},
     icons,
     painter::{Align, Painter, Type},
     panel::{Control, View},
@@ -59,8 +60,6 @@ pub struct RecordPanel {
 }
 
 const ROW: f32 = 76.0;
-/// The line below for what went wrong.
-const TROUBLE: f32 = 40.0;
 const WIDE: f32 = 712.0;
 const NARROW: f32 = 340.0;
 /// For keys with more characters than the usual ones have.
@@ -72,6 +71,13 @@ const CHIP: f32 = 44.0;
 const BUTTON: f32 = 44.0;
 const GAP: f32 = 6.0;
 const TEXT_LEFT: f32 = PAD + CHIP + 14.0;
+/// For what went wrong.
+const BELOW: Below = Below {
+    row: ROW,
+    icon: PAD + 11.0,
+    words: TEXT_LEFT,
+    right: WIDE - PAD,
+};
 const TRACK: DipSize = DipSize { w: 48.0, h: 26.0 };
 const TITLE: Type = Type::medium(18.0);
 const TIME: Type = Type::medium(22.0);
@@ -229,7 +235,7 @@ impl View for RecordPanel {
             _ => NARROW,
         };
         let below = if self.trouble().is_some() {
-            TROUBLE
+            below::HEIGHT
         } else {
             0.0
         };
@@ -273,17 +279,7 @@ impl View for RecordPanel {
         let below = line(40.7, 18.9);
         p.text(&self.detail(), below, DETAIL, Align::Left, theme.muted);
         if let Some(trouble) = self.trouble() {
-            let row = DipRect::new(0.0, ROW - 6.0, WIDE, TROUBLE);
-            let icon = icons::leading(row, PAD + 11.0, 22.0);
-            p.icon(
-                icons::WARNING,
-                icons::VIEW,
-                icon,
-                icons::STROKE,
-                theme.snap_text,
-            );
-            let place = DipRect::new(TEXT_LEFT, row.y, WIDE - TEXT_LEFT - PAD, row.h);
-            p.text(trouble, place, DETAIL, Align::Left, theme.ink);
+            BELOW.paint(icons::WARNING, trouble, p, theme);
         }
     }
 
@@ -407,8 +403,8 @@ mod tests {
             let room = panel.text_right() - TEXT_LEFT;
             assert!(heading.max(detail) <= room, "{panel:?}: {heading} {detail}");
             if let Some(trouble) = panel.trouble() {
-                let wide = studio.measure(trouble, DETAIL);
-                assert!(TEXT_LEFT + wide + PAD <= WIDE, "{trouble}: {wide}");
+                let wide = studio.measure(trouble, below::STYLE);
+                assert!(wide <= BELOW.place().w, "{trouble}: {wide}");
             }
             for c in panel.controls() {
                 let label = studio.measure(RecordPanel::label(c.command), MAIN_LABEL);

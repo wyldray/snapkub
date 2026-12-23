@@ -216,7 +216,7 @@ mod tests {
         }
         for (free, scale) in cases {
             let mut board = SetBoard::new("PrtScn".into());
-            board.show(set.items().iter().map(|item| (item.id, None)));
+            board.show(set.items().iter().map(|item| (item.id, None, None)));
             board.set_room(room_in(free, scale));
             let size = scale.size_px(board.size());
             // Standing with its lower right corner at the corner of the screen, as `up_from` does.

@@ -1106,10 +1106,7 @@ impl Editor {
             Swatch::White | Swatch::Yellow => DARK_INK,
             _ => WHITE,
         };
-        let look = Look {
-            ground,
-            ink: sheet::colour(colour),
-        };
+        let look = Look::typing(ground, sheet::colour(colour));
         let field = &writing.field;
         let baseline = writing.place.y + writing.above;
         self.in_lane(p, 0.0, || field.paint(p, writing.place, baseline, &look));

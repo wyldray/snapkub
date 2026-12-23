@@ -78,6 +78,22 @@ impl std::fmt::Debug for Wish {
 pub struct Look {
     pub ground: Colour,
     pub ink: Colour,
+    /// The line around it.
+    pub edge: Colour,
+    /// Lies behind what is selected.
+    pub selected: Colour,
+}
+
+impl Look {
+    /// While people type in it.
+    pub const fn typing(ground: Colour, ink: Colour) -> Self {
+        Self {
+            ground,
+            ink,
+            edge: SNAP,
+            selected: SNAP.alpha(0.3),
+        }
+    }
 }
 
 pub struct TextField {
@@ -212,6 +228,13 @@ impl TextField {
         !self.line.selected().is_empty()
     }
 
+    /// Selects everything, so that the next letter takes its place, and shows how it begins.
+    pub fn select_all(&mut self) {
+        self.line.select_all();
+        self.scroll = 0.0;
+        self.touched = Instant::now();
+    }
+
     // The mouse
 
     /// `x` is measured from the left edge of the field.
@@ -287,7 +310,7 @@ impl TextField {
             r.inset(BORDER / 2.0),
             corner::BUTTON - BORDER / 2.0,
             BORDER,
-            SNAP,
+            look.edge,
         );
         let from = r.x + PAD - self.scroll;
         // The caret is as high as the letters, with their marks above and below.
@@ -297,7 +320,7 @@ impl TextField {
             || {
                 if let Some((start, length)) = self.highlight() {
                     let back = DipRect::new(from + start, top, length, tall);
-                    p.fill(back, 0.0, SNAP.alpha(0.3));
+                    p.fill(back, 0.0, look.selected);
                 }
                 let at = DipPoint {
                     x: from,
