@@ -13,7 +13,7 @@ use std::{
 
 use domain::{
     geometry::DipSize,
-    web::{Address, Device, Trouble, View, course},
+    web::{Address, Device, Trouble, View, course, is_unsafe},
 };
 use serde_json::{Value, json};
 
@@ -117,6 +117,8 @@ pub(super) struct Driver<W, T> {
     /// Something is going on that people can stop.
     can_stop: bool,
     is_loaded: bool,
+    /// Others can listen to the connection to the page.
+    is_unsafe: bool,
     shown: Option<(Device, View)>,
     /// What the page takes itself to be on. That takes several calls, and mostly stays the same.
     posing_as: Option<Device>,
@@ -137,6 +139,7 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
             is_unwanted: false,
             can_stop: false,
             is_loaded: true,
+            is_unsafe: false,
             shown: None,
             posing_as: None,
             version: String::new(),
@@ -267,6 +270,10 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
                 self.is_loaded = true;
                 Ok(())
             }
+            Some("Page.frameNavigated") if message.session == self.session => {
+                self.look_at(message);
+                Ok(())
+            }
             // People have closed the window. The browser may well stay without one.
             Some("Target.detachedFromTarget")
                 if self.session.is_some() && message.word(&["sessionId"]) == self.session =>
@@ -274,6 +281,19 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
                 Err(Stop::Over)
             }
             _ => Ok(()),
+        }
+    }
+
+    /// The page has changed, or a part of it.
+    fn look_at(&mut self, message: &Message) {
+        if message.word(&["frame", "parentId"]).is_some() {
+            return;
+        }
+        let address = message.word(&["frame", "url"]).unwrap_or_default();
+        let is_unsafe = is_unsafe(&address);
+        if is_unsafe != self.is_unsafe {
+            self.is_unsafe = is_unsafe;
+            (self.tell)(News::Connected { is_unsafe });
         }
     }
 
@@ -357,19 +377,12 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
 
     fn go(&mut self, address: Address) -> Result<(), Stop> {
         self.can_stop = true;
-        let mut reached = self.reach(&address);
-        let mut is_unsafe = false;
-        // Older pages have no safe connection, and only we wanted one. Whatever else goes wrong with it may
-        // be somebody in between who wants to listen.
-        if reached == Ok(Reached::Refused)
-            && let Some(address) = address.without_safety()
-        {
-            reached = self.reach(&address);
-            is_unsafe = true;
-        }
+        let reached = self.reach(&address);
         self.can_stop = false;
         let news = match reached {
-            Ok(Reached::Page) => News::Opened { is_unsafe },
+            Ok(Reached::Page) => News::Opened,
+            // Older pages have no safe connection, but it may also be somebody in between who wants to listen.
+            Ok(Reached::Refused) if address.is_guess() => News::Failed(Trouble::NoSafeWay),
             Ok(Reached::Refused) => News::Failed(Trouble::NoAnswer),
             Ok(Reached::Nothing(trouble)) => News::Failed(trouble),
             Err(Stop::Over) => return Err(Stop::Over),
@@ -377,7 +390,7 @@ impl<W: Write, T: FnMut(News)> Driver<W, T> {
             Err(Stop::Late) => News::Failed(Trouble::NoAnswer),
             Err(Stop::Refused) => News::Failed(Trouble::NoPage),
         };
-        if !matches!(news, News::Opened { .. }) {
+        if news != News::Opened {
             // The browser has words of its own for this, and they are hard to understand.
             only_if_over(self.call("Page.stopLoading", json!({}), SOON).map(drop))?;
             let nothing = json!({ "url": NOTHING });

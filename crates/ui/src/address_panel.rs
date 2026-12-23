@@ -566,6 +566,7 @@ mod tests {
         Trouble::Offline,
         Trouble::NoSuchName,
         Trouble::NoAnswer,
+        Trouble::NoSafeWay,
         Trouble::NoPage,
         Trouble::NoPicture,
         Trouble::Other,

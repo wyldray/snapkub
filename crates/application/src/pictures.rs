@@ -6,16 +6,19 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    fmt,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use domain::{
-    geometry::PxSize,
+    geometry::{PxRect, PxSize},
     motion::UNDO_STAYS,
     picture::Picture,
     picture_set::{MAX_PICTURES, PictureId, PictureSet, RemovedPicture, SetError},
     scaling,
+    web::{Device, Look},
 };
 
 use crate::{
@@ -34,8 +37,26 @@ pub struct Tools {
     pub store: Rc<dyn SetStore>,
     pub clipboard: Rc<dyn ClipboardWriter>,
     pub badge: Rc<dyn Badge>,
-    /// The words before each picture of a set, made from its step number.
-    pub heading: fn(usize) -> String,
+    /// The words before each picture of a set, made from its step number and from the device on which it
+    /// shows a web page. One of them is always there.
+    pub heading: fn(Option<usize>, Option<Device>) -> String,
+}
+
+/// The picture of a whole web page, as it came from the browser.
+pub struct Page {
+    pub png: Arc<[u8]>,
+    pub size: PxSize,
+    pub look: Look,
+}
+
+impl fmt::Debug for Page {
+    /// Never prints what is on the page.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Page")
+            .field("size", &self.size)
+            .field("look", &self.look)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What people would get if they pasted now, seen from the latest picture.
@@ -64,6 +85,8 @@ struct Latest {
     shelf: Rc<Shelf>,
     /// Its name in the set, if it belongs to one.
     id: Option<PictureId>,
+    /// If it shows a web page.
+    look: Option<Look>,
 }
 
 /// A picture that was taken out of the set and may still come back.
@@ -106,6 +129,15 @@ enum Behind {
     Other(CopyCount),
 }
 
+/// What the small picture of a web page shows: the top, as people see it first, and of a high screen not even
+/// all of that. All of a long page would be a thin line.
+fn top_of(page: PxSize, device: Device) -> PxSize {
+    let screen = device.size();
+    let share = (screen.h as f32 / screen.w as f32).min(1.5);
+    let rows = ((page.w as f32 * share) as i32).max(1);
+    PxSize::new(page.w, page.h.min(rows))
+}
+
 pub struct Pictures {
     tools: Tools,
     collect: Collect,
@@ -123,7 +155,7 @@ pub struct Pictures {
     held: Option<CopyCount>,
     /// How many steps of it are known to be unreadable.
     left_out: usize,
-    /// How dense the screen was that the latest picture came from.
+    /// How dense the screen was that people captured last.
     dpi: u32,
 }
 
@@ -148,10 +180,50 @@ impl Pictures {
 
     /// Takes a new capture in and makes it ready to paste, with its set if one is open.
     pub fn take(&mut self, picture: Picture, dpi: u32) -> Taken {
-        let shelf = self.shelve(picture);
         self.dpi = dpi;
+        self.take_in(self.shelve(picture), None)
+    }
+
+    /// The same for a web page.
+    pub fn take_page(&mut self, page: Page) -> Taken {
+        self.take_in(self.shelve_page(&page), Some(page.look))
+    }
+
+    /// Takes in several web pages at once. They join the open set, or become a new one, and all of the set
+    /// is ready to paste. An open set without room for all of them stays as it is.
+    pub fn take_pages(&mut self, pages: Vec<Page>) -> Result<(), CollectError> {
+        if pages.is_empty() {
+            return Ok(());
+        }
+        if self.room() < pages.len() {
+            return Err(SetError::Full.into());
+        }
+        if !self.is_open {
+            self.empty_set();
+        }
+        // Each one is gone again before the next is unpacked.
+        for page in pages {
+            let shelf = self.shelve_page(&page);
+            let id = self.join(&shelf, Some(page.look))?;
+            self.is_open = true;
+            self.latest = Some(Latest {
+                shelf,
+                id: Some(id),
+                look: Some(page.look),
+            });
+        }
+        self.copy_set();
+        Ok(())
+    }
+
+    /// How many more pictures the set can hold that they would join.
+    pub fn room(&self) -> usize {
+        self.open_set().map_or(MAX_PICTURES, PictureSet::room)
+    }
+
+    fn take_in(&mut self, shelf: Rc<Shelf>, look: Option<Look>) -> Taken {
         let (id, taken) = if self.is_open {
-            match self.join(&shelf) {
+            match self.join(&shelf, look) {
                 Ok(id) => (Some(id), Taken::Step(self.collect.set().len())),
                 Err(CollectError::Set(SetError::Full)) => (None, Taken::SetFull),
                 Err(_) => (None, Taken::NotKept),
@@ -159,26 +231,27 @@ impl Pictures {
         } else {
             (None, Taken::Alone)
         };
-        self.latest = Some(Latest { shelf, id });
+        self.latest = Some(Latest { shelf, id, look });
         self.copy_latest();
         taken
     }
 
-    fn join(&mut self, shelf: &Shelf) -> Result<PictureId, CollectError> {
+    fn join(&mut self, shelf: &Shelf, look: Option<Look>) -> Result<PictureId, CollectError> {
         if self.collect.set().is_full() {
             return Err(SetError::Full.into());
         }
         let picture = shelf.picture()?;
         // Packed once for the set and for the shelf.
         shelf.pack()?;
-        let id = self.collect.add_png(shelf.size(), &shelf.png()?)?;
-        self.keep_thumb(id, &picture);
+        let id = self.collect.add_png(shelf.size(), &shelf.png()?, look)?;
+        self.keep_thumb(id, &picture, look);
         Ok(id)
     }
 
-    fn keep_thumb(&mut self, id: PictureId, picture: &Picture) {
-        let size = scaling::fit(picture.size(), THUMB);
-        match scaling::scaled(picture, size) {
+    fn keep_thumb(&mut self, id: PictureId, picture: &Picture, look: Option<Look>) {
+        let seen = look.map_or(picture.size(), |look| top_of(picture.size(), look.device));
+        let (part, size) = (PxRect::new(0, 0, seen.w, seen.h), scaling::fit(seen, THUMB));
+        match scaling::scaled_rows(picture, part, size, 0..size.h) {
             Ok(small) => self.thumbs.insert(id, self.shelve(small)),
             // None is better than one that shows what is no longer there.
             Err(_) => self.thumbs.remove(&id),
@@ -188,6 +261,10 @@ impl Pictures {
     /// A picture from elsewhere, kept the way all pictures are kept.
     pub fn shelve(&self, picture: Picture) -> Rc<Shelf> {
         Shelf::new(self.tools.codec.clone(), picture)
+    }
+
+    fn shelve_page(&self, page: &Page) -> Rc<Shelf> {
+        Shelf::packed(self.tools.codec.clone(), page.size, page.png.clone())
     }
 
     /// A small version of a picture of the set.
@@ -217,9 +294,10 @@ impl Pictures {
         self.collect.set().get(id).map(|item| item.id)
     }
 
-    /// How dense the screen was that the latest picture came from.
+    /// How dense the latest picture is.
     pub fn dpi(&self) -> u32 {
-        self.dpi
+        let look = self.latest.as_ref().and_then(|l| l.look);
+        look.map_or(self.dpi, |look| look.dpi)
     }
 
     /// Frees the raw pixels of all pictures. Where that fails they simply stay as they are.
@@ -400,7 +478,8 @@ impl Pictures {
         // Packed once for the set and for the shelf.
         new.pack()?;
         self.collect.replace_png(id, new.size(), &new.png()?)?;
-        self.keep_thumb(id, &picture);
+        let look = self.collect.set().get(id).and_then(|item| item.look);
+        self.keep_thumb(id, &picture, look);
         if let Some(latest) = self.latest.as_mut().filter(|l| l.id == Some(id)) {
             let old = std::mem::replace(&mut latest.shelf, new.clone());
             // It may have been copied alone, such as from a pin.
@@ -417,18 +496,23 @@ impl Pictures {
         if self.is_open {
             return Ok(());
         }
-        let shelf = self.latest().ok_or(SetError::NotFound)?.clone();
-        // Files that cannot be deleted now are swept up at the next start.
-        let _ = self.collect.start_new();
-        self.removed.clear();
-        self.thumbs.clear();
-        let id = self.join(&shelf)?;
+        let latest = self.latest.as_ref().ok_or(SetError::NotFound)?;
+        let (shelf, look) = (latest.shelf.clone(), latest.look);
+        self.empty_set();
+        let id = self.join(&shelf, look)?;
         if let Some(latest) = &mut self.latest {
             latest.id = Some(id);
         }
         self.is_open = true;
         self.copy_set();
         Ok(())
+    }
+
+    fn empty_set(&mut self) {
+        // Files that cannot be deleted now are swept up at the next start.
+        let _ = self.collect.start_new();
+        self.removed.clear();
+        self.thumbs.clear();
     }
 
     /// New captures stand alone again. What was copied stays ready to paste.
@@ -461,14 +545,36 @@ impl Pictures {
     }
 
     fn set_offer(&self) -> Rc<SetOffer> {
+        let set = self.collect.set();
+        let devices: Vec<_> = set
+            .items()
+            .iter()
+            .map(|item| item.look.map(|look| look.device))
+            .collect();
+        // Where every picture says what it is, nobody needs a number.
+        let only_pages = set.has_only_pages();
+        let heading = self.tools.heading;
         SetOffer::new(
-            self.collect.set().clone(),
+            set.clone(),
             self.tools.store.clone(),
             self.tools.codec.clone(),
             self.tools.badge.clone(),
-            self.dpi,
-            self.tools.heading,
+            self.set_dpi(),
+            move |step: usize| {
+                let device = devices.get(step.wrapping_sub(1)).copied().flatten();
+                heading((!only_pages).then_some(step), device)
+            },
         )
+    }
+
+    /// How dense the set is as a whole. One of web pages is as dense as the widest of them, which is as wide
+    /// as all of them together below each other.
+    fn set_dpi(&self) -> u32 {
+        let set = self.collect.set();
+        let widest = set.items().iter().max_by_key(|item| item.size.w);
+        let look = widest.and_then(|item| item.look);
+        look.filter(|_| set.has_only_pages())
+            .map_or(self.dpi, |look| look.dpi)
     }
 
     /// Takes a picture out of the set. For `UNDO_STAYS` after `now` it can come back, whatever
@@ -740,7 +846,10 @@ mod tests {
             store: memory.clone(),
             clipboard: board.clone(),
             badge: Rc::new(Stamps::default()),
-            heading: |n| format!("{n}"),
+            heading: |step, device| match (step, device) {
+                (Some(step), None) => format!("{step}"),
+                (step, device) => format!("{step:?} {device:?}"),
+            },
         });
         Rig {
             pictures,
@@ -1284,5 +1393,115 @@ mod tests {
         r.pictures.copy_other(&pin).unwrap();
         assert_eq!(r.pictures.copied(), Copied::No);
         assert!(!r.pictures.is_set_copied());
+    }
+
+    // Web pages
+
+    fn page(device: Device, w: i32, h: i32) -> Page {
+        let picture = Picture::new(PxSize::new(w, h), vec![0xff11_2233; (w * h) as usize]).unwrap();
+        Page {
+            png: Plain::default().encode(&picture).unwrap(),
+            size: picture.size(),
+            look: Look { device, dpi: 192 },
+        }
+    }
+
+    fn three() -> Vec<Page> {
+        [
+            page(Device::Phone, 78, 900),
+            page(Device::Tablet, 164, 400),
+            page(Device::Desktop, 288, 180),
+        ]
+        .into()
+    }
+
+    fn devices(pictures: &Pictures) -> Vec<Option<Device>> {
+        let items = pictures.open_set().unwrap().items().iter();
+        items.map(|item| item.look.map(|l| l.device)).collect()
+    }
+
+    #[test]
+    fn web_pages_become_a_set_of_their_own_that_is_ready_to_paste() {
+        let mut r = rig();
+        r.take(1);
+        r.pictures.take_pages(three()).unwrap();
+        assert_eq!(devices(&r.pictures), Device::ALL.map(Some));
+        assert!(r.pictures.is_set_copied());
+        assert_eq!(r.pictures.copied(), Copied::Set(3));
+        // The last one is the latest picture, and knows how dense it is.
+        assert!(r.pictures.latest_is_in_set());
+        assert_eq!(r.pictures.dpi(), 192);
+        // What people capture next joins them.
+        assert_eq!(r.take(2), Taken::Step(4));
+        assert_eq!(r.pictures.dpi(), 96);
+    }
+
+    #[test]
+    fn web_pages_join_an_open_set_only_if_all_of_them_find_room() {
+        let mut r = rig().with_set(MAX_PICTURES as u32 - 3);
+        assert_eq!(r.pictures.room(), 3);
+        r.pictures.take_pages(three()).unwrap();
+        assert_eq!(r.pictures.room(), 0);
+
+        let mut r = rig().with_set(MAX_PICTURES as u32 - 2);
+        let before = r.ids();
+        let full = CollectError::Set(SetError::Full);
+        assert_eq!(r.pictures.take_pages(three()), Err(full));
+        assert_eq!(r.ids(), before);
+        r.pictures.end_set();
+        assert_eq!(r.pictures.room(), MAX_PICTURES);
+    }
+
+    #[test]
+    fn a_web_page_alone_keeps_its_device_when_it_begins_a_set() {
+        let mut r = rig();
+        let taken = r.pictures.take_page(page(Device::Phone, 78, 900));
+        assert_eq!(taken, Taken::Alone);
+        r.pictures.start_set().unwrap();
+        r.take(2);
+        assert_eq!(devices(&r.pictures), [Some(Device::Phone), None]);
+        // An edited page is still one.
+        let id = r.ids()[0];
+        r.replace(id, 7).unwrap();
+        assert_eq!(devices(&r.pictures), [Some(Device::Phone), None]);
+    }
+
+    #[test]
+    fn the_small_picture_of_a_long_page_shows_its_top() {
+        let mut r = rig();
+        r.pictures.take_pages(three()).unwrap();
+        let sizes: Vec<_> = r
+            .ids()
+            .into_iter()
+            .map(|id| r.pictures.thumb(id).unwrap().size())
+            .collect();
+        assert_eq!(sizes[0], PxSize::new(78, 117));
+        assert_eq!(sizes[1], PxSize::new(117, 168));
+        assert_eq!(sizes[2], PxSize::new(269, 168));
+        // One that is shorter than that is seen whole.
+        assert_eq!(top_of(PxSize::new(390, 100), Device::Phone).h, 100);
+    }
+
+    #[test]
+    fn a_document_says_on_which_device_a_page_is_and_counts_only_where_that_does_not_tell_all() {
+        let text = |r: &Rig| {
+            let offer = r.pictures.set_offer();
+            let Ok(crate::ports::Rendered::InPlace(html)) = offer.render(Format::Html) else {
+                unreachable!("a set is written in place");
+            };
+            let mut out = vec![0; html.room()];
+            let length = html.write_into(&mut out).unwrap();
+            String::from_utf8_lossy(&out[..length]).into_owned()
+        };
+        let mut r = rig();
+        r.pictures.take_pages(three()).unwrap();
+        let page = text(&r);
+        assert!(page.contains("None Some(Phone)"));
+        // As large as on a screen: 96 of the page to the inch, and 192 dots.
+        assert!(page.contains("width=\"39\""), "{}", &page[..400]);
+        r.take(4);
+        let page = text(&r);
+        assert!(page.contains("Some(1) Some(Phone)"));
+        assert!(page.contains("<b>4</b>"));
     }
 }

@@ -195,6 +195,8 @@ pub mod pin {
 }
 
 pub mod set {
+    use domain::web::Device;
+
     pub const TITLE: &str = "ชุดภาพ";
     pub const SHRINK: &str = "ย่อเป็นแถบ";
     pub const END: &str = "จบชุดนี้";
@@ -239,9 +241,12 @@ pub mod set {
         format!("เอาภาพที่ {step} ออก")
     }
 
-    /// The line before each picture in a document.
-    pub fn heading(step: usize) -> String {
-        format!("ขั้นที่ {step}")
+    /// The line before each picture in a document. One of a web page says on which device that is.
+    pub fn heading(step: Option<usize>, device: Option<Device>) -> String {
+        let step = step.map(|step| format!("ขั้นที่ {step}"));
+        let device = device.map(super::web::heading);
+        let parts: Vec<_> = step.into_iter().chain(device).collect();
+        parts.join(" ")
     }
 }
 
@@ -703,6 +708,9 @@ pub mod web {
             Trouble::Offline => "เครื่องนี้ไม่ได้ต่ออินเทอร์เน็ต ต่อแล้วลองอีกครั้ง",
             Trouble::NoSuchName => "หาเว็บนี้ไม่เจอ ดูว่าลิงก์สะกดถูกไหม",
             Trouble::NoAnswer => "เว็บนี้ไม่ตอบ ถ้าเป็นเว็บที่ทำเอง ดูว่าเปิดเซิร์ฟเวอร์ไว้หรือยัง",
+            Trouble::NoSafeWay => {
+                "เว็บนี้ไม่ตอบแบบเข้ารหัส ถ้าแน่ใจว่าเป็นเว็บนี้ พิมพ์ http:// นำหน้าลิงก์ แล้วเปิดใหม่"
+            }
             Trouble::NoPage => "ลิงก์นี้ไม่มีหน้าเว็บให้ดู อาจเป็นไฟล์ให้ดาวน์โหลด ลองใช้ลิงก์อื่น",
             Trouble::NoPicture => "แคปหน้านี้ไม่ได้ ลองโหลดหน้านี้ใหม่ แล้วแคปอีกครั้ง",
             Trouble::Other => "ทำไม่สำเร็จ ลองอีกครั้ง",

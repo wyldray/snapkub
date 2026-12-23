@@ -181,13 +181,12 @@ fn go(words: &str) -> Order {
 }
 
 const READY: News = News::Ready { process: 42 };
-const OPENED: News = News::Opened { is_unsafe: false };
 
 #[test]
 fn a_page_opens_in_the_size_of_the_device() {
-    let is_open = then_close(|news| *news == OPENED);
+    let is_open = then_close(|news| *news == News::Opened);
     let scene = play(vec![phone(), go("example.com")], |_, _| None, is_open);
-    assert_eq!(scene.news, [READY, OPENED]);
+    assert_eq!(scene.news, [READY, News::Opened]);
     assert!(scene.was_there);
     let metrics = scene.all("Emulation.setDeviceMetricsOverride");
     assert_eq!(metrics.len(), 1);
@@ -210,61 +209,78 @@ fn a_page_opens_in_the_size_of_the_device() {
 }
 
 #[test]
-fn a_page_without_a_safe_connection_opens_when_nobody_asked_for_one() {
-    let refuse = |error: &'static str, only: &'static str| {
+fn nobody_gets_to_a_page_without_a_safe_connection_unasked() {
+    let refuse = |error: &'static str| {
         move |method: &str, what: &Value| {
             let url = what["url"].as_str().unwrap_or_default();
-            let is_it = method == "Page.navigate" && url.starts_with(only);
+            let is_it = method == "Page.navigate" && url.starts_with("http");
             is_it.then(|| vec![json!({ "result": { "errorText": error } })])
         }
     };
-    let is_done = || then_close(|news| *news != READY);
-    let addresses = |scene: &Scene| -> Vec<String> {
-        let all = scene.all("Page.navigate").into_iter();
-        all.map(|what| what["url"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    let (closed, guessed) = ("net::ERR_CONNECTION_REFUSED", || vec![go("example.com")]);
-    let scene = play(guessed(), refuse(closed, "https:"), is_done());
-    assert_eq!(scene.news, [READY, News::Opened { is_unsafe: true }]);
-    assert_eq!(
-        addresses(&scene),
-        ["https://example.com", "http://example.com"]
-    );
-    // Neither works.
-    let scene = play(guessed(), refuse(closed, "http"), is_done());
-    assert_eq!(scene.news, [READY, News::Failed(Trouble::NoAnswer)]);
-    assert_eq!(addresses(&scene).len(), 3);
-    assert_eq!(addresses(&scene)[2], NOTHING);
-    // People wanted the safe one.
-    let scene = play(
-        vec![go("https://example.com")],
-        refuse(closed, "https:"),
-        is_done(),
-    );
-    assert_eq!(scene.news, [READY, News::Failed(Trouble::NoAnswer)]);
-    // Whoever cuts the safe one off must not get people to use the other.
-    for cut in [
-        "net::ERR_CONNECTION_RESET",
-        "net::ERR_CONNECTION_TIMED_OUT",
-        "net::ERR_SSL_PROTOCOL_ERROR",
+    let refused = "net::ERR_CONNECTION_REFUSED";
+    for (words, error, trouble) in [
+        ("example.com", refused, Trouble::NoSafeWay),
+        ("https://example.com", refused, Trouble::NoAnswer),
+        ("http://example.com", refused, Trouble::NoAnswer),
+        ("localhost:3000", refused, Trouble::NoAnswer),
+        (
+            "example.com",
+            "net::ERR_CONNECTION_RESET",
+            Trouble::NoAnswer,
+        ),
+        (
+            "example.com",
+            "net::ERR_NAME_NOT_RESOLVED",
+            Trouble::NoSuchName,
+        ),
     ] {
-        let scene = play(guessed(), refuse(cut, "https:"), is_done());
-        assert_eq!(scene.news, [READY, News::Failed(Trouble::NoAnswer)]);
+        let is_done = then_close(|news| *news != READY);
+        let scene = play(vec![go(words)], refuse(error), is_done);
+        assert_eq!(scene.news, [READY, News::Failed(trouble)], "{words}");
+        // It asks once, and then shows nothing.
+        let all = scene.all("Page.navigate");
+        assert_eq!(all.len(), 2, "{words}");
+        assert_eq!(all[1]["url"], NOTHING);
     }
-    // Without a name there is no other way either, and a certificate is a question for people.
+    // A certificate is a question for people, which the browser asks itself.
+    let is_done = then_close(|news| *news != READY);
+    let odd = refuse("net::ERR_CERT_AUTHORITY_INVALID");
+    let scene = play(vec![go("example.com")], odd, is_done);
+    assert_eq!(scene.news, [READY, News::Opened]);
+}
+
+#[test]
+fn people_hear_when_others_can_listen_wherever_they_go_on_the_page() {
+    let went = |url: &str, parent: Option<&str>| {
+        let mut frame = json!({ "id": "1", "url": url });
+        if let Some(parent) = parent {
+            frame["parentId"] = parent.into();
+        }
+        json!({ "method": "Page.frameNavigated", "sessionId": "S", "params": { "frame": frame } })
+    };
     let scene = play(
-        guessed(),
-        refuse("net::ERR_NAME_NOT_RESOLVED", "https:"),
-        is_done(),
+        vec![go("https://example.com"), Order::Reload],
+        |method, _| match method {
+            "Page.navigate" => Some(vec![
+                went("https://example.com/", None),
+                went("http://advert.example/", Some("1")),
+                went("http://example.com/moved", None),
+                went("http://example.com/again", None),
+                json!({ "result": {} }),
+            ]),
+            "Page.reload" => Some(vec![
+                went("https://example.com/", None),
+                json!({ "result": {} }),
+            ]),
+            _ => None,
+        },
+        then_close(|news| *news == News::Connected { is_unsafe: false }),
     );
-    assert_eq!(scene.news, [READY, News::Failed(Trouble::NoSuchName)]);
-    let scene = play(
-        guessed(),
-        refuse("net::ERR_CERT_AUTHORITY_INVALID", "https:"),
-        is_done(),
+    let is_unsafe = |is_unsafe| News::Connected { is_unsafe };
+    assert_eq!(
+        scene.news,
+        [READY, is_unsafe(true), News::Opened, is_unsafe(false)]
     );
-    assert_eq!((&scene.news[1], addresses(&scene).len()), (&OPENED, 1));
 }
 
 #[test]
@@ -350,9 +366,9 @@ fn people_can_stop_the_way_to_a_page() {
     assert!(scene.all("Page.navigate").is_empty());
     // With nothing to stop it does nothing.
     let orders = vec![Order::Cancel, phone(), Order::Cancel, go("example.com")];
-    let is_open = then_close(|news| *news == OPENED);
+    let is_open = then_close(|news| *news == News::Opened);
     let scene = play(orders, |_, _| None, is_open);
-    assert_eq!(scene.news, [READY, OPENED]);
+    assert_eq!(scene.news, [READY, News::Opened]);
     assert_eq!(scene.all("Emulation.setDeviceMetricsOverride").len(), 1);
 }
 
@@ -505,7 +521,7 @@ fn the_end_comes_when_people_close_the_window() {
         (method == "Page.navigate").then(|| vec![gone("another"), usually(method, what), gone("S")])
     };
     let scene = play(vec![go("example.com")], say_so, |_, _| {});
-    assert_eq!(scene.news, [READY, OPENED]);
+    assert_eq!(scene.news, [READY, News::Opened]);
     assert!(scene.was_there);
 }
 
@@ -532,5 +548,5 @@ fn an_answer_to_an_earlier_question_is_not_taken_for_this_one() {
     };
     let is_done = then_close(|news| *news != READY);
     let scene = play(vec![go("example.com")], late, is_done);
-    assert_eq!(scene.news, [READY, OPENED]);
+    assert_eq!(scene.news, [READY, News::Opened]);
 }

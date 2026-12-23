@@ -47,11 +47,10 @@ pub fn board_of(pictures: &Pictures, hotkey: &str) -> SetBoard {
 
 fn fill(board: &mut SetBoard, pictures: &Pictures) {
     let items = pictures.open_set().map_or(&[][..], |set| set.items());
-    board.show(
-        items
-            .iter()
-            .map(|item| (item.id, pictures.thumb(item.id).cloned(), None)),
-    );
+    board.show(items.iter().map(|item| {
+        let device = item.look.map(|look| look.device);
+        (item.id, pictures.thumb(item.id).cloned(), device)
+    }));
     board.is_copied = pictures.is_set_copied();
     board.taken_out = pictures.removed_step();
 }

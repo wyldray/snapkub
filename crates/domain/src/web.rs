@@ -40,6 +40,14 @@ impl Device {
     }
 }
 
+/// How a picture shows a web page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub device: Device,
+    /// How many dots of the picture make an inch of the page.
+    pub dpi: u32,
+}
+
 /// Why people do not get what they wanted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -54,6 +62,8 @@ pub enum Trouble {
     NoSuchName,
     /// The computer is there, but no web page.
     NoAnswer,
+    /// It offers no safe connection. Only people can say that another one will do.
+    NoSafeWay,
     /// The address leads to a file to keep, or to nothing at all.
     NoPage,
     /// The page is there, but no picture of it could be made.
@@ -143,14 +153,19 @@ impl Address {
         &self.full
     }
 
-    /// The same page without a safe connection, where only we wanted one.
-    pub fn without_safety(&self) -> Option<Self> {
-        let rest = self.full.strip_prefix("https://")?;
-        self.is_guess.then(|| Self {
-            full: format!("http://{rest}"),
-            is_guess: false,
-        })
+    /// People did not say how to get there, so it was us who chose the safe way.
+    pub fn is_guess(&self) -> bool {
+        self.is_guess
     }
+}
+
+/// Whether others can listen to what goes to the page at this address and back.
+pub fn is_unsafe(address: &str) -> bool {
+    let Some(("http", rest)) = address.split_once("://") else {
+        return false;
+    };
+    // What does not look like an address is not one of this computer.
+    !host_of(rest).is_some_and(is_here)
 }
 
 /// The scheme in front of the first colon, and what comes after it. What follows the name of a computer
@@ -201,6 +216,16 @@ fn host_of(rest: &str) -> Option<&str> {
         })
     };
     (is_port && is_name).then_some(host)
+}
+
+/// Nothing that goes there leaves this computer.
+fn is_here(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let number = host.parse::<std::net::Ipv4Addr>();
+    number.is_ok_and(|number| number.is_loopback())
+        || host == "[::1]"
+        || host == "localhost"
+        || host.ends_with(".localhost")
 }
 
 /// It is this computer, a name for tests, or a number.
@@ -458,17 +483,38 @@ mod tests {
     }
 
     #[test]
-    fn only_a_safe_connection_that_nobody_asked_for_is_given_up() {
-        let plain = |words| {
-            let address = Address::parse(words).unwrap().without_safety();
-            address.map(|a| a.as_str().to_owned())
-        };
-        assert_eq!(plain("a.com/b").as_deref(), Some("http://a.com/b"));
-        assert_eq!(plain("https://a.com/b"), None);
-        assert_eq!(plain("http://a.com/b"), None);
-        assert_eq!(plain("localhost:3000"), None);
-        let once = Address::parse("a.com").unwrap().without_safety().unwrap();
-        assert_eq!(once.without_safety(), None);
+    fn only_an_address_without_a_way_to_get_there_is_a_guess() {
+        let is_guess = |words| Address::parse(words).unwrap().is_guess();
+        assert!(is_guess("a.com/b"));
+        for words in ["https://a.com/b", "http://a.com/b", "localhost:3000"] {
+            assert!(!is_guess(words), "{words}");
+        }
+    }
+
+    #[test]
+    fn others_can_listen_unless_the_connection_is_safe_or_stays_on_this_computer() {
+        for address in [
+            "http://a.com/",
+            "http://192.168.1.5:3000/",
+            "http://localhost.a.com/",
+            "http://localhost@a.com/",
+            "http://a.com#localhost",
+            "http://",
+        ] {
+            assert!(is_unsafe(address), "{address}");
+        }
+        for address in [
+            "https://a.com/",
+            "http://localhost:3000/a",
+            "http://app.localhost/",
+            "http://127.0.0.1/",
+            "http://[::1]:80/",
+            "data:text/html,http://a.com",
+            "about:blank",
+            "",
+        ] {
+            assert!(!is_unsafe(address), "{address}");
+        }
     }
 
     #[test]

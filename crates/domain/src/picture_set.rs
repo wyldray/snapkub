@@ -4,6 +4,7 @@
 use crate::{
     geometry::PxSize,
     picture::{PictureError, checked_area},
+    web::Look,
 };
 
 /// One forgotten set must not be able to fill the disk or make a clipboard too big to paste.
@@ -25,6 +26,8 @@ impl PictureId {
 pub struct PictureItem {
     pub id: PictureId,
     pub size: PxSize,
+    /// Only a picture of a web page has one.
+    pub look: Option<Look>,
 }
 
 /// A picture that was taken out and can still go back to the place it came from.
@@ -112,6 +115,11 @@ impl PictureSet {
 
     /// Puts a picture last. The set is untouched when this fails.
     pub fn add(&mut self, size: PxSize) -> Result<PictureId, SetError> {
+        self.add_with(size, None)
+    }
+
+    /// As `add`, for a picture that may show a web page.
+    pub fn add_with(&mut self, size: PxSize, look: Option<Look>) -> Result<PictureId, SetError> {
         if self.is_full() {
             return Err(SetError::Full);
         }
@@ -120,9 +128,19 @@ impl PictureSet {
         if self.position(id).is_some() {
             return Err(SetError::Duplicate);
         }
-        self.items.push(PictureItem { id, size });
+        self.items.push(PictureItem { id, size, look });
         self.next_id = self.next_id.saturating_add(1);
         Ok(id)
+    }
+
+    /// How many more pictures it can hold.
+    pub fn room(&self) -> usize {
+        MAX_PICTURES.saturating_sub(self.items.len())
+    }
+
+    /// Every picture shows a web page.
+    pub fn has_only_pages(&self) -> bool {
+        !self.is_empty() && self.items.iter().all(|item| item.look.is_some())
     }
 
     /// Takes a picture out and remembers where it was, so it can be taken back.

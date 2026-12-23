@@ -7,6 +7,7 @@ use domain::{
     geometry::PxSize,
     picture::Picture,
     picture_set::{PictureId, PictureSet, RemovedPicture, SetError},
+    web::Look,
 };
 
 use crate::{
@@ -36,6 +37,7 @@ pub struct Piece {
     pub number: usize,
     pub id: PictureId,
     pub size: PxSize,
+    pub look: Option<Look>,
     /// How long its PNG is.
     pub bytes: usize,
 }
@@ -72,6 +74,7 @@ fn gather_within(set: &PictureSet, store: &dyn SetStore, byte_budget: usize) -> 
                 number,
                 id: item.id,
                 size: item.size,
+                look: item.look,
                 bytes,
             }),
             None => gathered.skipped.push(number),
@@ -98,7 +101,8 @@ pub struct Gathered {
 }
 
 impl Gathered {
-    /// The pieces as paste items. One resolution for all of them keeps their sizes comparable.
+    /// The pieces as paste items. One resolution for all pictures of the screen keeps their sizes
+    /// comparable. A web page has its own, which makes it as large as on a screen.
     pub fn paste_items(&self, dpi: u32) -> Vec<PasteItem> {
         self.pieces
             .iter()
@@ -106,7 +110,7 @@ impl Gathered {
                 step: self.numbered.then_some(piece.number),
                 bytes: piece.bytes,
                 size: piece.size,
-                dpi,
+                dpi: piece.look.map_or(dpi, |look| look.dpi),
             })
             .collect()
     }
@@ -148,17 +152,22 @@ impl Collect {
         if self.set.is_full() {
             return Err(SetError::Full.into());
         }
-        self.add_png(picture.size(), &self.codec.encode(picture)?)
+        self.add_png(picture.size(), &self.codec.encode(picture)?, None)
     }
 
     /// As `add`, for a picture that is a PNG already.
-    pub fn add_png(&mut self, size: PxSize, png: &[u8]) -> Result<PictureId, CollectError> {
+    pub fn add_png(
+        &mut self,
+        size: PxSize,
+        png: &[u8],
+        look: Option<Look>,
+    ) -> Result<PictureId, CollectError> {
         if self.set.is_full() {
             return Err(SetError::Full.into());
         }
         let id = self.set.next_id();
         self.store.keep(id, png)?;
-        match self.set.add(size) {
+        match self.set.add_with(size, look) {
             Ok(added) => Ok(added),
             Err(e) => {
                 self.forget(id);

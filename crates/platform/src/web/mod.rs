@@ -72,8 +72,10 @@ pub enum News {
         process: u32,
     },
     /// The page is there, although it may still be loading.
-    Opened {
-        /// Others can listen to the connection. Nobody asked for that, but the page offers no other.
+    Opened,
+    /// Whether others can listen to what goes to the page and back. It comes whenever that changes, also after
+    /// a click on a link.
+    Connected {
         is_unsafe: bool,
     },
     /// There is no page. The window is empty and waits for another address.

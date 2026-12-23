@@ -126,7 +126,7 @@ impl Rig {
             store: Rc::new(SetFolder::under(home.clone())),
             clipboard: host.clipboard().unwrap(),
             badge: Rc::new(Disc::new(workshop)),
-            heading: |n| format!("{n}"),
+            heading: |step, _| format!("{step:?}"),
         });
         Self {
             bench: Bench::new(

@@ -98,6 +98,7 @@ fn addresses(studio: &Studio, dir: &Path, (tail, dark, dpi): (&str, bool, u32)) 
         Trouble::Offline,
         Trouble::NoSuchName,
         Trouble::NoAnswer,
+        Trouble::NoSafeWay,
         Trouble::NoPage,
         Trouble::NoPicture,
         Trouble::Other,
@@ -151,6 +152,8 @@ fn sizes(studio: &Studio, dir: &Path, (tail, dark, dpi): (&str, bool, u32)) {
     shot("failed", &panel, rest);
     panel.set_stage(SizesStage::CutShort);
     shot("cut-short", &panel, rest);
+    panel.set_stage(SizesStage::Unsafe);
+    shot("unsafe", &panel, rest);
 }
 
 /// A made-up shop, `w` units wide and `h` high.
