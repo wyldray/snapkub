@@ -398,7 +398,14 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(self.folder.parent().unwrap());
+        // Some processes of the browser end after its window, and hold files until then.
+        let folder = self.folder.parent().unwrap();
+        for _ in 0..50 {
+            if fs::remove_dir_all(folder).is_ok() || !folder.exists() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
