@@ -1,7 +1,8 @@
-# Builds SnapKub, as an installer and as a zip for people who do not want to install it:
+# Builds SnapKub, as an installer and as a zip with the installer and the guide in it:
 #   pwsh release/pack.ps1
 # The results are target/package/SnapKub-Setup-<version>.exe and SnapKub-<version>.zip. Both hold the
 # same program, which installs itself when its file name says "setup". Nothing is sent anywhere.
+# People pass on the zip where a program file is not let through, and expect it to install.
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -64,7 +65,7 @@ $parts -join "`n" | Set-Content $licences -Encoding utf8
 $env:SNAPKUB_LICENCES = (Resolve-Path $licences).Path
 try { cargo build --quiet --release --locked --package snapkub --target-dir $builds }
 finally { Remove-Item Env:SNAPKUB_LICENCES }
-Copy-Item "$builds/release/snapkub.exe" (Join-Path $folder 'SnapKub.exe')
+Copy-Item "$builds/release/snapkub.exe" (Join-Path $folder 'SnapKub-Setup.exe')
 Copy-Item 'release/วิธีใช้.txt' $folder
 $setup = Join-Path $package "SnapKub-Setup-$version.exe"
 Copy-Item "$builds/release/snapkub.exe" $setup

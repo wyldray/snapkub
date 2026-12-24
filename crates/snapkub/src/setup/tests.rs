@@ -30,6 +30,19 @@ impl ScreenSource for Grey {
     }
 }
 
+/// Nobody may look at the screen.
+struct Blind;
+
+impl ScreenSource for Blind {
+    fn screens(&self) -> Result<Vec<Screen>, PortError> {
+        Desk.screens()
+    }
+
+    fn grab(&self, _: PxRect) -> Result<Picture, PortError> {
+        Err(PortError::BadPicture)
+    }
+}
+
 struct Moved(Cell<Option<bool>>);
 
 impl SnippingToolSwitch for Moved {
@@ -48,6 +61,7 @@ struct Rig {
     places: Places,
     folder: PathBuf,
     key: String,
+    source: Arc<dyn ScreenSource>,
     theatre: Theatre,
 }
 
@@ -61,6 +75,10 @@ impl Drop for Rig {
 
 impl Rig {
     fn new(name: &str) -> Self {
+        Self::in_front_of(Arc::new(Grey), name)
+    }
+
+    fn in_front_of(source: Arc<dyn ScreenSource>, name: &str) -> Self {
         let theatre = Theatre::enter().unwrap();
         let folder = std::env::temp_dir().join(format!("snapkub-setup-{name}-{}", id()));
         fs::create_dir(&folder).unwrap();
@@ -70,6 +88,7 @@ impl Rig {
             places: Places::inside(&folder, &key),
             folder,
             key,
+            source,
             theatre,
         };
         rig.open(Errand::Install);
@@ -80,7 +99,7 @@ impl Rig {
         self.window = None;
         let kit = Kit {
             workshop: Rc::new(Workshop::default()),
-            source: Arc::new(Grey),
+            source: self.source.clone(),
             preferences: Preferences {
                 dark: false,
                 calm: true,
@@ -130,6 +149,18 @@ impl Rig {
         self.theatre.listed().unwrap().click(middle);
         self.run(40);
     }
+}
+
+#[test]
+fn people_can_install_and_remove_where_nobody_may_look_at_the_screen() {
+    let mut rig = Rig::in_front_of(Arc::new(Blind), "blind");
+    rig.press(SetupCommand::Go);
+    rig.until(|w| w.panel.view.step == Step::Done);
+    assert!(rig.places.program().exists() && rig.window().went_well);
+    rig.open(Errand::Uninstall);
+    rig.press(SetupCommand::Go);
+    rig.until(|w| w.panel.view.step == Step::Done);
+    assert!(install::installed(&rig.places).is_none());
 }
 
 #[test]

@@ -17,8 +17,9 @@ use std::{
 
 use application::{
     change_settings::give_print_screen_back,
-    ports::{PortError, ScreenSource, SettingsStore, SnippingToolSwitch},
+    ports::{PortError, Screen, ScreenSource, SettingsStore, SnippingToolSwitch},
 };
+use domain::{geometry::PxRect, picture::Picture};
 use platform::{
     event_loop::{self, Next},
     host,
@@ -46,6 +47,9 @@ const SETUP: &str = "setup";
 /// Only one window puts in or takes away at a time.
 const RUNNING: &str = "SnapKub.Setup";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// About the colour of the window itself, light and dark.
+const PAPER: u32 = 0xffff_ffff;
+const DARK_PAPER: u32 = 0xff20_1a17;
 /// Made by `release/pack.ps1`. See `build/main.rs`.
 const LICENCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/LICENSES.txt"));
 
@@ -148,6 +152,26 @@ enum Outcome {
     Failed(Problem),
 }
 
+/// The desk behind the window, or plain paper where nobody may look at it. People have to be able to put
+/// the app in, and to take it away, on such a computer too.
+struct DeskOrPaper {
+    desk: Arc<dyn ScreenSource>,
+    paper: u32,
+}
+
+impl ScreenSource for DeskOrPaper {
+    fn screens(&self) -> Result<Vec<Screen>, PortError> {
+        self.desk.screens()
+    }
+
+    fn grab(&self, place: PxRect) -> Result<Picture, PortError> {
+        self.desk.grab(place).or_else(|_| {
+            let count = place.size().area().ok_or(PortError::BadPicture)?;
+            Ok(Picture::new(place.size(), vec![self.paper; count])?)
+        })
+    }
+}
+
 enum Stage {
     /// Waits for people.
     Still,
@@ -175,7 +199,15 @@ struct SetupWindow {
 }
 
 impl SetupWindow {
-    fn open(errand: Errand, places: Places, kit: Kit) -> Result<Self, PortError> {
+    fn open(errand: Errand, places: Places, mut kit: Kit) -> Result<Self, PortError> {
+        kit.source = Arc::new(DeskOrPaper {
+            desk: kit.source,
+            paper: if kit.preferences.dark {
+                DARK_PAPER
+            } else {
+                PAPER
+            },
+        });
         let there = install::installed(&places);
         let work = match errand {
             Errand::Install => Work::Install,
