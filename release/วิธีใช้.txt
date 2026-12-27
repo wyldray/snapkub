@@ -137,4 +137,6 @@ F11               ขยายเต็มจอ หรือคืนขนา�
 4. ลบไฟล์ SnapKub และโฟลเดอร์ %LOCALAPPDATA%\SnapKub ที่เก็บค่าที่ตั้งไว้
 
 
-ใบอนุญาตของฟอนต์ ตัวอ่านข้อความ และส่วนอื่นที่แอปนี้ใช้ อยู่ใน LICENSES.txt
+SnapKub เปิดให้ใช้ฟรีตาม MIT License
+โมเดลที่อ่านข้อความในภาพคือ OpenThai2.2-OCR-Text ของ iApp Technology ซึ่งต่อยอดจาก PP-OCRv6 ของ PaddlePaddle
+ใบอนุญาตของ SnapKub โมเดล ฟอนต์ และส่วนอื่นที่แอปนี้ใช้ อยู่ใน LICENSES.txt

@@ -40,9 +40,11 @@ function Get-Text($path) { (Get-Content $path -Raw -Encoding utf8) -replace "`r`
 
 $rust = Join-Path (rustc --print sysroot) 'share/doc/rust/licenses'
 $parts = @(
+    Get-Part 'SnapKub' (Get-Text 'LICENSE')
     "SnapKub is made with the work of other people. These are their licences.`n"
     Get-Part 'Prompt (typeface)' (Get-Text 'assets/fonts/OFL.txt')
-    Get-Part 'OpenThai OCR-Text (reads text in pictures)' (
+    Get-Part "OpenThai2.2-OCR-Text by iApp Technology, built on PP-OCRv6-tiny by PaddlePaddle`n(reads text in pictures)" (
+        "https://huggingface.co/iapp/OpenThai2.2-OCR-Text-20261127`n`n" +
         (Get-Text 'models/openthai-ocr-text/NOTICE') + "`n" +
         (Get-Text 'models/openthai-ocr-text/LICENSE-APACHE-2.0'))
     Get-Part 'Rust standard library' (
