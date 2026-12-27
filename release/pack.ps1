@@ -61,10 +61,29 @@ New-Item $folder, $package -ItemType Directory -Force | Out-Null
 $licences = Join-Path $folder 'LICENSES.txt'
 $parts -join "`n" | Set-Content $licences -Encoding utf8
 
+# The compiler writes where every source file was, and that names whoever packs. Of several that fit, the
+# last one counts. These flags come on top of those in .cargo/config.toml.
+$places = [ordered]@{
+    $HOME = 'home'
+    ($env:CARGO_HOME ?? (Join-Path $HOME '.cargo')) = 'cargo'
+    (Get-Location).Path = 'SnapKub'
+}
+$flags = $places.Keys | ForEach-Object { "'--remap-path-prefix=$_=$($places[$_])'" }
+
 # The installer puts the licences next to the program, so they go into it.
 $env:SNAPKUB_LICENCES = (Resolve-Path $licences).Path
-try { cargo build --quiet --release --locked --package snapkub --target-dir $builds }
+try {
+    cargo build --quiet --release --locked --package snapkub --target-dir $builds `
+        --config "target.$target.rustflags=[$($flags -join ', ')]"
+}
 finally { Remove-Item Env:SNAPKUB_LICENCES }
+
+$program = [IO.File]::ReadAllText((Resolve-Path "$builds/release/snapkub.exe"), [Text.Encoding]::Latin1)
+foreach ($place in $places.Keys) {
+    $spelled = ($place -split '[\\/]+' | ForEach-Object { [regex]::Escape($_) }) -join '[\\/]+'
+    if ([regex]::IsMatch($program, $spelled, 'IgnoreCase')) { throw "The program still names $place" }
+}
+
 Copy-Item "$builds/release/snapkub.exe" (Join-Path $folder 'SnapKub-Setup.exe')
 Copy-Item 'release/วิธีใช้.txt' $folder
 $setup = Join-Path $package "SnapKub-Setup-$version.exe"
