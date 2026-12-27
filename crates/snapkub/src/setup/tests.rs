@@ -316,7 +316,12 @@ fn versions_are_compared_by_their_numbers() {
     let [major, minor, patch] = numbers[..] else {
         unreachable!()
     };
-    let older = format!("{major}.{}.999", minor.saturating_sub(1));
+    // The last number that is not zero, one less. What comes after it does not matter.
+    let older = match (minor, patch) {
+        (0, 0) => format!("{}.999.999", major - 1),
+        (_, 0) => format!("{major}.{}.999", minor - 1),
+        _ => format!("{major}.{minor}.{}", patch - 1),
+    };
     assert_eq!(standing(&older), Standing::Older(older.clone()));
     let newer = format!("{major}.{}.0", minor + 10);
     assert_eq!(standing(&newer), Standing::Newer(newer.clone()));
